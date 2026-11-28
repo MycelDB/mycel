@@ -50,6 +50,33 @@ func (s *searchForwardSpaces) GetVisibleDomain(_ context.Context, principalID, s
 	return s.domain, nil
 }
 
+func TestStatelessSearchDoesNotFallBackWhenRemoteForwardingIsUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		router ClientRequestRouter
+	}{
+		{"missing router", nil},
+		{"disabled router", NewBackendClientRequestRouter(nil, 1, nil, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSearchPaginationFixture(1)
+			principalID := uuid.NewString()
+			ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: principalID})
+			fixture.service.spaces = &searchForwardSpaces{domain: graph.Domain{ID: fixture.domainID, SpaceID: fixture.spaceID, SearchMode: graph.DomainSearchModeNormal}, allowed: principalID}
+			fixture.service.WithGraphWriteRouteProvider(searchForwardRoute{}).WithClientRequestRouter(tc.router)
+			spaceID, domainID := fixture.spaceID.String(), fixture.domainID.String()
+			res, err := fixture.service.Search(ctx, &clientv1.SearchRequest{SpaceId: spaceID, DomainId: domainID, Lexical: &clientv1.LexicalSearchOptions{Query: proto.String("raft")}, AllowStale: true})
+			if res != nil || status.Code(err) != codes.Unavailable {
+				t.Errorf("search returned local data or the wrong status: %v", err)
+			}
+			index, err := fixture.service.GetLexicalIndexStatus(ctx, &clientv1.GetLexicalIndexStatusRequest{SpaceId: spaceID, DomainId: domainID})
+			if index != nil || status.Code(err) != codes.Unavailable || fixture.lexical.searchCalls != 0 {
+				t.Errorf("search or status used the local projection: %v", err)
+			}
+		})
+	}
+}
+
 func TestStatelessSearchAndStatusForwardOverBackendWireAndReauthorizePrincipal(t *testing.T) {
 	fixture := newSearchPaginationFixture(1)
 	principalID := uuid.NewString()
@@ -71,7 +98,7 @@ func TestStatelessSearchAndStatusForwardOverBackendWireAndReauthorizePrincipal(t
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(); _ = listener.Close(); <-done })
-	router := NewBackendClientRequestRouter(true, "cluster_a", 1, []string{"local", "bufnet"}, "test-cluster-token")
+	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), 1, []string{"local", "bufnet"}, "test-cluster-token")
 	router.Client.DialOptions = []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }), grpc.WithTransportCredentials(insecure.NewCredentials())}
 	ingress := NewSearchService(fixture.lexical, spaces, fixture.graphs).WithGraphWriteRouteProvider(searchForwardRoute{}).WithClientRequestRouter(router)
 

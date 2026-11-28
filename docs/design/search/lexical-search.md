@@ -243,7 +243,9 @@ Search requests are scoped by `space_id + domain_id`. In clustered mode:
 2. The receiving node resolves the current owner/leader for the target space/domain.
 3. If the receiver is the owner, it executes lexical search against its local derived index.
 4. If the receiver is not the owner, it forwards the request to the owner using authenticated backend routing.
-5. If no safe owner is known, the request fails closed with an unavailable/routing diagnostic.
+5. If no safe owner is known or a remote owner cannot be reached through the router, the request fails closed with an unavailable/routing diagnostic.
+
+The backend listener can start before system Raft converges. The client router uses the current authoritative cluster identity once metadata is validated and partition groups are ready. If forwarding is required before then, lexical and hybrid search and lexical index status return `Unavailable`; they do not fall back to the follower's projection.
 
 The owner returns index freshness with the result. A follower must not silently serve from a stale local cache in v1 unless a future API explicitly models replica-cache reads and freshness constraints.
 

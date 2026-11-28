@@ -217,9 +217,10 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	var clientRouter clientapi.ClientRequestRouter
 	localNode := consensus.NodeID(cfg.ClusterConfig.RaftLocalNodeID)
-	if cfg.ClusteringManager != nil {
-		identity := cfg.ClusteringManager.Identity()
-		router := clientapi.NewBackendClientRequestRouter(clientRoutingEnabled(cfg.ClusterConfig, identity.ClusterID), identity.ClusterID, localNode, cfg.ClusterConfig.RaftNodeAddrs, cfg.ClusterBackendAuthToken)
+	if cfg.ClusteringManager != nil && cfg.ClusterConfig.RaftLocalNodeID > 0 && cfg.ClusterConfig.RaftRuntimeConfigured() {
+		// The backend must start before system Raft can converge. Resolve the
+		// authoritative forwarding identity at request time, not at startup.
+		router := clientapi.NewBackendClientRequestRouter(cfg.ClusteringManager.ClientForwardingClusterID, localNode, cfg.ClusterConfig.RaftNodeAddrs, cfg.ClusterBackendAuthToken)
 		router.Client = router.Client.WithForwardingConnPool(cfg.ForwardingConnPool)
 		clientRouter = router
 	}
@@ -285,10 +286,6 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
 	return &Server{grpcServer: grpcServer, listener: listener, logger: cfg.Logger}, nil
-}
-
-func clientRoutingEnabled(cfg daemonconfig.ClusterConfig, clusterID string) bool {
-	return clusterID != "" && cfg.RaftLocalNodeID > 0 && (len(cfg.RaftNodeAddrs) > 0 || cfg.RaftNodeCount == 1)
 }
 
 func defaultPublicMethods() map[string]bool {

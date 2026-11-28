@@ -19,6 +19,7 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 ### Fixed
 
 - Repository backup prechecks now wait within the configured convergence deadline for missing Raft quorum-read evidence and report the affected groups. Capture still requires fresh post-quiesce barriers and fails closed if any are unverified (#415).
+- Clustered client forwarding activates after authoritative system Raft metadata and partition startup are ready, without restarting the daemon. Lexical and hybrid search and lexical index status return `Unavailable` if they require a remote leader but cannot be routed, rather than reading the follower's local projection (#422).
 
 ### Compatibility
 
