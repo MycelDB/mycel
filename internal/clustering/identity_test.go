@@ -130,7 +130,7 @@ func TestManagerApplySystemMetadataCachesAuthoritativeIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	if mgr.Identity().ClusterID != "" || mgr.IsAdmitted() {
+	if mgr.Identity().ClusterID != "" || mgr.IsAdmitted() || mgr.ClientForwardingClusterID() != "" {
 		t.Fatalf("expected pending manager identity: %#v", mgr.Identity())
 	}
 	meta := consensus.SystemMetadata{ClusterID: "cluster_authoritative", ClusterName: "dev", NodeCount: 3, PartitionCount: 64, ReplicaFactor: 3, Nodes: map[string]consensus.SystemNode{"node_1": {NodeID: "node_1", RaftNodeID: 1, NodeName: "node-a", BackendAdvertiseAddr: "127.0.0.1:9093"}, "node_2": {NodeID: "node_2", RaftNodeID: 2, NodeName: "node-b", BackendAdvertiseAddr: "127.0.0.1:9094"}, "node_3": {NodeID: "node_3", RaftNodeID: 3, NodeName: "node-c", BackendAdvertiseAddr: "127.0.0.1:9095"}}, Placement: map[uint32]consensus.PartitionPlacement{}}
@@ -139,6 +139,9 @@ func TestManagerApplySystemMetadataCachesAuthoritativeIdentity(t *testing.T) {
 	}
 	if mgr.Identity().ClusterID != "cluster_authoritative" || !mgr.Identity().ClusterAdmitted || !mgr.Identity().ClusterBootstrap || mgr.State() != NodeStateInitializing {
 		t.Fatalf("metadata not cached in manager identity/state: identity=%#v state=%s", mgr.Identity(), mgr.State())
+	}
+	if mgr.ClientForwardingClusterID() != "" {
+		t.Fatal("applied identity must not enable forwarding before partition readiness")
 	}
 	members, err := mgr.Membership().Load(ctx)
 	if err != nil {
@@ -150,8 +153,12 @@ func TestManagerApplySystemMetadataCachesAuthoritativeIdentity(t *testing.T) {
 	if err := mgr.MarkPartitionGroupsStarted(64, 64); err != nil {
 		t.Fatalf("MarkPartitionGroupsStarted: %v", err)
 	}
-	if mgr.State() != NodeStateClustered || !mgr.Readiness().ClientReady {
+	if mgr.State() != NodeStateClustered || !mgr.Readiness().ClientReady || mgr.ClientForwardingClusterID() != meta.ClusterID {
 		t.Fatalf("partition-ready manager state/readiness mismatch: state=%s readiness=%#v", mgr.State(), mgr.Readiness())
+	}
+	mgr.SetReadinessBlocker("test readiness loss")
+	if mgr.ClientForwardingClusterID() != "" {
+		t.Fatal("readiness loss must disable forwarding even with a cached cluster ID")
 	}
 	second, err := LoadOrCreate(ctx, Options{DataDir: dir, NodeName: "node-a", ClusterName: "dev", BackendAdvertiseAddr: "127.0.0.1:9093", RaftMode: true, RaftLocalNodeID: 1, RaftNodeCount: 3})
 	if err != nil {
