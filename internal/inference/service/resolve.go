@@ -55,15 +55,20 @@ func (m *Module) CurrentAuthorizationRevisions(ctx context.Context, spaceID stri
 }
 
 func (m *Module) Resolve(ctx context.Context, req inferenceruntime.ResolveRequest) (inferenceruntime.ResolveResult, error) {
+	return m.resolve(ctx, req, nil)
+}
+
+func (m *Module) resolve(ctx context.Context, req inferenceruntime.ResolveRequest, recorder decisionRecorder) (inferenceruntime.ResolveResult, error) {
 	if err := m.requireDerivedProjectionHealthy(); err != nil {
 		return inferenceruntime.ResolveResult{}, err
 	}
-	resolver := resolver{manager: m}
+	resolver := resolver{manager: m, recorder: recorder}
 	return resolver.resolve(ctx, req)
 }
 
 type resolver struct {
-	manager Manager
+	manager  Manager
+	recorder decisionRecorder
 }
 
 type capabilityCandidate struct {
@@ -362,25 +367,15 @@ func (r resolver) evaluatePolicies(req inferenceruntime.ResolveRequest, profile 
 }
 
 func (r resolver) allow(ctx context.Context, spaceMgr inferencestorage.SpaceManager, req inferenceruntime.ResolveRequest, result inferenceruntime.ResolveResult, policyIDs []string, reason string) (inferenceruntime.ResolveResult, error) {
-	decisionRecord := decisionFromResolve(req, result, domaininference.PolicyDecisionAllowed, policyIDs, reason)
-	globalRevision, spaceRevision, revision, err := r.authorizationStateRevisions(ctx, req.SpaceID, spaceMgr)
-	if err != nil {
-		return inferenceruntime.ResolveResult{}, err
-	}
-	decisionRecord.AuthorizationRevision = revision
-	decisionRecord.GlobalAuthorizationRevision = globalRevision
-	decisionRecord.SpaceAuthorizationRevision = spaceRevision
-	decision, err := spaceMgr.UpsertPolicyDecision(ctx, decisionRecord)
-	if err != nil {
-		return inferenceruntime.ResolveResult{}, err
-	}
-	result.Allowed = true
-	result.Decision = decision
-	return result, nil
+	return r.finish(ctx, spaceMgr, req, result, domaininference.PolicyDecisionAllowed, policyIDs, reason)
 }
 
 func (r resolver) deny(ctx context.Context, spaceMgr inferencestorage.SpaceManager, req inferenceruntime.ResolveRequest, result inferenceruntime.ResolveResult, policyIDs []string, reason string) (inferenceruntime.ResolveResult, error) {
-	decisionRecord := decisionFromResolve(req, result, domaininference.PolicyDecisionDenied, policyIDs, reason)
+	return r.finish(ctx, spaceMgr, req, result, domaininference.PolicyDecisionDenied, policyIDs, reason)
+}
+
+func (r resolver) finish(ctx context.Context, spaceMgr inferencestorage.SpaceManager, req inferenceruntime.ResolveRequest, result inferenceruntime.ResolveResult, action domaininference.PolicyDecisionAction, policyIDs []string, reason string) (inferenceruntime.ResolveResult, error) {
+	decisionRecord := decisionFromResolve(req, result, action, policyIDs, reason)
 	globalRevision, spaceRevision, revision, err := r.authorizationStateRevisions(ctx, req.SpaceID, spaceMgr)
 	if err != nil {
 		return inferenceruntime.ResolveResult{}, err
@@ -388,11 +383,16 @@ func (r resolver) deny(ctx context.Context, spaceMgr inferencestorage.SpaceManag
 	decisionRecord.AuthorizationRevision = revision
 	decisionRecord.GlobalAuthorizationRevision = globalRevision
 	decisionRecord.SpaceAuthorizationRevision = spaceRevision
-	decision, err := spaceMgr.UpsertPolicyDecision(ctx, decisionRecord)
+	var decision domaininference.PolicyDecision
+	if r.recorder != nil {
+		decision, err = r.recorder(ctx, spaceMgr, result, decisionRecord)
+	} else {
+		decision, err = spaceMgr.UpsertPolicyDecision(ctx, decisionRecord)
+	}
 	if err != nil {
 		return inferenceruntime.ResolveResult{}, err
 	}
-	result.Allowed = false
+	result.Allowed = decision.Action == domaininference.PolicyDecisionAllowed
 	result.Decision = decision
 	return result, nil
 }

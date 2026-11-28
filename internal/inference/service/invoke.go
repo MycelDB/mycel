@@ -21,12 +21,15 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 	if req.Resolve.Metadata == nil {
 		req.Resolve.Metadata = req.Metadata
 	}
+	reuseEvidence := req.ReuseUnchangedPolicyDecision && req.Resolve.Operation == domaininference.OperationEmbeddings &&
+		req.Resolve.UsageMode == domaininference.UsageModeSemantic && req.BudgetScopeID == "" &&
+		req.AfterAuthorization == nil && req.BeforeProviderAttempt == nil
 	resolved, err := m.Resolve(ctx, req.Resolve)
 	if err != nil {
 		return inferenceruntime.InvokeResponse{}, err
 	}
 	if resolved.Allowed {
-		resolved, err = m.recheckAuthorization(ctx, req.Resolve, resolved)
+		resolved, err = m.recheckAuthorization(ctx, req.Resolve, resolved, reuseEvidence)
 		if err != nil {
 			return inferenceruntime.InvokeResponse{}, err
 		}
@@ -48,7 +51,7 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 			return inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusFailed, UsageEventID: usageEvent.ID.String()}, err
 		}
 	}
-	recheckedAfterAuthorization, recheckErr := m.recheckAuthorization(ctx, req.Resolve, resolved)
+	recheckedAfterAuthorization, recheckErr := m.recheckAuthorization(ctx, req.Resolve, resolved, reuseEvidence)
 	if recheckErr != nil {
 		return inferenceruntime.InvokeResponse{Allowed: false, Decision: recheckedAfterAuthorization.Decision, Status: domaininference.UsageStatusDenied}, recheckErr
 	}
@@ -127,7 +130,7 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 		}
 		return inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusCanceled, UsageEventID: usageEvent.ID.String()}, err
 	}
-	rechecked, recheckErr := m.recheckAuthorization(providerCtx, req.Resolve, resolved)
+	rechecked, recheckErr := m.recheckAuthorization(providerCtx, req.Resolve, resolved, reuseEvidence)
 	if recheckErr != nil || !rechecked.Allowed {
 		providerCancel()
 		if req.BudgetScopeID != "" {
@@ -206,7 +209,12 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 	return out, err
 }
 
-func (m *Module) recheckAuthorization(ctx context.Context, req inferenceruntime.ResolveRequest, expected inferenceruntime.ResolveResult) (inferenceruntime.ResolveResult, error) {
+const inferenceRouteChangedReason = "authorized inference route changed before provider access"
+
+func (m *Module) recheckAuthorization(ctx context.Context, req inferenceruntime.ResolveRequest, expected inferenceruntime.ResolveResult, reuseEvidence bool) (inferenceruntime.ResolveResult, error) {
+	if reuseEvidence {
+		return m.resolve(ctx, req, m.recheckDecisionRecorder(expected))
+	}
 	current, err := m.Resolve(ctx, req)
 	if err != nil {
 		return current, err
@@ -214,12 +222,17 @@ func (m *Module) recheckAuthorization(ctx context.Context, req inferenceruntime.
 	if !current.Allowed {
 		return current, nil
 	}
-	if current.Profile.ID != expected.Profile.ID || current.Endpoint.ID != expected.Endpoint.ID || current.Model.ID != expected.Model.ID || current.Capability.ID != expected.Capability.ID || current.Credential.ID != expected.Credential.ID || current.CredentialGrant.ID != expected.CredentialGrant.ID {
+	if !sameInferenceRoute(current, expected) {
 		current.Allowed = false
 		current.Decision.Action = domaininference.PolicyDecisionDenied
-		current.Decision.Reason = "authorized inference route changed before provider access"
+		current.Decision.Reason = inferenceRouteChangedReason
 	}
 	return current, nil
+}
+
+func sameInferenceRoute(a, b inferenceruntime.ResolveResult) bool {
+	return a.Profile.ID == b.Profile.ID && a.Endpoint.ID == b.Endpoint.ID && a.Model.ID == b.Model.ID &&
+		a.Capability.ID == b.Capability.ID && a.Credential.ID == b.Credential.ID && a.CredentialGrant.ID == b.CredentialGrant.ID
 }
 
 type connectorResponse struct {

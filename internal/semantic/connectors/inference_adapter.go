@@ -43,6 +43,7 @@ func (a InferenceAdapter) Embed(ctx context.Context, in EmbedInput) (EmbeddingRe
 		return EmbeddingResponse{}, fmt.Errorf("semantic index does not declare an inference profile")
 	}
 	req := inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{SpaceID: in.SpaceID.String(), DomainID: in.DomainID.String(), SemanticRuleID: in.SemanticRuleID.String(), EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID.String(), NodeID: in.TargetNodeID.String(), Operation: domaininference.OperationEmbeddings, UsageMode: domaininference.UsageModeSemantic, ProfileRef: in.InferenceProfile, ProfileID: domaininference.ProfileID(in.InferenceProfileID), EndpointID: domaininference.EndpointID(in.ModelEndpointID), ModelID: domaininference.ModelID(in.ModelID), CapabilityID: domaininference.CapabilityID(in.ModelEndpointCapabilityID), ActorPrincipalID: inferencePrincipalString(in.ActorPrincipalID), OnBehalfOfPrincipalID: inferencePrincipalString(in.OnBehalfOfPrincipalID), Metadata: map[string]any{"semantic_reason": in.Reason, "embedding_binding_key": in.EmbeddingBindingKey}}, Input: in.Input, SemanticRuleID: in.SemanticRuleID.String(), EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID.String(), Metadata: map[string]any{"semantic_connector": "inference"}}
+	req.ReuseUnchangedPolicyDecision = in.QueryEmbedding && !in.ProviderBudgetRequired
 	if in.ProviderBudgetRequired {
 		reader, ok := a.Invoker.(semanticBudgetScopeReader)
 		if !ok {
