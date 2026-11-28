@@ -74,6 +74,10 @@ type InvokeRequest struct {
 	BudgetRetryIndex    int64
 	BatchItems          int64
 	Metadata            map[string]any
+	// ReuseUnchangedPolicyDecision is set by the daemon's query embedding
+	// path. It permits reuse of durable evidence within this invocation, not
+	// reuse of an earlier authorization evaluation.
+	ReuseUnchangedPolicyDecision bool
 	// AfterAuthorization is called after an allowed routing/policy decision and
 	// before connector, budget, or credential access. Returning an error stops
 	// the invocation before any provider access.

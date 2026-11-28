@@ -14,6 +14,7 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 ### Changed
 
 - Forwarded graph reads and client RPCs now reuse gRPC channels per configured peer, separately from Raft message delivery (#418).
+- Unbudgeted semantic query embeddings reuse an unchanged policy-decision record within the same inference invocation while still re-evaluating authorization before provider access (#420).
 
 ### Fixed
 
