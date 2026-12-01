@@ -196,6 +196,31 @@ To downgrade after any v0.20 daemon has started:
 - If no compatible physical backup exists, create a fresh cluster with the older daemon, recreate required principals/spaces/domains/schemas, and import previously exported domain data through normal APIs. Do not treat a post-upgrade V2 Raft snapshot or post-upgrade system backup as an older-daemon restore artifact.
 - A downgrade loses the v0.20 retained idempotency ledger. Do not automatically retry unresolved v0.20 commits after downgrade; reconcile their original commit outcome first to avoid duplicate graph effects.
 
+## Resolve an ambiguous graph commit
+
+If `CommitTransaction` times out or loses its reply, persist the original
+`transaction_id`, `idempotency_key`, `space_id`, and `domain_id`. From the same
+principal, call the client gRPC method `TransactionService.GetCommitOutcome`
+with those values. A new authenticated login session for that principal is
+sufficient; the original graph session and transaction home are not needed.
+The principal must still have domain and graph read access.
+
+Use an upgraded, admitted daemon that hosts a replica of the space partition.
+It obtains a fresh quorum ReadIndex from the partition leader, waits for local
+apply, and also requires a fresh system-group barrier for authorization. A
+survivor can answer while the original home is offline if both groups still
+have quorum. A replica with only cached state cannot answer.
+
+- `COMMITTED`: the response contains the exact retained `TransactionCommit`.
+- `UNKNOWN`: no exact, unexpired match was found. This includes an expired key,
+  a key now bound to a different transaction, and commits for which there is no
+  durable receipt. **Do not treat `UNKNOWN` as failure or replay the write
+  based on it.**
+- An RPC error (including no quorum, authorization failure, cancellation, or
+  `UNIMPLEMENTED` on an older daemon) is not an outcome. Another lookup is
+  read-only; nothing here changes commit retries, transactions, delivery, or
+  idempotency retention. There is no automatic CLI/SDK fallback.
+
 ## Existing pinned-pod split-brain migration warning
 
 If an existing three-pod deployment has already diverged and the application service is pinned to one known-good pod/PVC, keep it pinned until a controlled migration. The fixed raft image does **not** automatically rebalance, merge, or repair divergent old PVC contents.

@@ -544,6 +544,49 @@ func (m *Module) GetVisibleDomain(ctx context.Context, principalID string, space
 	return domain, nil
 }
 
+// AuthorizeCommitOutcome checks applied local domain visibility and graph read
+// access after the caller has established fresh partition and system barriers.
+// Do not resolve a default domain or use a forwarded metadata view here.
+func (m *Module) AuthorizeCommitOutcome(ctx context.Context, principalID, spaceID, domainID string) error {
+	uid, err := parsePrincipalID(principalID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(domainID) == "" {
+		return ErrInvalidInput
+	}
+	sp, err := m.GetLocalRaftSpace(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	requireVisible := func(capability string) error {
+		err := m.authorize(ctx, uid, sp, capability)
+		if authorizationDenied(err) {
+			return ErrSpaceNotFound
+		}
+		return err
+	}
+	if err := requireVisible("domain.read"); err != nil {
+		return err
+	}
+	domain, err := m.resolveDomain(ctx, sp.SpaceID, domainID, "")
+	if err != nil {
+		return err
+	}
+	if graph.NormalizeDomainDiscoveryMode(domain.DiscoveryMode) == graph.DomainDiscoveryModeHidden {
+		if err := requireVisible("space.manage_access"); err != nil {
+			return err
+		}
+	}
+	if err := m.authorize(ctx, uid, sp, "graph.read"); err != nil {
+		if authorizationDenied(err) {
+			return ErrUnauthorized
+		}
+		return err
+	}
+	return nil
+}
+
 func (m *Module) CreateDomain(ctx context.Context, principalID string, input CreateDomainInput) (graph.Domain, error) {
 	release, err := m.enterWrite(ctx)
 	if err != nil {

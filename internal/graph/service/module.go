@@ -116,6 +116,7 @@ type Module struct {
 	idempotencyReplayMisses          atomic.Uint64
 	idempotencyMismatches            atomic.Uint64
 	idempotencyCapacityRejections    atomic.Uint64
+	coldCommitOutcomeReads           atomic.Int64
 }
 
 type domainStoreKey struct {

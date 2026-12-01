@@ -164,10 +164,11 @@ type TransactionGraphWriteLeaderChecker interface {
 
 type TransactionService struct {
 	clientv1.UnimplementedTransactionServiceServer
-	sessions daemonsession.Manager
-	spaces   daemonspace.Manager
-	graphs   TransactionGraphCommitter
-	router   ClientRequestRouter
+	sessions              daemonsession.Manager
+	spaces                daemonspace.Manager
+	graphs                TransactionGraphCommitter
+	router                ClientRequestRouter
+	validateOutcomeCaller CommitOutcomeCallerValidator
 }
 
 func NewTransactionService(sessions daemonsession.Manager, args ...any) *TransactionService {
@@ -363,11 +364,18 @@ func validateCommitIdempotencyRequest(req *clientv1.CommitTransactionRequest) er
 		}
 		return nil
 	}
-	if key != strings.TrimSpace(key) || !utf8.ValidString(key) || len(key) > daemongraph.MaxGraphCommitIdempotencyKeyBytes {
-		return status.Errorf(codes.InvalidArgument, "idempotency_key must be valid UTF-8 without surrounding whitespace and at most %d bytes", daemongraph.MaxGraphCommitIdempotencyKeyBytes)
+	if err := validateCommitIdempotencyKey(key); err != nil {
+		return err
 	}
 	if strings.TrimSpace(req.GetSpaceId()) == "" || strings.TrimSpace(req.GetDomainId()) == "" {
 		return status.Error(codes.InvalidArgument, "space_id and domain_id are required with idempotency_key")
+	}
+	return nil
+}
+
+func validateCommitIdempotencyKey(key string) error {
+	if key != strings.TrimSpace(key) || !utf8.ValidString(key) || len(key) > daemongraph.MaxGraphCommitIdempotencyKeyBytes {
+		return status.Errorf(codes.InvalidArgument, "idempotency_key must be valid UTF-8 without surrounding whitespace and at most %d bytes", daemongraph.MaxGraphCommitIdempotencyKeyBytes)
 	}
 	return nil
 }

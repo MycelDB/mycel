@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -100,6 +101,61 @@ func (s *LocalStore) GetIdempotencyRecord(ctx context.Context, scope, key string
 		return IdempotencyRecord{}, false, nil
 	}
 	return cloneIdempotencyRecord(record), true, ctx.Err()
+}
+
+// PeekRetainedIdempotencyRecord does not prune or update delivery state. Public
+// outcome lookups honor the advertised expiry even if an internal workflow
+// retains a record longer for publication.
+func (s *LocalStore) PeekRetainedIdempotencyRecord(ctx context.Context, scope, key string) (IdempotencyRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	record, ok := s.idempotencyRecords[idempotencyRecordIdentity(scope, key)]
+	if !ok || !record.ExpiresAt.After(time.Now().UTC()) {
+		return IdempotencyRecord{}, false, nil
+	}
+	return cloneIdempotencyRecord(record), true, nil
+}
+
+// ReadRetainedIdempotencyRecord reads an existing unopened store after restart.
+// It opens only the manifest and transaction segments for reading. Unlike
+// OpenWithOptions, it cannot create a store or repair its files. The caller
+// must already have obtained the required consistency and access barriers.
+func ReadRetainedIdempotencyRecord(ctx context.Context, path string, opts Options, scope, key string) (IdempotencyRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	raw, err := os.ReadFile(filepath.Join(path, "manifest.mycel"))
+	if os.IsNotExist(err) {
+		return IdempotencyRecord{}, false, ctx.Err()
+	}
+	if err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	s := LocalStore{path: path, encryption: opts.Encryption, state: StoreStateReady}
+	if err := json.Unmarshal(raw, &s.manifest); err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	if len(s.manifest.TxnSegments) == 0 || s.manifest.TxnSegments[len(s.manifest.TxnSegments)-1] != s.manifest.ActiveTxnSegment {
+		return IdempotencyRecord{}, false, fmt.Errorf("%w: missing active transaction segment", ErrInvalidRecord)
+	}
+	for _, seg := range s.manifest.TxnSegments {
+		if !filepath.IsLocal(seg) || filepath.Clean(seg) != seg || filepath.Dir(seg) != "segments" {
+			return IdempotencyRecord{}, false, fmt.Errorf("%w: invalid transaction segment path", ErrInvalidRecord)
+		}
+	}
+	if err := s.replayIdempotencyRecords(ctx, nil, idempotencyRecordIdentity(scope, key)); err != nil {
+		return IdempotencyRecord{}, false, err
+	}
+	return s.PeekRetainedIdempotencyRecord(ctx, scope, key)
 }
 
 func idempotencyRecordExpired(record IdempotencyRecord, now time.Time) bool {
@@ -299,6 +355,10 @@ func (s *LocalStore) IdempotencyEvictions() uint64 {
 }
 
 func (s *LocalStore) loadIdempotencyRecords(ctx context.Context) error {
+	return s.replayIdempotencyRecords(ctx, &s.revision, "")
+}
+
+func (s *LocalStore) replayIdempotencyRecords(ctx context.Context, expectedRevision *uint64, identityFilter string) error {
 	s.idempotencyRecords = map[string]IdempotencyRecord{}
 	now := time.Now().UTC()
 	seenCommits := make(map[[16]byte]struct{})
@@ -307,7 +367,7 @@ func (s *LocalStore) loadIdempotencyRecords(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := scanSegment(filepath.Join(s.path, seg), SegmentKindTxn, s.encryption, func(record scannedRecord) error {
+		if err := scanSegmentFromContext(ctx, filepath.Join(s.path, seg), SegmentKindTxn, s.encryption, segmentHeaderLen, func(record scannedRecord) error {
 			var idempotency *IdempotencyRecord
 			switch record.header.kind {
 			case RecordKindTxnCommit:
@@ -371,13 +431,16 @@ func (s *LocalStore) loadIdempotencyRecords(ctx context.Context) error {
 			// Defer expiry until all later retention/acknowledgement markers have
 			// replayed. A legacy record may have expired by wall clock before its
 			// durable promotion marker appears later in the WAL.
-			s.idempotencyRecords[idempotencyRecordIdentity(candidate.Scope, candidate.Key)] = candidate
+			identity := idempotencyRecordIdentity(candidate.Scope, candidate.Key)
+			if identityFilter == "" || identityFilter == identity {
+				s.idempotencyRecords[identity] = candidate
+			}
 			return nil
 		}); err != nil {
 			return err
 		}
 	}
-	if revision != s.revision {
+	if expectedRevision != nil && revision != *expectedRevision {
 		return fmt.Errorf("%w: idempotency revision scan mismatch", ErrInvalidRecord)
 	}
 	s.purgeExpiredIdempotencyRecordsLocked(now)

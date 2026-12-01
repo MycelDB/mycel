@@ -172,6 +172,13 @@ func scanSegment(path string, kind SegmentKind, enc *encryption.Service, visit f
 }
 
 func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, startOffset int64, visit func(scannedRecord) error) error {
+	return scanSegmentFromContext(context.Background(), path, kind, enc, startOffset, visit)
+}
+
+func scanSegmentFromContext(ctx context.Context, path string, kind SegmentKind, enc *encryption.Service, startOffset int64, visit func(scannedRecord) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -191,6 +198,9 @@ func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, sta
 		return err
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		off, _ := f.Seek(0, io.SeekCurrent)
 		buf := make([]byte, recordHeaderLen)
 		_, err := io.ReadFull(f, buf)
@@ -223,7 +233,7 @@ func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, sta
 		recordKind := RecordKind(buf[recordKindOffset])
 		if enc != nil {
 			var err error
-			payload, err = enc.DecryptRecord(context.Background(), payload, graphRecordAAD(filepath.Base(path), kind, recordKind, txnID, entityID))
+			payload, err = enc.DecryptRecord(ctx, payload, graphRecordAAD(filepath.Base(path), kind, recordKind, txnID, entityID))
 			if err != nil {
 				return err
 			}
