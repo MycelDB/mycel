@@ -797,8 +797,17 @@ func (g *Group) Propose(ctx context.Context, cmd RaftCommand) (ProposalResult, e
 
 func (g *Group) run() {
 	defer close(g.done)
-	defer g.node.Stop()
-	defer g.failReadWaiters(context.Canceled)
+	defer func() {
+		// Stop the node before notifying waiters so no proposal can be accepted
+		// after this cleanup. Completed proposals already have results; canceling
+		// a remaining wait says nothing about the command's eventual outcome.
+		g.node.Stop()
+		err := g.ApplyFailure()
+		if err == nil {
+			err = context.Canceled
+		}
+		g.failWaiters(err)
+	}()
 	for {
 		select {
 		case <-g.ctx.Done():
