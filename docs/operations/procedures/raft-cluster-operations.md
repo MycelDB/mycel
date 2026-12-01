@@ -196,6 +196,16 @@ To downgrade after any v0.20 daemon has started:
 - If no compatible physical backup exists, create a fresh cluster with the older daemon, recreate required principals/spaces/domains/schemas, and import previously exported domain data through normal APIs. Do not treat a post-upgrade V2 Raft snapshot or post-upgrade system backup as an older-daemon restore artifact.
 - A downgrade loses the v0.20 retained idempotency ledger. Do not automatically retry unresolved v0.20 commits after downgrade; reconcile their original commit outcome first to avoid duplicate graph effects.
 
+## Graceful daemon shutdown
+
+On graceful shutdown, the daemon closes its health listener (if configured)
+and rejects new `CommitTransaction` calls with `Unavailable`. It waits up to
+three seconds for already-admitted commits, including forwarded commits,
+before starting gRPC transport shutdown, so Raft peer messages can still
+arrive during the wait. This bounds the commit-drain step, not the entire
+daemon shutdown. A lost reply can still leave a commit outcome ambiguous,
+for example after abrupt termination or loss of quorum.
+
 ## Resolve an ambiguous graph commit
 
 If `CommitTransaction` times out or loses its reply, persist the original

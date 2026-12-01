@@ -169,6 +169,7 @@ type TransactionService struct {
 	graphs                TransactionGraphCommitter
 	router                ClientRequestRouter
 	validateOutcomeCaller CommitOutcomeCallerValidator
+	commitDrain           commitDrain
 }
 
 func NewTransactionService(sessions daemonsession.Manager, args ...any) *TransactionService {
@@ -277,6 +278,10 @@ func (s *TransactionService) CommitTransaction(ctx context.Context, req *clientv
 	if err != nil {
 		return nil, err
 	}
+	if !s.commitDrain.enter() {
+		return nil, status.Error(codes.Unavailable, "daemon is shutting down and is not admitting new commits")
+	}
+	defer s.commitDrain.leave()
 	if s.router != nil {
 		res := &clientv1.CommitTransactionResponse{}
 		forwarded, err := s.router.ForwardUnary(ctx, clientv1.TransactionService_CommitTransaction_FullMethodName, "", req.GetTransactionId(), req, res)

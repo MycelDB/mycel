@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	activityservice "github.com/myceldb/mycel/internal/activity/service"
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
@@ -82,8 +83,11 @@ type Config struct {
 	ForwardingConnPool       *backend.ForwardingConnPool
 }
 
+const gracefulCommitDrainWait = 3 * time.Second
+
 type Server struct {
 	grpcServer     *grpc.Server
+	transactions   *clientapi.TransactionService
 	listener       net.Listener
 	logger         *slog.Logger
 	readiness      *readiness.Monitor
@@ -308,7 +312,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
-	srv := &Server{grpcServer: grpcServer, listener: listener, logger: cfg.Logger, readiness: monitor}
+	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, listener: listener, logger: cfg.Logger, readiness: monitor}
 	if cfg.HealthAddr != "" {
 		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
 			return nil, err
@@ -460,6 +464,18 @@ func (s *Server) GracefulStop() {
 		return
 	}
 	s.stopHealth()
+	if s.transactions != nil {
+		// gRPC's graceful stop rejects new streams, including the unary Raft
+		// messages on this listener. Let admitted commits finish while those
+		// messages can still arrive, then let gRPC flush the handler replies.
+		select {
+		case <-s.transactions.BeginCommitDrain():
+		case <-time.After(gracefulCommitDrainWait):
+			if s.logger != nil {
+				s.logger.Warn("commit drain deadline reached; continuing gRPC shutdown")
+			}
+		}
+	}
 	s.grpcServer.GracefulStop()
 }
 
