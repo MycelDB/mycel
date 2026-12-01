@@ -20,7 +20,7 @@ reopen Gates 1–12.
 | Deterministic target reference datasets | Partial | Initial Float32/vector, BM25/BM25F, Boolean/phrase, graph filtering, RRF, structural GQL `SEARCH`, plan-cache and resource-limit fixtures are checked in; normalization/max-dimension/coverage datasets remain |
 | Reusable disabled-by-default fault injection | Partial | `internal/runtime/faultinject` provides reviewed deterministic points and tests; owning persistence/inference/publication paths still need wiring |
 | ADR register for Gates 1–12 | Complete | [`architecture-decision-register.md`](architecture-decision-register.md) |
-| Target API descriptor golden | Complete | `mycel-api/docs/semantic-refactoring/target-api-services.json` plus API validation script |
+| Target API descriptor golden | Partial | Service/operation ownership is frozen in `mycel-api/docs/semantic-refactoring/target-api-services.json`; final operation-to-RPC mapping and descriptor assertions remain |
 | Error-reason and capability registries | Complete | `mycel-api/docs/semantic-refactoring/error-reason-registry.json` and `capability-registry.json` |
 | Compatibility/common-operation/introspection fixtures | Complete | `mycel-api/docs/semantic-refactoring/client-operability-contract.json` plus API validation script |
 | Benchmark dataset/runner manifests | Pending | Four profiles, checksums, seeds and regression calculation |
