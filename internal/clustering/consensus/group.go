@@ -129,6 +129,7 @@ type Group struct {
 	appliedIndex         uint64
 	waiters              map[string]chan proposalOutcome
 	readSeq              uint64
+	readinessGeneration  uint64
 	readWaiters          map[string]chan readIndexOutcome
 	readDiagnostics      ReadDiagnostics
 	applyFailure         error
@@ -775,7 +776,10 @@ func (g *Group) processReady(rd raft.Ready) bool {
 	defer g.backupMu.RUnlock()
 	if rd.SoftState != nil {
 		g.mu.Lock()
-		g.leader = NodeID(rd.SoftState.Lead)
+		if leader := NodeID(rd.SoftState.Lead); leader != g.leader {
+			g.leader = leader
+			g.readinessGeneration++
+		}
 		localLeader := g.leader == g.nodeID
 		g.mu.Unlock()
 		if !localLeader {
@@ -791,6 +795,7 @@ func (g *Group) processReady(rd raft.Ready) bool {
 			g.fail(err)
 			return false
 		}
+		g.invalidateReadiness()
 		g.markApplied(rd.Snapshot.Metadata.Index)
 	}
 	// Persist entries before HardState. If appending fails, writing a commit
@@ -901,6 +906,7 @@ func (g *Group) applyEntry(entry raftpb.Entry) error {
 			}
 			cc = v2
 		}
+		g.invalidateReadiness()
 		cs := g.node.ApplyConfChange(cc)
 		if store, ok := g.storage.(interface{ SetConfState(raftpb.ConfState) error }); ok {
 			if err := store.SetConfState(*cs); err != nil {
