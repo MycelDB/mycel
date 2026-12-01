@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "grammar_extension_version": "1",
+  "accepted": [
+    {
+      "name": "direct_lexical",
+      "statement": "MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'idx_notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
+      "parameter_types": {"query": "string", "top": "uint32"},
+      "form": "lexical"
+    },
+    {
+      "name": "direct_vector_text",
+      "statement": "MATCH (n:Note) SEARCH n USING VECTOR INDEX 'idx_note_vectors' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
+      "parameter_types": {"query": "string", "top": "uint32"},
+      "form": "vector_text"
+    },
+    {
+      "name": "direct_typed_vector",
+      "statement": "MATCH (n:Note) SEARCH n USING VECTOR INDEX 'idx_note_vectors' VERSION 'iv_note_vectors_7' QUERY VECTOR $query_vector TOP $top AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
+      "parameter_types": {"query_vector": "vector<float32,type=et_note_1536>", "top": "uint32"},
+      "form": "vector_typed"
+    },
+    {
+      "name": "search_profile",
+      "statement": "MATCH (n:Note) SEARCH n USING PROFILE 'profile_notes' VERSION 'spv_notes_3' PARAMETERS {query: $query, top: $top} AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
+      "parameter_types": {"query": "string", "top": "uint32"},
+      "form": "profile"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "retrieval_mutation",
+      "statement": "MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'idx_notes' QUERY TEXT $query AS hit SET n.seen = true RETURN n",
+      "reason": "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED"
+    },
+    {
+      "name": "literal_query_text",
+      "statement": "MATCH (n:Note) SEARCH n USING VECTOR INDEX 'idx_note_vectors' QUERY TEXT 'secret text' AS hit RETURN n",
+      "reason": "RETRIEVAL_INPUT_PARAMETER_REQUIRED"
+    },
+    {
+      "name": "removed_semantic_similar",
+      "statement": "MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'memory', TOP 10) RETURN n",
+      "reason": "GQL_SYMBOL_REMOVED"
+    }
+  ],
+  "plan_cache_vectors": [
+    {
+      "name": "same_structure_different_values",
+      "same_template": true,
+      "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
+      "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"}
+    },
+    {
+      "name": "typed_vector_type_changes_template",
+      "same_template": false,
+      "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["vector<float32,type=et_note_1536>", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
+      "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["vector<float32,type=et_note_768>", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"}
+    },
+    {
+      "name": "active_version_change_invalidates",
+      "same_template": false,
+      "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
+      "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_8"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"}
+    }
+  ],
+  "resource_limits": {
+    "gql_bytes": {"default": 262144, "hard": 1048576},
+    "script_bytes": {"default": 1048576, "hard": 4194304},
+    "script_statements": {"default": 100, "hard": 1000},
+    "parameters": {"default": 1000, "hard": 10000},
+    "parameter_bytes": {"default": 8388608, "hard": 33554432},
+    "query_text_bytes": {"default": 65536, "hard": 262144},
+    "retrieval_paths": {"default": 8, "hard": 32},
+    "term_expansions": {"default": 1000, "hard": 10000},
+    "postings_or_index_entries": {"default": 1000000, "hard": 10000000},
+    "candidates": {"default": 50000, "hard": 500000},
+    "vectors_scored": {"default": 100000, "hard": 500000},
+    "graph_starts": {"default": 1000, "hard": 10000},
+    "graph_nodes": {"default": 50000, "hard": 500000},
+    "graph_edges": {"default": 50000, "hard": 1000000},
+    "adjacency_calls": {"default": 10000, "hard": 100000},
+    "intermediate_rows": {"default": 50000, "hard": 500000},
+    "output_rows": {"default": 10000, "hard": 100000},
+    "retained_memory_bytes": {"default": 134217728, "hard": 536870912},
+    "depth": {"default": 8, "hard": 32},
+    "workers": {"default": 8, "hard": 32},
+    "deadline_seconds": {"default": 30, "hard": 120}
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "float32_conversion": [
+    {"name": "positive_zero", "input": "0", "expected_bits": "00000000"},
+    {"name": "negative_zero", "input": "-0", "expected_bits": "80000000"},
+    {"name": "one", "input": "1", "expected_bits": "3f800000"},
+    {"name": "halfway_rounds_to_even_lower", "input": "1.000000059604644775390625", "expected_bits": "3f800000"},
+    {"name": "halfway_rounds_to_even_upper", "input": "1.000000178813934326171875", "expected_bits": "3f800002"},
+    {"name": "smallest_positive_subnormal", "input": "1.4012984643248170709237295832899161312802619418765e-45", "expected_bits": "00000001"}
+  ],
+  "vector_cases": [
+    {
+      "name": "inner_product_order",
+      "metric": "inner_product",
+      "query": [1, -2, 0.5],
+      "candidates": [
+        {"id": "A", "vector": [2, 1, 4], "expected_score": 2},
+        {"id": "B", "vector": [1, -2, 0.5], "expected_score": 5.25},
+        {"id": "C", "vector": [-1, 0, 2], "expected_score": 0}
+      ],
+      "expected_order": ["B", "A", "C"]
+    },
+    {
+      "name": "negative_squared_l2_order",
+      "metric": "negative_squared_l2",
+      "query": [1, 2],
+      "candidates": [
+        {"id": "exact", "vector": [1, 2], "expected_score": 0},
+        {"id": "near", "vector": [2, 4], "expected_score": -5},
+        {"id": "far", "vector": [-1, 2], "expected_score": -4}
+      ],
+      "expected_order": ["exact", "far", "near"]
+    },
+    {
+      "name": "cosine_axis_order",
+      "metric": "cosine",
+      "query": [1, 0],
+      "candidates": [
+        {"id": "same", "vector": [1, 0], "expected_score": 1},
+        {"id": "orthogonal", "vector": [0, 1], "expected_score": 0},
+        {"id": "opposite", "vector": [-1, 0], "expected_score": -1}
+      ],
+      "expected_order": ["same", "orthogonal", "opposite"]
+    },
+    {
+      "name": "stable_identity_tie",
+      "metric": "inner_product",
+      "query": [1, 1],
+      "candidates": [
+        {"id": "node-b", "vector": [1, 0], "expected_score": 1},
+        {"id": "node-a", "vector": [0, 1], "expected_score": 1}
+      ],
+      "expected_order": ["node-a", "node-b"]
+    }
+  ],
+  "bm25": {
+    "corpus_documents": 3,
+    "document_frequency": 2,
+    "average_length": 100,
+    "k1": 1.2,
+    "b": 0.75,
+    "documents": [
+      {"id": "d1", "term_frequency": 2, "length": 100, "expected_score": 0.6462549902128865},
+      {"id": "d2", "term_frequency": 1, "length": 50, "expected_score": 0.5908617053374963},
+      {"id": "d3", "term_frequency": 0, "length": 80, "expected_score": 0}
+    ],
+    "expected_order": ["d1", "d2", "d3"]
+  },
+  "bm25f": {
+    "corpus_documents": 3,
+    "document_frequency": 2,
+    "k1": 1.2,
+    "fields": [
+      {"name": "title", "weight": 2, "b": 0.75, "average_length": 10},
+      {"name": "body", "weight": 1, "b": 0.75, "average_length": 100}
+    ],
+    "documents": [
+      {"id": "d1", "term_frequencies": {"title": 1, "body": 2}, "lengths": {"title": 5, "body": 100}, "expected_score": 0.8401314872767525},
+      {"id": "d2", "term_frequencies": {"title": 0, "body": 1}, "lengths": {"title": 10, "body": 50}, "expected_score": 0.5908617053374964},
+      {"id": "d3", "term_frequencies": {"title": 0, "body": 0}, "lengths": {"title": 10, "body": 80}, "expected_score": 0}
+    ],
+    "expected_order": ["d1", "d2", "d3"]
+  },
+  "lexical_matching": {
+    "documents": [
+      {"id": "d1", "text": ["graph", "memory", "search"], "tags": ["semantic"]},
+      {"id": "d2", "text": ["graph", "database"], "tags": ["storage"]},
+      {"id": "d3", "text": ["memory", "graph"], "tags": []}
+    ],
+    "cases": [
+      {"name": "term", "expression": {"kind": "term", "field": "text", "value": "graph"}, "expected_ids": ["d1", "d2", "d3"]},
+      {"name": "and", "expression": {"kind": "and", "children": [{"kind": "term", "field": "text", "value": "graph"}, {"kind": "term", "field": "text", "value": "memory"}]}, "expected_ids": ["d1", "d3"]},
+      {"name": "phrase", "expression": {"kind": "phrase", "field": "text", "values": ["graph", "memory"]}, "expected_ids": ["d1"]},
+      {"name": "not", "expression": {"kind": "not", "child": {"kind": "term", "field": "tags", "value": "storage"}}, "expected_ids": ["d1", "d3"]}
+    ]
+  },
+  "graph_filtering": {
+    "entities": [
+      {"id": "n1", "labels": ["Note"], "properties": {"owner": "alice", "archived": "false"}},
+      {"id": "n2", "labels": ["Note"], "properties": {"owner": "bob", "archived": "false"}},
+      {"id": "n3", "labels": ["Note", "Important"], "properties": {"owner": "alice", "archived": "true"}},
+      {"id": "n4", "labels": ["Page"], "properties": {"owner": "alice", "archived": "false"}}
+    ],
+    "cases": [
+      {"name": "label_and_owner", "required_label": "Note", "property_equals": {"owner": "alice"}, "expected_ids": ["n1", "n3"]},
+      {"name": "active_notes", "required_label": "Note", "property_equals": {"archived": "false"}, "expected_ids": ["n1", "n2"]},
+      {"name": "important", "required_label": "Important", "property_equals": {}, "expected_ids": ["n3"]}
+    ]
+  },
+  "rrf": {
+    "rank_constant": 60,
+    "paths": [
+      {"name": "lexical", "weight": 0.6, "ids": ["A", "B", "C"]},
+      {"name": "vector", "weight": 0.4, "ids": ["B", "D", "A"]}
+    ],
+    "expected_scores": {
+      "A": 0.016185271922976842,
+      "B": 0.016234796404019036,
+      "C": 0.009523809523809523,
+      "D": 0.0064516129032258064
+    },
+    "expected_order": ["B", "A", "C", "D"]
+  }
+}

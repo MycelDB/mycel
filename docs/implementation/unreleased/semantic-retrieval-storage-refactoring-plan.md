@@ -440,6 +440,9 @@ image digests and retains only redacted artifacts.
 Freeze the implementation choices that affect persisted formats, public
 contracts, security, and recovery. No production behavior changes.
 
+Phase 0 evidence and live completion status are indexed in
+[`semantic-refactoring/README.md`](semantic-refactoring/README.md).
+
 ### Work
 
 - Record baseline correctness and performance for graph writes, current lexical
