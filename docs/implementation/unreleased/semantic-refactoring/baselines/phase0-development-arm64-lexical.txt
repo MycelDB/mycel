@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/myceldb/mycel/internal/search/lexical/index
+cpu: Apple M4 Max
+BenchmarkSearchBroadTerm10000FirstPage-16    	     270	   9092218 ns/op	 8831254 B/op	   80095 allocs/op
+BenchmarkSearchBroadTerm10000FirstPage-16    	     256	   9217067 ns/op	 8831253 B/op	   80095 allocs/op
+BenchmarkSearchBroadTerm10000FirstPage-16    	     262	   9250437 ns/op	 8831276 B/op	   80095 allocs/op
+BenchmarkSearchBroadTerm10000FirstPage-16    	     255	   9253486 ns/op	 8831287 B/op	   80095 allocs/op
+BenchmarkSearchBroadTerm10000FirstPage-16    	     267	   8493336 ns/op	 8831266 B/op	   80095 allocs/op
+PASS
+ok  	github.com/myceldb/mycel/internal/search/lexical/index	17.190s

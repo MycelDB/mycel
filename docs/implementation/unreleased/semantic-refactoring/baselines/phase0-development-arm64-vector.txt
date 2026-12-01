@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/myceldb/mycel/internal/semantic/vectorstore
+cpu: Apple M4 Max
+BenchmarkLegacyCosineScan10000x768-16    	     350	   6777840 ns/op	9064.83 MB/s	       0 B/op	       0 allocs/op
+BenchmarkLegacyCosineScan10000x768-16    	     349	   6785718 ns/op	9054.31 MB/s	       0 B/op	       0 allocs/op
+BenchmarkLegacyCosineScan10000x768-16    	     351	   6794038 ns/op	9043.22 MB/s	       0 B/op	       0 allocs/op
+BenchmarkLegacyCosineScan10000x768-16    	     351	   6809553 ns/op	9022.62 MB/s	       0 B/op	       0 allocs/op
+BenchmarkLegacyCosineScan10000x768-16    	     351	   6805177 ns/op	9028.42 MB/s	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/myceldb/mycel/internal/semantic/vectorstore	15.884s
