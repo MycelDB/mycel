@@ -21,13 +21,14 @@ import (
 const spacesStoreFile = "spaces.json"
 
 type storedSpace struct {
-	SpaceID   domainspace.SpaceID       `json:"space_id"`
-	OwnerID   identity.PrincipalID      `json:"owner_id"`
-	Name      string                    `json:"name"`
-	Status    string                    `json:"status"`
-	Settings  domainspace.SpaceSettings `json:"settings,omitempty"`
-	CreatedAt time.Time                 `json:"created_at,omitempty"`
-	UpdatedAt time.Time                 `json:"updated_at,omitempty"`
+	SpaceID          domainspace.SpaceID       `json:"space_id"`
+	OwnerID          identity.PrincipalID      `json:"owner_id"`
+	Name             string                    `json:"name"`
+	Status           string                    `json:"status"`
+	Settings         domainspace.SpaceSettings `json:"settings,omitempty"`
+	SecurityRevision uint64                    `json:"security_revision,omitempty"`
+	CreatedAt        time.Time                 `json:"created_at,omitempty"`
+	UpdatedAt        time.Time                 `json:"updated_at,omitempty"`
 }
 
 type defaultManager struct {
@@ -169,13 +170,14 @@ func (m *defaultManager) Create(ctx context.Context, in CreateInput) (domainspac
 	}
 	now := time.Now().UTC()
 	s := storedSpace{
-		SpaceID:   uuid.New(),
-		OwnerID:   in.OwnerID,
-		Name:      in.Name,
-		Status:    status,
-		Settings:  in.Settings,
-		CreatedAt: now,
-		UpdatedAt: now,
+		SpaceID:          uuid.New(),
+		OwnerID:          in.OwnerID,
+		Name:             in.Name,
+		Status:           status,
+		Settings:         in.Settings,
+		SecurityRevision: 1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	m.spaces = append(m.spaces, s)
 	m.rebuildIndex()
@@ -212,7 +214,11 @@ func (m *defaultManager) ApplyCreate(ctx context.Context, space domainspace.Spac
 	if status == "" {
 		status = "active"
 	}
-	s := storedSpace{SpaceID: space.SpaceID, OwnerID: space.OwnerID, Name: space.Name, Status: status, Settings: space.Settings, CreatedAt: space.CreatedAt, UpdatedAt: space.UpdatedAt}
+	securityRevision := space.SecurityRevision
+	if securityRevision == 0 {
+		securityRevision = 1
+	}
+	s := storedSpace{SpaceID: space.SpaceID, OwnerID: space.OwnerID, Name: space.Name, Status: status, Settings: space.Settings, SecurityRevision: securityRevision, CreatedAt: space.CreatedAt, UpdatedAt: space.UpdatedAt}
 	m.spaces = append(m.spaces, s)
 	m.rebuildIndex()
 	if err := m.persist(); err != nil {
@@ -291,14 +297,19 @@ func (s storedSpace) toModel() domainspace.Space {
 	if updatedAt.IsZero() {
 		updatedAt = createdAt
 	}
+	securityRevision := s.SecurityRevision
+	if securityRevision == 0 {
+		securityRevision = 1
+	}
 	return domainspace.Space{
-		SpaceID:   s.SpaceID,
-		OwnerID:   s.OwnerID,
-		Name:      s.Name,
-		Status:    s.Status,
-		Settings:  s.Settings,
-		CreatedAt: createdAt,
-		UpdatedAt: updatedAt,
+		SpaceID:          s.SpaceID,
+		OwnerID:          s.OwnerID,
+		Name:             s.Name,
+		Status:           s.Status,
+		Settings:         s.Settings,
+		SecurityRevision: securityRevision,
+		CreatedAt:        createdAt,
+		UpdatedAt:        updatedAt,
 	}
 }
 

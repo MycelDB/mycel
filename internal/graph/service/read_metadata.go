@@ -45,6 +45,8 @@ type ReadMetadata struct {
 	ReadIndex        uint64               `json:"read_index,omitempty"`
 	AppliedIndex     uint64               `json:"applied_index,omitempty"`
 	ObservedRevision int64                `json:"observed_revision,omitempty"`
+	SpaceID          string               `json:"space_id,omitempty"`
+	DomainID         string               `json:"domain_id,omitempty"`
 	Stale            bool                 `json:"stale,omitempty"`
 	StaleReason      string               `json:"stale_reason,omitempty"`
 	RevisionWitness  []byte               `json:"revision_witness,omitempty"`
@@ -201,6 +203,8 @@ func (r *ReadMetadataRecorder) Summary() *ReadMetadata {
 		}
 		return dependencies[i].ID < dependencies[j].ID
 	})
+	out.SpaceID = scopeSpace
+	out.DomainID = scopeDomain
 	out.Dependencies = dependencies
 	out.RevisionWitness = encodeRevisionWitness(scopeSpace, scopeDomain, dependencies, r.witnessKey)
 	return &out

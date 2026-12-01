@@ -11,6 +11,12 @@ import (
 // SchemaID identifies a domain schema version.
 type SchemaID = uuid.UUID
 
+// EntityTypeID and FieldID are durable schema identities. Names and labels are
+// mutable presentation metadata and are never used as persisted identity after
+// bootstrap.
+type EntityTypeID = uuid.UUID
+type FieldID = uuid.UUID
+
 // SchemaMode controls how schema misses are handled.
 type SchemaMode string
 
@@ -54,37 +60,43 @@ type DomainSchema struct {
 }
 
 type NodeType struct {
-	Name       string
-	Labels     []string
-	Properties []FieldSpec
-	Payload    []FieldSpec
-	Meta       []FieldSpec
-	Indexing   IndexPolicy
-	UI         UIHints
-	Reserved   bool
+	ID            EntityTypeID
+	Name          string
+	PreviousNames []string
+	Labels        []string
+	Properties    []FieldSpec
+	Payload       []FieldSpec
+	Meta          []FieldSpec
+	Indexing      IndexPolicy
+	UI            UIHints
+	Reserved      bool
 }
 
 type EdgeType struct {
-	Name       string
-	Labels     []string
-	From       EndpointSpec
-	To         EndpointSpec
-	Properties []FieldSpec
-	Payload    []FieldSpec
-	Meta       []FieldSpec
-	Indexing   IndexPolicy
-	Hierarchy  *HierarchyPolicy
-	UI         UIHints
-	Reserved   bool
+	ID            EntityTypeID
+	Name          string
+	PreviousNames []string
+	Labels        []string
+	From          EndpointSpec
+	To            EndpointSpec
+	Properties    []FieldSpec
+	Payload       []FieldSpec
+	Meta          []FieldSpec
+	Indexing      IndexPolicy
+	Hierarchy     *HierarchyPolicy
+	UI            UIHints
+	Reserved      bool
 }
 
 type FieldSpec struct {
-	Name        string
-	Type        FieldType
-	Required    bool
-	Repeated    bool
-	EnumValues  []string
-	Description string
+	ID            FieldID
+	Name          string
+	PreviousNames []string
+	Type          FieldType
+	Required      bool
+	Repeated      bool
+	EnumValues    []string
+	Description   string
 }
 
 type IndexTargetKind string
@@ -163,6 +175,7 @@ func (s DomainSchema) Normalize() DomainSchema {
 	for i := range s.NodeTypes {
 		s.NodeTypes[i].Name = strings.TrimSpace(s.NodeTypes[i].Name)
 		s.NodeTypes[i].Labels = trimStrings(s.NodeTypes[i].Labels)
+		s.NodeTypes[i].PreviousNames = trimStrings(s.NodeTypes[i].PreviousNames)
 		normalizeFields(s.NodeTypes[i].Properties)
 		normalizeFields(s.NodeTypes[i].Payload)
 		normalizeFields(s.NodeTypes[i].Meta)
@@ -170,6 +183,7 @@ func (s DomainSchema) Normalize() DomainSchema {
 	for i := range s.EdgeTypes {
 		s.EdgeTypes[i].Name = strings.TrimSpace(s.EdgeTypes[i].Name)
 		s.EdgeTypes[i].Labels = trimStrings(s.EdgeTypes[i].Labels)
+		s.EdgeTypes[i].PreviousNames = trimStrings(s.EdgeTypes[i].PreviousNames)
 		s.EdgeTypes[i].From.NodeTypes = trimStrings(s.EdgeTypes[i].From.NodeTypes)
 		s.EdgeTypes[i].From.Labels = trimStrings(s.EdgeTypes[i].From.Labels)
 		s.EdgeTypes[i].To.NodeTypes = trimStrings(s.EdgeTypes[i].To.NodeTypes)
@@ -226,5 +240,6 @@ func trimStrings(values []string) []string {
 func normalizeFields(fields []FieldSpec) {
 	for i := range fields {
 		fields[i].Name = strings.TrimSpace(fields[i].Name)
+		fields[i].PreviousNames = trimStrings(fields[i].PreviousNames)
 	}
 }

@@ -48,6 +48,7 @@ type Module struct {
 	mu                               sync.Mutex
 	raftAppliedCommandsMu            sync.Mutex
 	globalMutationMu                 sync.Mutex
+	authorizationRevisionMu          sync.Mutex
 	credentialProjectionRepairNeeded bool
 	publicationFencesMu              sync.Mutex
 	publicationFences                map[string]*semanticPublicationFence

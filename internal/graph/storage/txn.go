@@ -7,24 +7,27 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	"github.com/myceldb/mycel/internal/graph/model"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
 )
 
 type localTxn struct {
-	store            *LocalStore
-	id               uuid.UUID
-	nodePuts         []graph.Node
-	nodeDeletes      []graph.NodeID
-	edgePuts         []graph.Edge
-	edgeDeletes      []graph.EdgeID
-	expectedRevision *uint64
-	revisionFences   []RevisionFence
-	commandID        string
-	changeBatch      ChangeBatchInput
-	commitHook       CommitHook
-	idempotency      *IdempotencyRecord
-	closed           bool
+	store              *LocalStore
+	id                 uuid.UUID
+	nodePuts           []graph.Node
+	nodePatches        map[graph.NodeID][]DataPatch
+	nodeDeletes        []graph.NodeID
+	edgePuts           []graph.Edge
+	edgeDeletes        []graph.EdgeID
+	expectedRevision   *uint64
+	revisionFences     []RevisionFence
+	dataRevisionFences []DataRevisionFence
+	commandID          string
+	changeBatch        ChangeBatchInput
+	commitHook         CommitHook
+	idempotency        *IdempotencyRecord
+	closed             bool
 }
 
 func (t *localTxn) ExpectRevision(revision uint64) {
@@ -52,6 +55,23 @@ func (t *localTxn) ExpectRevisionFence(fence RevisionFence) {
 	t.revisionFences = append(t.revisionFences, fence)
 }
 
+func (t *localTxn) ExpectDataRevision(fence DataRevisionFence) {
+	if t.closed || fence.Ref.Validate() != nil {
+		return
+	}
+	key := fence.Ref.Normalize().Key()
+	for i := range t.dataRevisionFences {
+		existing := &t.dataRevisionFences[i]
+		if existing.Ref.Key() == key {
+			if existing.Revision != fence.Revision {
+				existing.Revision = ^uint64(0)
+			}
+			return
+		}
+	}
+	t.dataRevisionFences = append(t.dataRevisionFences, DataRevisionFence{Ref: fence.Ref.Normalize(), Revision: fence.Revision})
+}
+
 func (t *localTxn) SetIdentity(commandID string, transactionID uuid.UUID) error {
 	if t.closed {
 		return ErrTxnClosed
@@ -72,7 +92,11 @@ func (t *localTxn) SetChangeBatch(input ChangeBatchInput) error {
 	if len(input.Payload) > 16<<20 {
 		return fmt.Errorf("%w: change batch exceeds 16 MiB", ErrUnsupported)
 	}
-	t.changeBatch = ChangeBatchInput{Kind: strings.TrimSpace(input.Kind), Payload: append([]byte(nil), input.Payload...)}
+	batch := ChangeBatchInput{Kind: strings.TrimSpace(input.Kind), Payload: append([]byte(nil), input.Payload...)}
+	if err := validateSecurityOverlayBatch(batch); err != nil {
+		return err
+	}
+	t.changeBatch = batch
 	return nil
 }
 
@@ -98,6 +122,35 @@ func (t *localTxn) PutNode(node graph.Node) error {
 	t.nodePuts = append(t.nodePuts, cloneNode(node))
 	return nil
 }
+func (t *localTxn) PutNodePatch(node graph.Node, patches []DataPatch) error {
+	if t.closed {
+		return ErrTxnClosed
+	}
+	if len(patches) == 0 {
+		return t.PutNode(node)
+	}
+	if t.nodePatches == nil {
+		t.nodePatches = map[graph.NodeID][]DataPatch{}
+	}
+	seen := map[string]bool{}
+	cloned := make([]DataPatch, 0, len(patches))
+	for _, patch := range patches {
+		patch.Ref = patch.Ref.Normalize()
+		if err := patch.Ref.Validate(); err != nil || patch.Ref.EntityKind != derived.EntityKindNode || patch.Ref.EntityID != node.ID.String() {
+			return fmt.Errorf("%w: invalid node data patch", ErrInvalidRecord)
+		}
+		if seen[patch.Ref.Key()] {
+			return fmt.Errorf("%w: duplicate node data patch", ErrInvalidRecord)
+		}
+		seen[patch.Ref.Key()] = true
+		cloned = append(cloned, patch)
+		t.ExpectDataRevision(DataRevisionFence{Ref: patch.Ref, Revision: patch.ExpectedRevision})
+	}
+	t.nodePuts = append(t.nodePuts, cloneNode(node))
+	t.nodePatches[node.ID] = cloned
+	return nil
+}
+
 func (t *localTxn) DeleteNode(id graph.NodeID) error {
 	if t.closed {
 		return ErrTxnClosed
@@ -259,8 +312,17 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	if _, ok := t.revisionFenceConflict(); ok {
 		return CommitInfo{}, ErrRevisionFenceConflict
 	}
+	if _, ok := t.dataRevisionFenceConflict(); ok {
+		return CommitInfo{}, ErrConflict
+	}
+	if t.securityErasureConflict() || t.securityOverlayConflict() {
+		return CommitInfo{}, ErrConflict
+	}
 	if _, ok := t.invariantConflict(); ok {
 		return CommitInfo{}, ErrConflict
+	}
+	if err := t.resolveNodePatchesLocked(); err != nil {
+		return CommitInfo{}, err
 	}
 	timing.ConflictCheck = time.Since(stepStart)
 	stepStart = time.Now()
@@ -277,6 +339,45 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	timing.IndexValidation = time.Since(stepStart)
 
 	nextRevision := t.store.revision + 1
+	changedDataRefs := make([]derived.DataRef, 0)
+	deletedNodeDataKeys := make(map[graph.NodeID][]string, len(t.nodeDeletes))
+	for _, id := range t.nodeDeletes {
+		if previous, ok := t.store.nodeRecords[id]; ok {
+			changedDataRefs = append(changedDataRefs, nodeDeletionDataRefs(previous)...)
+			for key := range canonicalNodeFields(previous) {
+				deletedNodeDataKeys[id] = append(deletedNodeDataKeys[id], key)
+			}
+		}
+	}
+	deletedEdgeDataKeys := make(map[graph.EdgeID][]string, len(t.edgeDeletes))
+	for _, id := range t.edgeDeletes {
+		if previous, ok := t.store.edgeRecords[id]; ok {
+			changedDataRefs = append(changedDataRefs, edgeDeletionDataRefs(previous)...)
+			for key := range canonicalEdgeFields(previous) {
+				deletedEdgeDataKeys[id] = append(deletedEdgeDataKeys[id], key)
+			}
+		}
+	}
+	for i := range t.nodePuts {
+		previous, ok := t.store.nodeRecords[t.nodePuts[i].ID]
+		var previousPtr *graph.Node
+		if ok {
+			previousPtr = &previous
+		}
+		prepared, refs := prepareNodeDataRevisions(previousPtr, t.nodePuts[i], nextRevision)
+		changedDataRefs = append(changedDataRefs, refs...)
+		t.nodePuts[i] = prepared
+	}
+	for i := range t.edgePuts {
+		previous, ok := t.store.edgeRecords[t.edgePuts[i].ID]
+		var previousPtr *graph.Edge
+		if ok {
+			previousPtr = &previous
+		}
+		prepared, refs := prepareEdgeDataRevisions(previousPtr, t.edgePuts[i], nextRevision)
+		changedDataRefs = append(changedDataRefs, refs...)
+		t.edgePuts[i] = prepared
+	}
 	if idempotency != nil {
 		idempotency.StorageTxnID = t.id
 		idempotency.CommittedRevision = nextRevision
@@ -369,7 +470,7 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	if err := t.syncDataSegments(&timing); err != nil {
 		return CommitInfo{}, err
 	}
-	info := CommitInfo{TxnID: t.id, CommandID: t.commandID, NextRevision: nextRevision, Timing: timing}
+	info := CommitInfo{TxnID: t.id, CommandID: t.commandID, NextRevision: nextRevision, ChangedDataRefs: uniqueDataRefs(changedDataRefs), Timing: timing}
 	if t.commitHook != nil {
 		if err := t.commitHook(info); err != nil {
 			return CommitInfo{}, err
@@ -448,23 +549,36 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	for _, node := range t.nodePuts {
 		t.store.appendNodeVersion(node, false, nextRevision)
 		t.store.nodeModRev[node.ID] = nextRevision
+		updateDataRevisionIndex(t.store.dataModRev, node.DataRevisions, derivedNodeEntityRef(node.ID), node.EntityRevision)
 	}
 	for _, id := range t.nodeDeletes {
+		for _, key := range deletedNodeDataKeys[id] {
+			t.store.dataModRev[key] = nextRevision
+		}
 		t.store.appendNodeTombstone(id, nextRevision)
 		t.store.nodeModRev[id] = nextRevision
+		t.store.dataModRev[derivedNodeEntityRef(id).Key()] = nextRevision
 	}
 	for _, edge := range t.edgePuts {
 		t.store.appendEdgeVersion(edge, false, nextRevision)
 		t.store.edgeModRev[edge.ID] = nextRevision
+		updateDataRevisionIndex(t.store.dataModRev, edge.DataRevisions, derivedEdgeEntityRef(edge.ID), edge.EntityRevision)
 	}
 	for _, id := range t.edgeDeletes {
+		for _, key := range deletedEdgeDataKeys[id] {
+			t.store.dataModRev[key] = nextRevision
+		}
 		t.store.appendEdgeTombstone(id, nextRevision)
 		t.store.edgeModRev[id] = nextRevision
+		t.store.dataModRev[derivedEdgeEntityRef(id).Key()] = nextRevision
 	}
 	t.store.transactionCommits = append(t.store.transactionCommits, commitRecord)
 	t.store.commandCommits[t.commandID] = commitRecord
 	t.store.transactionByID[t.id] = commitRecord
 	t.store.changeBatches[nextRevision] = changeBatch
+	if err := t.store.applySecurityOverlayBatchLocked(changeBatch); err != nil {
+		return CommitInfo{}, err
+	}
 	t.store.lastCommitLocation = commitLocation
 	domains := t.touchedDomains()
 	t.store.markReadyIndexesIndexedThrough(nextRevision, domains)
@@ -473,6 +587,25 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	timing.Total = time.Since(totalStart)
 	info.Timing = timing
 	return info, nil
+}
+
+func (t *localTxn) resolveNodePatchesLocked() error {
+	for i := range t.nodePuts {
+		patches := t.nodePatches[t.nodePuts[i].ID]
+		if len(patches) == 0 {
+			continue
+		}
+		current, ok := t.store.nodeRecords[t.nodePuts[i].ID]
+		if !ok {
+			return ErrConflict
+		}
+		merged, err := mergeNodePatch(current, t.nodePuts[i], patches)
+		if err != nil {
+			return err
+		}
+		t.nodePuts[i] = merged
+	}
+	return nil
 }
 
 func (t *localTxn) appendPreparedRecord(target *segment, family FamilyKind, kind RecordKind, entityID uuid.UUID, ordinal uint32, payload []byte) (RecordLocation, PreparedRecordReference, error) {
@@ -504,6 +637,51 @@ func participatingFamilyRanges(references []PreparedRecordReference) []Participa
 		out[len(out)-1].RecordCount++
 	}
 	return out
+}
+
+func (t *localTxn) securityOverlayConflict() bool {
+	mutations, err := securityOverlayMutations(t.changeBatch)
+	if err != nil {
+		return true
+	}
+	erased := make(map[string]bool, len(t.store.securityErasures))
+	for key, value := range t.store.securityErasures {
+		erased[key] = value
+	}
+	for _, mutation := range mutations {
+		key := mutation.Ref.Normalize().Key()
+		if erased[key] && mutation.Action != derived.SecurityOverlayErase {
+			return true
+		}
+		if mutation.Action == derived.SecurityOverlayErase {
+			erased[key] = true
+		}
+	}
+	return false
+}
+
+func (t *localTxn) securityErasureConflict() bool {
+	for _, node := range t.nodePuts {
+		if t.store.entitySecurityErasedLocked(securityNodeRef(node.ID)) {
+			return true
+		}
+	}
+	for _, id := range t.nodeDeletes {
+		if t.store.entitySecurityErasedLocked(securityNodeRef(id)) {
+			return true
+		}
+	}
+	for _, edge := range t.edgePuts {
+		if t.store.entitySecurityErasedLocked(securityEdgeRef(edge.ID)) || t.store.nodeSecurityDeniedLocked(edge.FromID) || t.store.nodeSecurityDeniedLocked(edge.ToID) {
+			return true
+		}
+	}
+	for _, id := range t.edgeDeletes {
+		if t.store.entitySecurityErasedLocked(securityEdgeRef(id)) {
+			return true
+		}
+	}
+	return false
 }
 
 // invariantConflict reports graph-shape conflicts that are not captured by
@@ -601,12 +779,24 @@ func (t *localTxn) revisionFenceConflict() (RevisionFence, bool) {
 	return RevisionFence{}, false
 }
 
+func (t *localTxn) dataRevisionFenceConflict() (DataRevisionFence, bool) {
+	for _, fence := range t.dataRevisionFences {
+		if t.store.dataModRev[fence.Ref.Key()] != fence.Revision {
+			return fence, true
+		}
+	}
+	return DataRevisionFence{}, false
+}
+
 func (t *localTxn) writeSetConflict() (string, bool) {
 	if t.expectedRevision == nil {
 		return "", false
 	}
 	base := *t.expectedRevision
 	for _, n := range t.nodePuts {
+		if len(t.nodePatches[n.ID]) > 0 {
+			continue
+		}
 		if t.store.nodeModRev[n.ID] > base {
 			return n.ID.String(), true
 		}

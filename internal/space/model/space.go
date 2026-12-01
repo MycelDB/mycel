@@ -14,11 +14,12 @@ type SpaceID = uuid.UUID
 
 // Space is an owner-scoped logical container for graph data.
 type Space struct {
-	SpaceID   SpaceID
-	OwnerID   identity.PrincipalID
-	Name      string
-	Status    string
-	Settings  SpaceSettings
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	SpaceID          SpaceID
+	OwnerID          identity.PrincipalID
+	Name             string
+	Status           string
+	Settings         SpaceSettings
+	SecurityRevision uint64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }

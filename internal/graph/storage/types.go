@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	"github.com/myceldb/mycel/internal/graph/model"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 )
@@ -21,6 +22,7 @@ var (
 	ErrRevisionFenceConflict = errors.New("graph storage: revision fence conflict")
 	ErrIdempotencyConflict   = errors.New("graph storage: idempotency key conflict")
 	ErrIdempotencyCapacity   = errors.New("graph storage: idempotency capacity exhausted")
+	ErrSnapshotExpired       = errors.New("graph storage: snapshot revision expired")
 )
 
 type StoreState string
@@ -154,6 +156,7 @@ type RevisionFence struct {
 
 type CommitInfo struct {
 	TxnID            uuid.UUID
+	ChangedDataRefs  []derived.DataRef
 	CommandID        string
 	NextRevision     uint64
 	Timing           CommitTiming
@@ -191,11 +194,13 @@ type CommitHook func(CommitInfo) error
 type Txn interface {
 	ExpectRevision(revision uint64)
 	ExpectRevisionFence(fence RevisionFence)
+	ExpectDataRevision(fence DataRevisionFence)
 	SetIdentity(commandID string, transactionID uuid.UUID) error
 	SetChangeBatch(input ChangeBatchInput) error
 	SetCommitHook(hook CommitHook)
 	SetIdempotency(record IdempotencyRecord)
 	PutNode(node graph.Node) error
+	PutNodePatch(node graph.Node, patches []DataPatch) error
 	DeleteNode(id graph.NodeID) error
 	PutEdge(edge graph.Edge) error
 	DeleteEdge(id graph.EdgeID) error

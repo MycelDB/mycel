@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 )
 
-const graphRaftSnapshotVersion = 5
+const graphRaftSnapshotVersion = 7
 
 type graphRaftSnapshot struct {
 	Version         int                              `json:"version"`
@@ -36,8 +37,11 @@ type graphRaftSpaceState struct {
 	DomainID               string                             `json:"domain_id"`
 	Revision               uint64                             `json:"revision"`
 	VisibleWatermark       uint64                             `json:"visible_watermark,omitempty"`
+	RetentionWatermark     uint64                             `json:"retention_watermark,omitempty"`
 	Nodes                  []graphmodel.Node                  `json:"nodes"`
 	Edges                  []graphmodel.Edge                  `json:"edges"`
+	NodeVersions           []graphstorage.NodeVersionSnapshot `json:"node_versions,omitempty"`
+	EdgeVersions           []graphstorage.EdgeVersionSnapshot `json:"edge_versions,omitempty"`
 	IdempotencyRecords     []graphstorage.IdempotencyRecord   `json:"idempotency_records,omitempty"`
 	Transactions           []graphstorage.TransactionSnapshot `json:"transactions,omitempty"`
 	TransactionLogBoundary graphstorage.RecordLocation        `json:"transaction_log_boundary,omitempty"`
@@ -93,11 +97,15 @@ func (m *Module) snapshotRaftPartition(ctx context.Context, partitionID, partiti
 		if err != nil {
 			return nil, err
 		}
-		nodes, err := store.ListNodes(ctx)
+		nodes, err := store.ListNodesIncludingSecurityDenied(ctx)
 		if err != nil {
 			return nil, err
 		}
-		edges, err := store.ListEdges(ctx)
+		edges, err := store.ListEdgesIncludingSecurityDenied(ctx)
+		if err != nil {
+			return nil, err
+		}
+		nodeVersions, edgeVersions, err := store.VersionSnapshots(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +124,7 @@ func (m *Module) snapshotRaftPartition(ctx context.Context, partitionID, partiti
 		if watermark != store.Revision() {
 			return nil, fmt.Errorf("graph snapshot transaction watermark mismatch for %s/%s", key.SpaceID, key.DomainID)
 		}
-		state := graphRaftSpaceState{SpaceID: key.SpaceID, DomainID: key.DomainID, Revision: watermark, VisibleWatermark: watermark, Nodes: nodes, Edges: edges, IdempotencyRecords: idempotencyRecords, Transactions: transactions, TransactionLogBoundary: boundary}
+		state := graphRaftSpaceState{SpaceID: key.SpaceID, DomainID: key.DomainID, Revision: watermark, VisibleWatermark: watermark, RetentionWatermark: store.RetentionWatermark(), Nodes: nodes, Edges: edges, NodeVersions: nodeVersions, EdgeVersions: edgeVersions, IdempotencyRecords: idempotencyRecords, Transactions: transactions, TransactionLogBoundary: boundary}
 		for _, entry := range authoritativeJournalEntries {
 			if entry.SpaceID == key.SpaceID && entry.DomainID == key.DomainID && entry.Revision <= watermark {
 				state.JournalEntries = append(state.JournalEntries, entry)
@@ -165,7 +173,7 @@ func (m *Module) restoreRaftPartition(ctx context.Context, data []byte, partitio
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
-	if snap.Version != 1 && snap.Version != 2 && snap.Version != 3 && snap.Version != 4 && snap.Version != graphRaftSnapshotVersion {
+	if snap.Version != 1 && snap.Version != 2 && snap.Version != 3 && snap.Version != 4 && snap.Version != 5 && snap.Version != 6 && snap.Version != graphRaftSnapshotVersion {
 		return fmt.Errorf("unsupported graph raft snapshot version %d", snap.Version)
 	}
 	if snap.PartitionID != partitionID || snap.PartitionCount != partitionCount {
@@ -292,6 +300,11 @@ func validateGraphRaftSnapshot(snap graphRaftSnapshot, partitionID, partitionCou
 				return fmt.Errorf("graph snapshot for space %s is missing its transaction-log boundary", state.SpaceID)
 			}
 		}
+		if snap.Version >= 6 {
+			if err := validateVersionSnapshots(state); err != nil {
+				return fmt.Errorf("graph snapshot for space %s has invalid MVCC history: %w", state.SpaceID, err)
+			}
+		}
 		transactions := make(map[uint64]struct{}, len(state.Transactions))
 		for _, transaction := range state.Transactions {
 			if err := graphstorage.ValidateTransactionSnapshot(transaction); err != nil {
@@ -352,6 +365,58 @@ func validateGraphRaftSnapshot(snap graphRaftSnapshot, partitionID, partitionCou
 	return nil
 }
 
+func validateVersionSnapshots(state graphRaftSpaceState) error {
+	lastNodeRevision := map[graphmodel.NodeID]uint64{}
+	liveNodes := map[graphmodel.NodeID]graphmodel.Node{}
+	for _, version := range state.NodeVersions {
+		if version.Revision == 0 || version.Revision > state.Revision || version.Node.ID == uuid.Nil || version.Revision <= lastNodeRevision[version.Node.ID] {
+			return fmt.Errorf("invalid node version boundary")
+		}
+		lastNodeRevision[version.Node.ID] = version.Revision
+		if version.Deleted {
+			delete(liveNodes, version.Node.ID)
+			continue
+		}
+		if version.Node.DomainID.String() != state.DomainID {
+			return fmt.Errorf("node version domain mismatch")
+		}
+		liveNodes[version.Node.ID] = version.Node
+	}
+	if len(liveNodes) != len(state.Nodes) {
+		return fmt.Errorf("node history final-state count mismatch")
+	}
+	for _, node := range state.Nodes {
+		if historical, ok := liveNodes[node.ID]; !ok || !reflect.DeepEqual(historical, node) {
+			return fmt.Errorf("node history final state mismatch for %s", node.ID)
+		}
+	}
+	lastEdgeRevision := map[graphmodel.EdgeID]uint64{}
+	liveEdges := map[graphmodel.EdgeID]graphmodel.Edge{}
+	for _, version := range state.EdgeVersions {
+		if version.Revision == 0 || version.Revision > state.Revision || version.Edge.ID == uuid.Nil || version.Revision <= lastEdgeRevision[version.Edge.ID] {
+			return fmt.Errorf("invalid edge version boundary")
+		}
+		lastEdgeRevision[version.Edge.ID] = version.Revision
+		if version.Deleted {
+			delete(liveEdges, version.Edge.ID)
+			continue
+		}
+		if version.Edge.DomainID.String() != state.DomainID {
+			return fmt.Errorf("edge version domain mismatch")
+		}
+		liveEdges[version.Edge.ID] = version.Edge
+	}
+	if len(liveEdges) != len(state.Edges) {
+		return fmt.Errorf("edge history final-state count mismatch")
+	}
+	for _, edge := range state.Edges {
+		if historical, ok := liveEdges[edge.ID]; !ok || !reflect.DeepEqual(historical, edge) {
+			return fmt.Errorf("edge history final state mismatch for %s", edge.ID)
+		}
+	}
+	return nil
+}
+
 func (m *Module) restoreGraphSpace(ctx context.Context, state graphRaftSpaceState) error {
 	key, err := newDomainStoreKey(state.SpaceID, state.DomainID)
 	if err != nil {
@@ -374,6 +439,9 @@ func (m *Module) restoreGraphSpace(ctx context.Context, state graphRaftSpaceStat
 	if state.VisibleWatermark != 0 && state.VisibleWatermark != state.Revision {
 		return closeWith(fmt.Errorf("graph snapshot for space %s has mismatched visible watermark %d and revision %d", state.SpaceID, state.VisibleWatermark, state.Revision))
 	}
+	if state.RetentionWatermark > state.Revision {
+		return closeWith(fmt.Errorf("graph snapshot for space %s has retention watermark %d beyond revision %d", state.SpaceID, state.RetentionWatermark, state.Revision))
+	}
 	if state.Revision == 0 && (len(state.Nodes) > 0 || len(state.Edges) > 0) {
 		return closeWith(fmt.Errorf("graph snapshot for space %s has entities at revision 0", state.SpaceID))
 	}
@@ -393,6 +461,14 @@ func (m *Module) restoreGraphSpace(ctx context.Context, state graphRaftSpaceStat
 			return closeWith(fmt.Errorf("graph snapshot for space %s has an invalid journal entry", state.SpaceID))
 		}
 		journalEntries[entry.Revision] = entry
+	}
+	nodeVersions := make(map[uint64][]graphstorage.NodeVersionSnapshot)
+	for _, version := range state.NodeVersions {
+		nodeVersions[version.Revision] = append(nodeVersions[version.Revision], version)
+	}
+	edgeVersions := make(map[uint64][]graphstorage.EdgeVersionSnapshot)
+	for _, version := range state.EdgeVersions {
+		edgeVersions[version.Revision] = append(edgeVersions[version.Revision], version)
 	}
 	spaceID, _ := uuid.Parse(state.SpaceID)
 	domainID, _ := uuid.Parse(state.DomainID)
@@ -440,7 +516,32 @@ func (m *Module) restoreGraphSpace(ctx context.Context, state graphRaftSpaceStat
 			_ = tx.Rollback()
 			return closeWith(err)
 		}
-		if revision == state.Revision {
+		if len(state.NodeVersions) > 0 || len(state.EdgeVersions) > 0 {
+			for _, version := range nodeVersions[revision] {
+				var mutationErr error
+				if version.Deleted {
+					mutationErr = tx.DeleteNode(version.Node.ID)
+				} else {
+					mutationErr = tx.PutNode(version.Node)
+				}
+				if mutationErr != nil {
+					_ = tx.Rollback()
+					return closeWith(mutationErr)
+				}
+			}
+			for _, version := range edgeVersions[revision] {
+				var mutationErr error
+				if version.Deleted {
+					mutationErr = tx.DeleteEdge(version.Edge.ID)
+				} else {
+					mutationErr = tx.PutEdge(version.Edge)
+				}
+				if mutationErr != nil {
+					_ = tx.Rollback()
+					return closeWith(mutationErr)
+				}
+			}
+		} else if revision == state.Revision {
 			for _, node := range state.Nodes {
 				if err := tx.PutNode(node); err != nil {
 					_ = tx.Rollback()
@@ -464,6 +565,9 @@ func (m *Module) restoreGraphSpace(ctx context.Context, state graphRaftSpaceStat
 	if err := store.RestoreIdempotencyRecords(ctx, state.IdempotencyRecords); err != nil {
 		return closeWith(err)
 	}
+	if err := store.PruneHistoryBefore(ctx, state.RetentionWatermark); err != nil {
+		return closeWith(err)
+	}
 	if err := store.Close(); err != nil {
 		return err
 	}
@@ -474,6 +578,7 @@ func (m *Module) restoreGraphSpace(ctx context.Context, state graphRaftSpaceStat
 		_ = current.Close()
 		delete(m.stores, key)
 	}
+	delete(m.dependencies, key)
 	hadExisting := false
 	if _, err := os.Stat(storePath); err == nil {
 		hadExisting = true

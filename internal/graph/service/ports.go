@@ -4,6 +4,7 @@ import (
 	"context"
 
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	schemacompile "github.com/myceldb/mycel/internal/schema/compile"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 )
@@ -17,6 +18,14 @@ type TransactionValidator interface {
 
 // SchemaValidator is the schema capability set required by graph mutations.
 // Concrete schema managers satisfy this interface implicitly.
+type StableFieldResolver interface {
+	ResolveNodeField(ctx context.Context, domainID graph.DomainID, node graph.Node, namespace, name string) (schemacompile.FieldBinding, bool, error)
+}
+
+type StableEdgeFieldResolver interface {
+	ResolveEdgeField(ctx context.Context, domainID graph.DomainID, edge graph.Edge, namespace, name string) (schemacompile.FieldBinding, bool, error)
+}
+
 type SchemaValidator interface {
 	GetDomainSchema(ctx context.Context, domainID graph.DomainID) (schema.DomainSchema, error)
 	ValidateNode(ctx context.Context, domainID graph.DomainID, node graph.Node) (schema.ValidationResult, error)

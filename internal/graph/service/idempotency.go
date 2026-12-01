@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
@@ -72,13 +73,15 @@ type graphCommitIdempotencyMetadata struct {
 }
 
 type canonicalGraphMutation struct {
-	OperationCount         int32                `json:"operation_count"`
-	PutNodes               []domaingraph.Node   `json:"put_nodes,omitempty"`
-	DeleteNodeIDs          []domaingraph.NodeID `json:"delete_node_ids,omitempty"`
-	PutEdges               []domaingraph.Edge   `json:"put_edges,omitempty"`
-	DeleteEdgeIDs          []domaingraph.EdgeID `json:"delete_edge_ids,omitempty"`
-	AutomationFenceNodeIDs []domaingraph.NodeID `json:"automation_fence_node_ids,omitempty"`
-	AutomationFenceEdgeIDs []domaingraph.EdgeID `json:"automation_fence_edge_ids,omitempty"`
+	OperationCount         int32                             `json:"operation_count"`
+	PutNodes               []domaingraph.Node                `json:"put_nodes,omitempty"`
+	DeleteNodeIDs          []domaingraph.NodeID              `json:"delete_node_ids,omitempty"`
+	PutEdges               []domaingraph.Edge                `json:"put_edges,omitempty"`
+	DeleteEdgeIDs          []domaingraph.EdgeID              `json:"delete_edge_ids,omitempty"`
+	AutomationFenceNodeIDs []domaingraph.NodeID              `json:"automation_fence_node_ids,omitempty"`
+	AutomationFenceEdgeIDs []domaingraph.EdgeID              `json:"automation_fence_edge_ids,omitempty"`
+	DependencyPublications []derived.DerivedState            `json:"dependency_publications,omitempty"`
+	SecurityMutations      []derived.SecurityOverlayMutation `json:"security_mutations,omitempty"`
 }
 
 func (m *Module) lockGraphCommitIdempotencyScope(tx sessionmodel.GraphTransaction) func() {
@@ -152,7 +155,16 @@ func newGraphCommitIdempotency(tx sessionmodel.GraphTransaction, record graphCom
 
 func graphMutationDigest(record graphCommitRecord) (string, error) {
 	nodes := append([]domaingraph.Node(nil), record.PutNodes...)
+	patchesByNode := make(map[domaingraph.NodeID][]graphstorage.DataPatch, len(record.NodePatches))
+	for _, patchRecord := range record.NodePatches {
+		patchesByNode[patchRecord.NodeID] = patchRecord.Patches
+	}
 	for i := range nodes {
+		nodes[i].EntityRevision = 0
+		nodes[i].DataRevisions = nil
+		if patches := patchesByNode[nodes[i].ID]; len(patches) > 0 {
+			nodes[i] = idempotencyPatchedNode(nodes[i], patches)
+		}
 		nodes[i].CreatedAt = time.Time{}
 		nodes[i].UpdatedAt = time.Time{}
 		nodes[i].Labels = canonicalStringSet(nodes[i].Labels)
@@ -170,6 +182,9 @@ func graphMutationDigest(record graphCommitRecord) (string, error) {
 		edges[i].Payload = idempotencyCanonicalMap(edges[i].Payload)
 		edges[i].Meta = idempotencyCanonicalMap(edges[i].Meta)
 	}
+	publications := canonicalDerivedPublications(record.DependencyPublications)
+	securityMutations := append([]derived.SecurityOverlayMutation(nil), record.SecurityMutations...)
+	sort.Slice(securityMutations, func(i, j int) bool { return securityMutations[i].Key() < securityMutations[j].Key() })
 	payload, err := json.Marshal(canonicalGraphMutation{
 		OperationCount:         record.OperationCount,
 		PutNodes:               nodes,
@@ -178,12 +193,74 @@ func graphMutationDigest(record graphCommitRecord) (string, error) {
 		DeleteEdgeIDs:          record.DeleteEdgeIDs,
 		AutomationFenceNodeIDs: record.AutomationFenceNodeIDs,
 		AutomationFenceEdgeIDs: record.AutomationFenceEdgeIDs,
+		DependencyPublications: publications,
+		SecurityMutations:      securityMutations,
 	})
 	if err != nil {
 		return "", fmt.Errorf("canonical graph mutation: %w", err)
 	}
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func canonicalDerivedPublications(values []derived.DerivedState) []derived.DerivedState {
+	out := append([]derived.DerivedState(nil), values...)
+	for i := range out {
+		out[i].Freshness = derived.FreshnessCurrent
+		out[i].Reasons = nil
+		out[i].Provenance.PublishedRevision = derived.DomainRevision{}
+		out[i].Provenance.Sources = append([]derived.SourceSnapshot(nil), out[i].Provenance.Sources...)
+		sort.Slice(out[i].Provenance.Sources, func(left, right int) bool {
+			return out[i].Provenance.Sources[left].Ref.Key() < out[i].Provenance.Sources[right].Ref.Key()
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Target.Key() < out[j].Target.Key() })
+	return out
+}
+
+func idempotencyPatchedNode(node domaingraph.Node, patches []graphstorage.DataPatch) domaingraph.Node {
+	properties := map[string]any{}
+	payload := map[string]any{}
+	meta := map[string]any{}
+	props := map[string]any{}
+	canonical := map[string]any{}
+	labelsTouched := false
+	for _, patch := range patches {
+		if patch.Ref.Kind == derived.DataKindLabels {
+			labelsTouched = true
+			continue
+		}
+		if patch.Present {
+			switch patch.Ref.Kind {
+			case derived.DataKindProperty:
+				if value, ok := node.Properties[patch.Name]; ok {
+					properties[patch.Name] = value
+				}
+				if value, ok := node.Props[patch.Name]; ok {
+					props[patch.Name] = value
+				}
+			case derived.DataKindPayload:
+				payload[patch.Name] = node.Payload[patch.Name]
+			case derived.DataKindMeta:
+				meta[patch.Name] = node.Meta[patch.Name]
+			}
+			if value, ok := node.CanonicalFields[patch.Ref.Key()]; ok {
+				canonical[patch.Ref.Key()] = value
+			}
+		}
+	}
+	if !labelsTouched {
+		node.Labels = nil
+	}
+	node.Properties = properties
+	node.Payload = payload
+	node.Meta = meta
+	node.Props = props
+	node.CanonicalFields = canonical
+	if _, ok := payload["text"]; !ok {
+		node.Content = ""
+	}
+	return node
 }
 
 func canonicalStringSet(values []string) []string {

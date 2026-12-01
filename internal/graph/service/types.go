@@ -24,6 +24,7 @@ var (
 	ErrIdempotencyConflict   = errors.New("graph idempotency key is already bound to a different mutation")
 	ErrIdempotencyCapacity   = errors.New("graph idempotency retention capacity exhausted")
 	ErrTransactionLimit      = errors.New("graph transaction limit exceeded")
+	ErrSnapshotExpired       = errors.New("graph snapshot revision expired")
 )
 
 // RevisionFencedCommitter is an additive extension used by the public commit

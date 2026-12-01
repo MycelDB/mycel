@@ -82,17 +82,22 @@ type LocalStore struct {
 	nodeHistory               map[graph.NodeID][]nodeVersion
 	edgeHistory               map[graph.EdgeID][]edgeVersion
 	revision                  uint64
+	retentionWatermark        uint64
 	// nodeModRev/edgeModRev record the store revision at which each entity was
 	// last written, enabling write-set (fine-grained) conflict detection so that
 	// concurrent transactions touching disjoint entities do not conflict.
 	nodeModRev               map[graph.NodeID]uint64
 	edgeModRev               map[graph.EdgeID]uint64
+	dataModRev               map[string]uint64
 	idempotencyRecords       map[string]IdempotencyRecord
 	idempotencyEvictions     uint64
 	transactionCommits       []TransactionCommitRecord
 	commandCommits           map[string]TransactionCommitRecord
 	transactionByID          map[uuid.UUID]TransactionCommitRecord
 	changeBatches            map[uint64]CommittedChangeBatch
+	securityInvalidations    map[string]bool
+	securityErasures         map[string]bool
+	securityRevision         uint64
 	lastCommitLocation       RecordLocation
 	loadedCheckpointRevision uint64
 }
@@ -123,6 +128,20 @@ func (s *LocalStore) State() StoreState { s.mu.RLock(); defer s.mu.RUnlock(); re
 // Revision returns the current in-memory committed graph revision. It advances
 // once per committed storage transaction and is used for optimistic transaction
 // conflict detection.
+// RetentionWatermark is the oldest committed revision available for exact
+// historical reads. Revision zero means that no committed snapshot exists.
+func (s *LocalStore) RetentionWatermark() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.revision == 0 {
+		return 0
+	}
+	if s.retentionWatermark == 0 {
+		return 1
+	}
+	return s.retentionWatermark
+}
+
 func (s *LocalStore) Revision() uint64 { s.mu.RLock(); defer s.mu.RUnlock(); return s.revision }
 
 // NodeRevision returns the last committed graph revision that changed id. A
@@ -300,13 +319,18 @@ func (s *LocalStore) resetIndexes() {
 	s.edgeHistory = map[graph.EdgeID][]edgeVersion{}
 	s.nodeModRev = map[graph.NodeID]uint64{}
 	s.edgeModRev = map[graph.EdgeID]uint64{}
+	s.dataModRev = map[string]uint64{}
 	s.idempotencyRecords = map[string]IdempotencyRecord{}
 	s.transactionCommits = nil
 	s.commandCommits = map[string]TransactionCommitRecord{}
 	s.transactionByID = map[uuid.UUID]TransactionCommitRecord{}
 	s.changeBatches = map[uint64]CommittedChangeBatch{}
+	s.securityInvalidations = map[string]bool{}
+	s.securityErasures = map[string]bool{}
+	s.securityRevision = 0
 	s.lastCommitLocation = RecordLocation{}
 	s.loadedCheckpointRevision = 0
+	s.retentionWatermark = 0
 }
 func (s *LocalStore) Close() error {
 	s.mu.Lock()
@@ -362,7 +386,7 @@ func (s *LocalStore) GetNode(ctx context.Context, id graph.NodeID) (graph.Node, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	n, ok := s.nodeRecords[id]
-	if !ok {
+	if !ok || s.nodeSecurityDeniedLocked(id) {
 		return graph.Node{}, ErrNotFound
 	}
 	return cloneNode(n), ctx.Err()
@@ -374,11 +398,25 @@ func (s *LocalStore) GetNodeAt(ctx context.Context, id graph.NodeID, revision ui
 	if err := s.ensureReady(); err != nil {
 		return graph.Node{}, err
 	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return graph.Node{}, err
+	}
 	n, ok := nodeAtRevision(s.nodeHistory[id], revision)
-	if !ok {
+	if !ok || s.nodeSecurityDeniedLocked(id) {
 		return graph.Node{}, ErrNotFound
 	}
 	return cloneNode(n), ctx.Err()
+}
+
+func (s *LocalStore) ListNodesIncludingSecurityDenied(ctx context.Context) ([]graph.Node, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]graph.Node, 0, len(s.nodeRecords))
+	for _, node := range s.nodeRecords {
+		out = append(out, cloneNode(node))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID.String() < out[j].ID.String() })
+	return out, ctx.Err()
 }
 
 func (s *LocalStore) ListNodes(ctx context.Context) ([]graph.Node, error) {
@@ -386,7 +424,9 @@ func (s *LocalStore) ListNodes(ctx context.Context) ([]graph.Node, error) {
 	defer s.mu.RUnlock()
 	out := make([]graph.Node, 0, len(s.nodeRecords))
 	for _, n := range s.nodeRecords {
-		out = append(out, cloneNode(n))
+		if !s.nodeSecurityDeniedLocked(n.ID) {
+			out = append(out, cloneNode(n))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID.String() < out[j].ID.String() })
 	return out, ctx.Err()
@@ -397,7 +437,7 @@ func (s *LocalStore) ListNodesByDomain(ctx context.Context, domainID graph.Domai
 	set := s.nodesByDomain[domainID]
 	out := make([]graph.Node, 0, len(set))
 	for id := range set {
-		if n, ok := s.nodeRecords[id]; ok {
+		if n, ok := s.nodeRecords[id]; ok && !s.nodeSecurityDeniedLocked(id) {
 			out = append(out, cloneNode(n))
 		}
 	}
@@ -411,10 +451,13 @@ func (s *LocalStore) ListNodesByDomainAt(ctx context.Context, domainID graph.Dom
 	if err := s.ensureReady(); err != nil {
 		return nil, err
 	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return nil, err
+	}
 	out := make([]graph.Node, 0, len(s.nodeHistory))
 	for _, versions := range s.nodeHistory {
 		n, ok := nodeAtRevision(versions, revision)
-		if ok && n.DomainID == domainID {
+		if ok && n.DomainID == domainID && !s.nodeSecurityDeniedLocked(n.ID) {
 			out = append(out, cloneNode(n))
 		}
 	}
@@ -453,6 +496,11 @@ func (s *LocalStore) ScanNodesByDomain(ctx context.Context, scan DomainNodeScan)
 	if err := s.ensureReady(); err != nil {
 		return nil, "", 0, err
 	}
+	if scan.Snapshot {
+		if err := s.snapshotRevisionErrorLocked(scan.Revision); err != nil {
+			return nil, "", 0, err
+		}
+	}
 	order := s.currentNodeOrder[scan.DomainID]
 	if scan.Snapshot {
 		order = s.historyNodeOrder[scan.DomainID]
@@ -483,6 +531,9 @@ func (s *LocalStore) ScanNodesByDomain(ctx context.Context, scan DomainNodeScan)
 }
 
 func (s *LocalStore) scanNodeVersion(id graph.NodeID, scan DomainNodeScan) (graph.Node, bool) {
+	if s.nodeSecurityDeniedLocked(id) {
+		return graph.Node{}, false
+	}
 	if scan.Snapshot {
 		node, ok := entityAtRevision(s.nodeHistory[id], scan.Revision, func(node graph.Node) graph.Node { return node })
 		return node, ok && node.DomainID == scan.DomainID
@@ -495,7 +546,7 @@ func (s *LocalStore) GetEdge(ctx context.Context, id graph.EdgeID) (graph.Edge, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	e, ok := s.edgeRecords[id]
-	if !ok {
+	if !ok || s.edgeSecurityDeniedLocked(e) {
 		return graph.Edge{}, ErrNotFound
 	}
 	return cloneEdge(e), ctx.Err()
@@ -507,11 +558,25 @@ func (s *LocalStore) GetEdgeAt(ctx context.Context, id graph.EdgeID, revision ui
 	if err := s.ensureReady(); err != nil {
 		return graph.Edge{}, err
 	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return graph.Edge{}, err
+	}
 	e, ok := edgeAtRevision(s.edgeHistory[id], revision)
-	if !ok {
+	if !ok || s.edgeSecurityDeniedLocked(e) {
 		return graph.Edge{}, ErrNotFound
 	}
 	return cloneEdge(e), ctx.Err()
+}
+
+func (s *LocalStore) ListEdgesIncludingSecurityDenied(ctx context.Context) ([]graph.Edge, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]graph.Edge, 0, len(s.edgeRecords))
+	for _, edge := range s.edgeRecords {
+		out = append(out, cloneEdge(edge))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID.String() < out[j].ID.String() })
+	return out, ctx.Err()
 }
 
 func (s *LocalStore) ListEdges(ctx context.Context) ([]graph.Edge, error) {
@@ -519,7 +584,9 @@ func (s *LocalStore) ListEdges(ctx context.Context) ([]graph.Edge, error) {
 	defer s.mu.RUnlock()
 	out := make([]graph.Edge, 0, len(s.edgeRecords))
 	for _, e := range s.edgeRecords {
-		out = append(out, cloneEdge(e))
+		if !s.edgeSecurityDeniedLocked(e) {
+			out = append(out, cloneEdge(e))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID.String() < out[j].ID.String() })
 	return out, ctx.Err()
@@ -531,10 +598,13 @@ func (s *LocalStore) ListEdgesAt(ctx context.Context, revision uint64) ([]graph.
 	if err := s.ensureReady(); err != nil {
 		return nil, err
 	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return nil, err
+	}
 	out := make([]graph.Edge, 0, len(s.edgeHistory))
 	for _, versions := range s.edgeHistory {
 		e, ok := edgeAtRevision(versions, revision)
-		if ok {
+		if ok && !s.edgeSecurityDeniedLocked(e) {
 			out = append(out, cloneEdge(e))
 		}
 	}
@@ -554,7 +624,7 @@ func (s *LocalStore) IncomingEdges(ctx context.Context, nodeID graph.NodeID) ([]
 	}
 	out := make([]graph.Edge, 0, len(ids))
 	for _, id := range ids {
-		if e, ok := s.edgeRecords[id]; ok {
+		if e, ok := s.edgeRecords[id]; ok && !s.edgeSecurityDeniedLocked(e) {
 			out = append(out, cloneEdge(e))
 		}
 	}
@@ -572,7 +642,7 @@ func (s *LocalStore) OutgoingEdges(ctx context.Context, nodeID graph.NodeID) ([]
 	}
 	out := make([]graph.Edge, 0, len(ids))
 	for _, id := range ids {
-		if e, ok := s.edgeRecords[id]; ok {
+		if e, ok := s.edgeRecords[id]; ok && !s.edgeSecurityDeniedLocked(e) {
 			out = append(out, cloneEdge(e))
 		}
 	}
@@ -593,10 +663,13 @@ func (s *LocalStore) endpointEdgesAt(ctx context.Context, revision uint64, inclu
 	if err := s.ensureReady(); err != nil {
 		return nil, err
 	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return nil, err
+	}
 	out := make([]graph.Edge, 0, len(s.edgeHistory))
 	for _, versions := range s.edgeHistory {
 		edge, ok := edgeAtRevision(versions, revision)
-		if ok && include(edge) {
+		if ok && include(edge) && !s.edgeSecurityDeniedLocked(edge) {
 			out = append(out, cloneEdge(edge))
 		}
 	}
@@ -610,7 +683,7 @@ func (s *LocalStore) Children(ctx context.Context, parentID graph.NodeID) ([]gra
 	ids := s.containsChildren[parentID]
 	out := make([]graph.Edge, 0, len(ids))
 	for _, id := range ids {
-		if e, ok := s.edgeRecords[id]; ok {
+		if e, ok := s.edgeRecords[id]; ok && !s.edgeSecurityDeniedLocked(e) {
 			out = append(out, cloneEdge(e))
 		}
 	}
@@ -624,6 +697,9 @@ func (s *LocalStore) Parent(ctx context.Context, childID graph.NodeID) (*graph.E
 		return nil, ctx.Err()
 	}
 	e := cloneEdge(s.edgeRecords[id])
+	if s.edgeSecurityDeniedLocked(e) {
+		return nil, ctx.Err()
+	}
 	return &e, ctx.Err()
 }
 func (s *LocalStore) NodesByDomain(ctx context.Context, domainID graph.DomainID) ([]graph.NodeID, error) {
@@ -632,7 +708,9 @@ func (s *LocalStore) NodesByDomain(ctx context.Context, domainID graph.DomainID)
 	set := s.nodesByDomain[domainID]
 	out := make([]graph.NodeID, 0, len(set))
 	for id := range set {
-		out = append(out, id)
+		if !s.nodeSecurityDeniedLocked(id) {
+			out = append(out, id)
+		}
 	}
 	return out, ctx.Err()
 }
@@ -676,13 +754,28 @@ func (s *LocalStore) replayNodeSegmentFrom(path string, offset int64, commitRevi
 			if err != nil {
 				return err
 			}
+			previous, hasPrevious := s.nodeRecords[n.ID]
+			if n.EntityRevision == 0 {
+				var previousPtr *graph.Node
+				if hasPrevious {
+					previousPtr = &previous
+				}
+				n, _ = prepareNodeDataRevisions(previousPtr, n, rev)
+			}
 			s.applyNodePut(n, r.location)
 			s.appendNodeVersion(n, false, rev)
 			s.nodeModRev[n.ID] = rev
+			updateDataRevisionIndex(s.dataModRev, n.DataRevisions, derivedNodeEntityRef(n.ID), n.EntityRevision)
 		case RecordKindNodeTombstone:
 			id := graph.NodeID(r.header.entityID)
+			if previous, ok := s.nodeRecords[id]; ok {
+				for key := range canonicalNodeFields(previous) {
+					s.dataModRev[key] = rev
+				}
+			}
 			s.applyNodeDelete(id, r.location)
 			s.appendNodeTombstone(id, rev)
+			s.dataModRev[derivedNodeEntityRef(id).Key()] = rev
 			s.nodeModRev[id] = rev
 		}
 		return nil
@@ -707,13 +800,28 @@ func (s *LocalStore) replayEdgeSegmentFrom(path string, offset int64, commitRevi
 			if err != nil {
 				return err
 			}
+			previous, hasPrevious := s.edgeRecords[e.ID]
+			if e.EntityRevision == 0 {
+				var previousPtr *graph.Edge
+				if hasPrevious {
+					previousPtr = &previous
+				}
+				e, _ = prepareEdgeDataRevisions(previousPtr, e, rev)
+			}
 			s.applyEdgePut(e, r.location)
 			s.appendEdgeVersion(e, false, rev)
 			s.edgeModRev[e.ID] = rev
+			updateDataRevisionIndex(s.dataModRev, e.DataRevisions, derivedEdgeEntityRef(e.ID), e.EntityRevision)
 		case RecordKindEdgeTombstone:
 			id := graph.EdgeID(r.header.entityID)
+			if previous, ok := s.edgeRecords[id]; ok {
+				for key := range canonicalEdgeFields(previous) {
+					s.dataModRev[key] = rev
+				}
+			}
 			s.applyEdgeDelete(id, r.location)
 			s.appendEdgeTombstone(id, rev)
+			s.dataModRev[derivedEdgeEntityRef(id).Key()] = rev
 			s.edgeModRev[id] = rev
 		}
 		return nil
@@ -972,6 +1080,8 @@ func cloneNode(n graph.Node) graph.Node {
 	n.Payload = cloneProps(n.Payload)
 	n.Meta = cloneProps(n.Meta)
 	n.Props = cloneProps(n.Props)
+	n.CanonicalFields = cloneProps(n.CanonicalFields)
+	n.DataRevisions = cloneRevisions(n.DataRevisions)
 	return n
 }
 func cloneEdge(e graph.Edge) graph.Edge {
@@ -979,8 +1089,18 @@ func cloneEdge(e graph.Edge) graph.Edge {
 	e.Properties = cloneProps(e.Properties)
 	e.Payload = cloneProps(e.Payload)
 	e.Meta = cloneProps(e.Meta)
+	e.CanonicalFields = cloneProps(e.CanonicalFields)
+	e.DataRevisions = cloneRevisions(e.DataRevisions)
 	return e
 }
+func cloneRevisions(in map[string]uint64) map[string]uint64 {
+	out := make(map[string]uint64, len(in))
+	for key, revision := range in {
+		out[key] = revision
+	}
+	return out
+}
+
 func cloneProps(in map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range in {

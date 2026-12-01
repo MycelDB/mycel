@@ -51,6 +51,7 @@ type RefreshSession struct {
 	RefreshTokenHash           string                 `json:"refresh_token_hash,omitempty"`
 	ConsumedRefreshTokenHashes []string               `json:"consumed_refresh_token_hashes,omitempty"`
 	RotationCounter            int                    `json:"rotation_counter"`
+	AuthorizationRevision      uint64                 `json:"authorization_revision"`
 	CreatedAt                  time.Time              `json:"created_at"`
 	LastUsedAt                 time.Time              `json:"last_used_at"`
 	IdleExpiresAt              time.Time              `json:"idle_expires_at"`

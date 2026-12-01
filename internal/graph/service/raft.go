@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/partitioning"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
@@ -55,11 +56,12 @@ func isGraphCommandRejection(err error) bool {
 	if err == nil {
 		return false
 	}
+	code := status.Code(err)
 	return errors.Is(err, ErrConflict) ||
 		errors.Is(err, ErrRevisionFenceConflict) ||
 		errors.Is(err, ErrIdempotencyConflict) ||
 		errors.Is(err, ErrIdempotencyCapacity) ||
-		status.Code(err) == codes.FailedPrecondition
+		code == codes.FailedPrecondition || code == codes.Aborted || code == codes.ResourceExhausted || code == codes.InvalidArgument
 }
 
 func (m *Module) graphChangeEventFromRaftRecord(ctx context.Context, record graphCommitRecord, commandID string) (graphchange.CommittedEvent, []graphchange.Change, error) {
@@ -139,9 +141,23 @@ func normalizeGraphCommitRecordDomain(record *graphCommitRecord) error {
 	if _, err := newDomainStoreKey(record.SpaceID, record.DomainID); err != nil {
 		return err
 	}
+	putNodeIDs := make(map[domaingraph.NodeID]bool, len(record.PutNodes))
 	for _, node := range record.PutNodes {
 		if node.DomainID.String() != record.DomainID {
 			return fmt.Errorf("%w: node domain_id %s does not match transaction domain_id %s", ErrInvalidInput, node.DomainID, record.DomainID)
+		}
+		putNodeIDs[node.ID] = true
+	}
+	seenPatchNodes := map[domaingraph.NodeID]bool{}
+	for _, patchRecord := range record.NodePatches {
+		if !putNodeIDs[patchRecord.NodeID] || seenPatchNodes[patchRecord.NodeID] || len(patchRecord.Patches) == 0 {
+			return fmt.Errorf("%w: invalid node patch record", ErrInvalidInput)
+		}
+		seenPatchNodes[patchRecord.NodeID] = true
+		for _, patch := range patchRecord.Patches {
+			if err := patch.Ref.Validate(); err != nil || patch.Ref.EntityKind != derived.EntityKindNode || patch.Ref.EntityID != patchRecord.NodeID.String() {
+				return fmt.Errorf("%w: invalid node patch data reference", ErrInvalidInput)
+			}
 		}
 	}
 	for _, edge := range record.PutEdges {

@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
@@ -29,30 +31,66 @@ type graphChangeJournalCursorRecord struct {
 	Revision uint64 `json:"revision"`
 }
 
+type graphNodePatchRecord struct {
+	NodeID  domaingraph.NodeID       `json:"node_id"`
+	Patches []graphstorage.DataPatch `json:"patches"`
+}
+
 type graphCommitRecord struct {
-	Version                   int                              `json:"version,omitempty"`
-	CommandID                 string                           `json:"command_id,omitempty"`
-	TransactionID             string                           `json:"transaction_id,omitempty"`
-	CommittedAt               time.Time                        `json:"committed_at,omitempty"`
-	SpaceID                   string                           `json:"space_id"`
-	DomainID                  string                           `json:"domain_id,omitempty"`
-	Origin                    graphchange.OriginMetadata       `json:"origin,omitempty"`
-	BaseRevision              int64                            `json:"base_revision"`
-	RevisionFences            []graphstorage.RevisionFence     `json:"revision_fences,omitempty"`
-	PutNodes                  []domaingraph.Node               `json:"put_nodes,omitempty"`
-	DeleteNodeIDs             []domaingraph.NodeID             `json:"delete_node_ids,omitempty"`
-	PutEdges                  []domaingraph.Edge               `json:"put_edges,omitempty"`
-	DeleteEdgeIDs             []domaingraph.EdgeID             `json:"delete_edge_ids,omitempty"`
-	AutomationFenceNodeIDs    []domaingraph.NodeID             `json:"automation_fence_node_ids,omitempty"`
-	AutomationFenceEdgeIDs    []domaingraph.EdgeID             `json:"automation_fence_edge_ids,omitempty"`
-	OperationCount            int32                            `json:"operation_count"`
-	Idempotency               *graphCommitIdempotency          `json:"idempotency,omitempty"`
-	IdempotencyAcknowledgment *graphIdempotencyRecordReference `json:"idempotency_acknowledgment,omitempty"`
-	IdempotencyRetention      *graphIdempotencyRetention       `json:"idempotency_retention,omitempty"`
+	Version                   int                               `json:"version,omitempty"`
+	CommandID                 string                            `json:"command_id,omitempty"`
+	TransactionID             string                            `json:"transaction_id,omitempty"`
+	CommittedAt               time.Time                         `json:"committed_at,omitempty"`
+	SpaceID                   string                            `json:"space_id"`
+	DomainID                  string                            `json:"domain_id,omitempty"`
+	Origin                    graphchange.OriginMetadata        `json:"origin,omitempty"`
+	BaseRevision              int64                             `json:"base_revision"`
+	RevisionFences            []graphstorage.RevisionFence      `json:"revision_fences,omitempty"`
+	PutNodes                  []domaingraph.Node                `json:"put_nodes,omitempty"`
+	NodePatches               []graphNodePatchRecord            `json:"node_patches,omitempty"`
+	DeleteNodeIDs             []domaingraph.NodeID              `json:"delete_node_ids,omitempty"`
+	PutEdges                  []domaingraph.Edge                `json:"put_edges,omitempty"`
+	DeleteEdgeIDs             []domaingraph.EdgeID              `json:"delete_edge_ids,omitempty"`
+	AutomationFenceNodeIDs    []domaingraph.NodeID              `json:"automation_fence_node_ids,omitempty"`
+	AutomationFenceEdgeIDs    []domaingraph.EdgeID              `json:"automation_fence_edge_ids,omitempty"`
+	DependencyPublications    []derived.DerivedState            `json:"dependency_publications,omitempty"`
+	SecurityMutations         []derived.SecurityOverlayMutation `json:"security_mutations,omitempty"`
+	OperationCount            int32                             `json:"operation_count"`
+	Idempotency               *graphCommitIdempotency           `json:"idempotency,omitempty"`
+	IdempotencyAcknowledgment *graphIdempotencyRecordReference  `json:"idempotency_acknowledgment,omitempty"`
+	IdempotencyRetention      *graphIdempotencyRetention        `json:"idempotency_retention,omitempty"`
 }
 
 func graphCommitRecordFromSnapshot(tx sessionmodel.GraphTransaction, snapshot *overlay, fences []graphstorage.RevisionFence) graphCommitRecord {
-	return graphCommitRecord{Version: 2, TransactionID: tx.ID, CommittedAt: time.Now().UTC(), SpaceID: tx.SpaceID, DomainID: tx.DomainID, Origin: tx.Origin, BaseRevision: tx.BaseRevision, RevisionFences: append([]graphstorage.RevisionFence(nil), fences...), PutNodes: sortedNodes(snapshot.putNodes), DeleteNodeIDs: sortedNodeIDs(snapshot.deleteNodes), PutEdges: sortedEdges(snapshot.putEdges), DeleteEdgeIDs: sortedEdgeIDs(snapshot.deleteEdges), AutomationFenceNodeIDs: sortedNodeIDs(snapshot.automationFenceNodes), AutomationFenceEdgeIDs: sortedEdgeIDs(snapshot.automationFenceEdges), OperationCount: snapshot.opCount}
+	return graphCommitRecord{Version: 2, TransactionID: tx.ID, CommittedAt: time.Now().UTC(), SpaceID: tx.SpaceID, DomainID: tx.DomainID, Origin: tx.Origin, BaseRevision: tx.BaseRevision, RevisionFences: append([]graphstorage.RevisionFence(nil), fences...), PutNodes: sortedNodes(snapshot.putNodes), NodePatches: sortedNodePatches(snapshot.nodePatches), DeleteNodeIDs: sortedNodeIDs(snapshot.deleteNodes), PutEdges: sortedEdges(snapshot.putEdges), DeleteEdgeIDs: sortedEdgeIDs(snapshot.deleteEdges), AutomationFenceNodeIDs: sortedNodeIDs(snapshot.automationFenceNodes), AutomationFenceEdgeIDs: sortedEdgeIDs(snapshot.automationFenceEdges), DependencyPublications: sortedDerivedPublications(snapshot.derivedPublications), SecurityMutations: sortedSecurityMutations(snapshot.securityMutations), OperationCount: snapshot.opCount}
+}
+
+func sortedSecurityMutations(values map[string]derived.SecurityOverlayMutation) []derived.SecurityOverlayMutation {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]derived.SecurityOverlayMutation, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, values[key])
+	}
+	return out
+}
+
+func sortedDerivedPublications(values map[string]derived.DerivedState) []derived.DerivedState {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]derived.DerivedState, 0, len(keys))
+	for _, key := range keys {
+		state := values[key]
+		state.Provenance.Sources = append([]derived.SourceSnapshot(nil), state.Provenance.Sources...)
+		out = append(out, state)
+	}
+	return out
 }
 
 func (m *Module) applyGraphCommit(ctx context.Context, rec wal.Record) error {
@@ -118,14 +156,37 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 		return 0, payload, graphstorage.CommitInfo{}, err
 	}
 	payload.TransactionID = transactionID.String()
+	if err := previewGraphNodePatches(ctx, store, &payload); err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+	}
 	if payload.CommittedAt.IsZero() {
 		payload.CommittedAt = time.Unix(0, 0).UTC()
+	}
+	changedDataRefs, err := store.PreviewChangedDataRefs(ctx, payload.PutNodes, payload.DeleteNodeIDs, payload.PutEdges, payload.DeleteEdgeIDs)
+	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+	}
+	key, err := newDomainStoreKey(payload.SpaceID, payload.DomainID)
+	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
+	currentDependencies, err := m.dependencyGraph(ctx, key, store)
+	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
+	candidateDependencies, invalidatedDataRefs, err := prepareDependencyCommit(ctx, currentDependencies, store, &payload, changedDataRefs)
+	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, mapDependencyError(err)
 	}
 	event, usageChanges, err := m.graphChangeEventFromRaftRecord(ctx, payload, payload.CommandID)
 	if err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, err
 	}
 	event.CommittedAt = payload.CommittedAt
+	event.ChangedDataRefs = append([]derived.DataRef(nil), changedDataRefs...)
+	event.InvalidatedDataRefs = append([]derived.DataRef(nil), invalidatedDataRefs...)
+	event.DependencyPublications = append([]derived.DerivedState(nil), payload.DependencyPublications...)
+	event.SecurityMutations = append([]derived.SecurityOverlayMutation(nil), payload.SecurityMutations...)
 	batchEvent := event.NormalizedCopy()
 	batchEvent.Changes = nil
 	eventPayload, err := json.Marshal(batchEvent)
@@ -161,10 +222,20 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 	}
 	timing.ExpectRevision = time.Since(stepStart)
 	stepStart = time.Now()
+	nodePatches := make(map[domaingraph.NodeID][]graphstorage.DataPatch, len(payload.NodePatches))
+	for _, patchRecord := range payload.NodePatches {
+		nodePatches[patchRecord.NodeID] = append([]graphstorage.DataPatch(nil), patchRecord.Patches...)
+	}
 	for _, node := range payload.PutNodes {
-		if err := storageTx.PutNode(node); err != nil {
+		var putErr error
+		if patches := nodePatches[node.ID]; len(patches) > 0 {
+			putErr = storageTx.PutNodePatch(node, patches)
+		} else {
+			putErr = storageTx.PutNode(node)
+		}
+		if putErr != nil {
 			_ = storageTx.Rollback()
-			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(putErr)
 		}
 	}
 	timing.PutNodes = time.Since(stepStart)
@@ -198,10 +269,34 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 	if err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 	}
+	m.publishDependencyGraph(key, candidateDependencies)
+	if err := m.pruneStoreHistory(context.Background(), payload.SpaceID, payload.DomainID, store); err != nil && m.logger != nil {
+		m.logger.Warn("graph MVCC retention prune failed", "space_id", payload.SpaceID, "domain_id", payload.DomainID, "error", err)
+	}
 	timing.CommitTiming = info.Timing
 	timing.Total = time.Since(totalStart)
 	m.logGraphApplyTiming(payload, info.NextRevision, timing)
 	return int64(store.Revision()), payload, info, nil
+}
+
+func previewGraphNodePatches(ctx context.Context, store *graphstorage.LocalStore, payload *graphCommitRecord) error {
+	if payload == nil || len(payload.NodePatches) == 0 {
+		return nil
+	}
+	patches := make(map[domaingraph.NodeID][]graphstorage.DataPatch, len(payload.NodePatches))
+	for _, patchRecord := range payload.NodePatches {
+		patches[patchRecord.NodeID] = patchRecord.Patches
+	}
+	for i := range payload.PutNodes {
+		if nodePatches := patches[payload.PutNodes[i].ID]; len(nodePatches) > 0 {
+			merged, err := store.PreviewNodePatch(ctx, payload.PutNodes[i], nodePatches)
+			if err != nil {
+				return err
+			}
+			payload.PutNodes[i] = merged
+		}
+	}
+	return nil
 }
 
 func graphStorageTransactionID(value string, commandID string) (uuid.UUID, error) {

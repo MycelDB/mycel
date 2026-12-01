@@ -64,6 +64,11 @@ func (m *SchemaManager) WarmCache(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if !reflect.DeepEqual(item, compiled.Schema) {
+			if err := m.store.PutDomainSchema(ctx, compiled.Schema); err != nil {
+				return err
+			}
+		}
 		m.cache.put(item.DomainID, compiled)
 	}
 	return nil
@@ -91,6 +96,16 @@ func (m *SchemaManager) PutDomainSchema(ctx context.Context, value schema.Domain
 	}
 	defer release()
 	value = value.Normalize()
+	var previous *schema.DomainSchema
+	if current, getErr := m.store.GetDomainSchema(ctx, value.DomainID); getErr == nil {
+		previous = &current
+	} else if !errors.Is(getErr, schema.ErrNotFound) {
+		return getErr
+	}
+	value, err = schemacompile.AssignStableIDs(value, previous)
+	if err != nil {
+		return err
+	}
 	if value.ID == uuid.Nil {
 		value.ID = uuid.New()
 	}
@@ -194,6 +209,32 @@ func (m *SchemaManager) compiledFor(ctx context.Context, domainID graph.DomainID
 	}
 	m.cache.put(domainID, compiled)
 	return compiled, nil
+}
+
+// ResolveNodeField returns the stable declared identity for one concrete node
+// field. A false result denotes a permissive dynamic path.
+func (m *SchemaManager) ResolveNodeField(ctx context.Context, domainID graph.DomainID, node graph.Node, namespace, name string) (schemacompile.FieldBinding, bool, error) {
+	compiled, err := m.compiledFor(ctx, domainID)
+	if errors.Is(err, schema.ErrNotFound) {
+		return schemacompile.FieldBinding{}, false, nil
+	}
+	if err != nil {
+		return schemacompile.FieldBinding{}, false, err
+	}
+	return schemacompile.ResolveNodeField(compiled, node, namespace, name)
+}
+
+// ResolveEdgeField returns the stable declared identity for one concrete edge
+// field, or declared=false for permissive/dynamic values.
+func (m *SchemaManager) ResolveEdgeField(ctx context.Context, domainID graph.DomainID, edge graph.Edge, namespace, name string) (schemacompile.FieldBinding, bool, error) {
+	compiled, err := m.compiledFor(ctx, domainID)
+	if errors.Is(err, schema.ErrNotFound) {
+		return schemacompile.FieldBinding{}, false, nil
+	}
+	if err != nil {
+		return schemacompile.FieldBinding{}, false, err
+	}
+	return schemacompile.ResolveEdgeField(compiled, edge, namespace, name)
 }
 
 func (m *SchemaManager) ValidateNode(ctx context.Context, domainID graph.DomainID, node graph.Node) (schema.ValidationResult, error) {

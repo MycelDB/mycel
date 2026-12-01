@@ -142,7 +142,7 @@ func (s *LocalStore) loadAuthoritativeTransactions(ctx context.Context) error {
 		s.changeBatches[transaction.record.Revision] = cloneCommittedChangeBatch(changeBatch)
 		s.lastCommitLocation = transaction.location
 	}
-	return nil
+	return s.rebuildSecurityOverlayLocked()
 }
 
 func (s *LocalStore) loadLegacyChangeBatches(ctx context.Context, transactions []legacyTransactionOnDisk) error {

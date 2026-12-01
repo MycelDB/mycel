@@ -13,6 +13,7 @@ import (
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	config "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	daemonruntime "github.com/myceldb/mycel/internal/runtime/runtimetest"
+	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 )
 
@@ -166,6 +167,10 @@ func TestGraphRaftStateMachineSnapshotRestorePartition(t *testing.T) {
 		t.Fatalf("CommitTransactionGraph() error = %v", err)
 	}
 	graphStateTx := graphTx(spaceID, domainID, 1)
+	updatedContent := "parent at revision 2"
+	if _, err := m.UpdateNode(ctx, graphStateTx, domaingraph.UpdateNodeInput{NodeID: parentID, Content: &updatedContent, UpdateMask: []string{"content"}}); err != nil {
+		t.Fatalf("UpdateNode(parent) error = %v", err)
+	}
 	if _, err := m.UpsertNode(ctx, graphStateTx, domaingraph.NodeInput{NodeID: childID, Labels: []string{"SnapshotChild"}, Properties: map[string]any{"role": "child"}}); err != nil {
 		t.Fatalf("CreateNode(child) error = %v", err)
 	}
@@ -206,8 +211,17 @@ func TestGraphRaftStateMachineSnapshotRestorePartition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetNode() error = %v", err)
 	}
-	if got.ID.String() != parentID {
-		t.Fatalf("restored node id=%s", got.ID)
+	if got.ID.String() != parentID || got.Content != updatedContent || got.EntityRevision != 2 {
+		t.Fatalf("restored latest node=%+v", got)
+	}
+	pinnedTx := graphTx(spaceID, domainID, 1)
+	pinnedTx.Mode = sessionmodel.TransactionModeReadOnly
+	pinned, err := restored.GetNode(ctx, pinnedTx, parentID)
+	if err != nil {
+		t.Fatalf("GetNode(revision 1) error = %v", err)
+	}
+	if pinned.Content != "parent" || pinned.EntityRevision != 1 {
+		t.Fatalf("restored revision 1 node=%+v", pinned)
 	}
 	if _, err := restored.GetEdge(ctx, graphTx(spaceID, domainID, 2), edgeID); err != nil {
 		t.Fatalf("GetEdge() error = %v", err)

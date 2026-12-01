@@ -29,6 +29,8 @@ import (
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/partitioning"
+	dependency "github.com/myceldb/mycel/internal/derived/dependency"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	"github.com/myceldb/mycel/internal/encryption"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	graphjournal "github.com/myceldb/mycel/internal/graph/journal"
@@ -76,6 +78,7 @@ type Module struct {
 	graphChangeJournals              map[uint32]*graphjournal.Journal
 	graphJournalCursors              map[string]graphChangeJournalCursorRecord
 	stores                           map[domainStoreKey]*graphstorage.LocalStore
+	dependencies                     map[domainStoreKey]*dependency.Graph
 	overlays                         map[string]*overlay
 	transactionMutationLocks         map[string]*transactionMutationLock
 	idempotencyScopeLocks            [64]sync.Mutex
@@ -102,6 +105,8 @@ type Module struct {
 	checkpointWorkerCancel           context.CancelFunc
 	checkpointWorkerDone             chan struct{}
 	transactionLimits                GraphTransactionLimits
+	historyRetentionRevisions        uint64
+	historyRetentionDuration         time.Duration
 	raftGroups                       *consensus.MultiGroup
 	raftPartitionCount               uint32
 	projectionRegistries             *projection.RegistryManager
@@ -127,21 +132,36 @@ type domainStoreKey struct {
 
 type overlay struct {
 	putNodes             map[domaingraph.NodeID]domaingraph.Node
+	nodePatches          map[domaingraph.NodeID][]graphstorage.DataPatch
 	deleteNodes          map[domaingraph.NodeID]struct{}
 	putEdges             map[domaingraph.EdgeID]domaingraph.Edge
 	deleteEdges          map[domaingraph.EdgeID]struct{}
 	automationFenceNodes map[domaingraph.NodeID]struct{}
 	automationFenceEdges map[domaingraph.EdgeID]struct{}
+	derivedPublications  map[string]derived.DerivedState
+	securityMutations    map[string]derived.SecurityOverlayMutation
 	opCount              int32
 	stagedBytes          int64
 }
 
 func NewModule() *Module {
 	return &Module{
-		stores: map[domainStoreKey]*graphstorage.LocalStore{}, graphChangeJournals: map[uint32]*graphjournal.Journal{}, graphJournalCursors: map[string]graphChangeJournalCursorRecord{}, overlays: map[string]*overlay{},
+		stores: map[domainStoreKey]*graphstorage.LocalStore{}, dependencies: map[domainStoreKey]*dependency.Graph{}, graphChangeJournals: map[uint32]*graphjournal.Journal{}, graphJournalCursors: map[string]graphChangeJournalCursorRecord{}, overlays: map[string]*overlay{},
 		transactionMutationLocks: map[string]*transactionMutationLock{}, activeMutationScopes: map[string]*mutationScope{}, finalizedTransactions: map[string]transactionFinalization{},
-		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, gate: quiesce.NewGate(ModuleName),
+		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
 	}
+}
+
+func (m *Module) WithHistoryRetentionRevisions(revisions uint64) *Module {
+	m.historyRetentionRevisions = revisions
+	m.historyRetentionDuration = 0
+	return m
+}
+
+func (m *Module) WithHistoryRetentionPolicy(duration time.Duration, revisions uint64) *Module {
+	m.historyRetentionDuration = duration
+	m.historyRetentionRevisions = revisions
+	return m
 }
 
 func (m *Module) WithCheckpointPolicy(cfg CheckpointPolicyConfig) *Module {
@@ -645,6 +665,9 @@ func (m *Module) Init(ctx context.Context, host runtime.Host) runtime.InitResult
 	}
 	if m.stores == nil {
 		m.stores = map[domainStoreKey]*graphstorage.LocalStore{}
+	}
+	if m.dependencies == nil {
+		m.dependencies = map[domainStoreKey]*dependency.Graph{}
 	}
 	if m.graphChangeJournals == nil {
 		m.graphChangeJournals = map[uint32]*graphjournal.Journal{}
@@ -1185,21 +1208,22 @@ func (m *Module) UpdateNode(ctx context.Context, tx sessionmodel.GraphTransactio
 	if err != nil {
 		return domaingraph.Node{}, err
 	}
+	baseNode := cloneNode(n)
 	timing.NodeLookup = time.Since(stepStart)
 	paths := maskSet(input.UpdateMask)
 	if input.Labels != nil && (len(paths) == 0 || paths["labels"]) {
 		n.Labels = append([]string(nil), input.Labels...)
 	}
-	if input.Properties != nil && (len(paths) == 0 || paths["properties"]) {
-		n.Properties = cloneProps(input.Properties)
+	if input.Properties != nil {
+		n.Properties = applyMaskedMap(n.Properties, input.Properties, paths, "properties")
 	}
-	if input.Payload != nil && (len(paths) == 0 || paths["payload"]) {
-		n.Payload = cloneProps(input.Payload)
+	if input.Payload != nil {
+		n.Payload = applyMaskedMap(n.Payload, input.Payload, paths, "payload")
 	}
-	if input.Meta != nil && (len(paths) == 0 || paths["meta"]) {
-		n.Meta = cloneProps(input.Meta)
+	if input.Meta != nil {
+		n.Meta = applyMaskedMap(n.Meta, input.Meta, paths, "meta")
 	}
-	if input.Content != nil && (len(paths) == 0 || paths["content"]) {
+	if input.Content != nil && (len(paths) == 0 || paths["content"] || paths["payload.text"]) {
 		if n.BlobRef != nil && *input.Content != "" {
 			return domaingraph.Node{}, fmt.Errorf("%w: blob nodes cannot have inline content", ErrInvalidInput)
 		}
@@ -1209,10 +1233,10 @@ func (m *Module) UpdateNode(ctx context.Context, tx sessionmodel.GraphTransactio
 		}
 		n.Payload["text"] = *input.Content
 	}
-	if input.Props != nil && (len(paths) == 0 || paths["props"]) {
-		n.Props = cloneProps(input.Props)
+	if input.Props != nil {
+		n.Props = applyMaskedMap(n.Props, input.Props, paths, "props")
 		if n.Properties == nil {
-			n.Properties = cloneProps(input.Props)
+			n.Properties = cloneProps(n.Props)
 		}
 	}
 	n.UpdatedAt = time.Now().UTC()
@@ -1222,7 +1246,15 @@ func (m *Module) UpdateNode(ctx context.Context, tx sessionmodel.GraphTransactio
 	}
 	timing.SchemaValidate = time.Since(stepStart)
 	stepStart = time.Now()
-	if err := m.stageNodeWithFence(ctx, tx, n, input.AutomationOutputFence); err != nil {
+	n, err = m.canonicalizeNodeFields(ctx, n)
+	if err != nil {
+		return domaingraph.Node{}, err
+	}
+	patches, err := m.nodeUpdatePatches(ctx, baseNode, n, input)
+	if err != nil {
+		return domaingraph.Node{}, err
+	}
+	if err := m.stageNodePatch(ctx, tx, n, patches, input.AutomationOutputFence); err != nil {
 		return domaingraph.Node{}, err
 	}
 	timing.Stage = time.Since(stepStart)
@@ -1899,6 +1931,64 @@ func (m *Module) CurrentDomainRevision(ctx context.Context, spaceID string, doma
 		RecordStrongReadContext(ctx, read)
 	}
 	return revision, nil
+}
+
+type activeSnapshotRevisionProvider interface {
+	OldestActiveReadRevision(ctx context.Context, spaceID, domainID string) (int64, bool, error)
+}
+
+func (m *Module) pruneStoreHistory(ctx context.Context, spaceID, domainID string, store *graphstorage.LocalStore) error {
+	retain := m.historyRetentionRevisions
+	current := store.Revision()
+	watermark := uint64(1)
+	if retain > 0 && current > retain {
+		watermark = current - retain + 1
+	}
+	if m.historyRetentionDuration > 0 {
+		timeWatermark, err := store.HistoricalTimeWatermark(ctx, time.Now().UTC().Add(-m.historyRetentionDuration))
+		if err != nil {
+			return err
+		}
+		if timeWatermark == 0 || timeWatermark < watermark {
+			watermark = timeWatermark
+		}
+	}
+	if watermark <= 1 {
+		return nil
+	}
+	m.mu.Lock()
+	validator := m.transactionValidator
+	m.mu.Unlock()
+	if provider, ok := validator.(activeSnapshotRevisionProvider); ok {
+		oldest, found, err := provider.OldestActiveReadRevision(ctx, spaceID, domainID)
+		if err != nil {
+			return err
+		}
+		if found && oldest > 0 && uint64(oldest) < watermark {
+			watermark = uint64(oldest)
+		}
+	}
+	return store.PruneHistoryBefore(ctx, watermark)
+}
+
+func (m *Module) DomainSecurityRevision(ctx context.Context, spaceID string, domainID string) (uint64, error) {
+	store, err := m.store(ctx, spaceID, domainID)
+	if err != nil {
+		return 0, err
+	}
+	return store.SecurityRevision(), nil
+}
+
+func (m *Module) DomainRevisionWindow(ctx context.Context, spaceID string, domainID string) (int64, int64, error) {
+	current, err := m.CurrentDomainRevision(ctx, spaceID, domainID)
+	if err != nil {
+		return 0, 0, err
+	}
+	store, err := m.store(ctx, spaceID, domainID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return int64(store.RetentionWatermark()), current, nil
 }
 
 func (m *Module) CommitTransactionGraph(ctx context.Context, tx sessionmodel.GraphTransaction) (graphchange.CommitResult, error) {
@@ -3136,11 +3226,232 @@ func (m *Module) parentEdgeLocal(ctx context.Context, tx sessionmodel.GraphTrans
 	return nil, nil
 }
 
+func applyMaskedMap(current, incoming map[string]any, paths map[string]bool, namespace string) map[string]any {
+	if len(paths) == 0 || paths[namespace] {
+		return cloneProps(incoming)
+	}
+	prefix := namespace + "."
+	names := make([]string, 0)
+	for path := range paths {
+		if strings.HasPrefix(path, prefix) && len(path) > len(prefix) {
+			names = append(names, strings.TrimPrefix(path, prefix))
+		}
+	}
+	if len(names) == 0 {
+		return cloneProps(current)
+	}
+	out := cloneProps(current)
+	for _, name := range names {
+		if value, ok := incoming[name]; ok {
+			out[name] = value
+		} else {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+func (m *Module) canonicalizeNodeFields(ctx context.Context, node domaingraph.Node) (domaingraph.Node, error) {
+	canonical := map[string]any{}
+	for _, bucket := range []struct {
+		namespace string
+		kind      derived.DataKind
+		values    map[string]any
+	}{
+		{namespace: "properties", kind: derived.DataKindProperty, values: node.Properties},
+		{namespace: "payload", kind: derived.DataKindPayload, values: node.Payload},
+		{namespace: "meta", kind: derived.DataKindMeta, values: node.Meta},
+	} {
+		for name, value := range bucket.values {
+			ref, err := m.nodeFieldDataRef(ctx, node, bucket.namespace, bucket.kind, name)
+			if err != nil {
+				return domaingraph.Node{}, err
+			}
+			canonical[ref.Key()] = value
+		}
+	}
+	node.CanonicalFields = canonical
+	return node, nil
+}
+
+func (m *Module) canonicalizeEdgeFields(ctx context.Context, edge domaingraph.Edge) (domaingraph.Edge, error) {
+	canonical := map[string]any{}
+	for _, bucket := range []struct {
+		namespace string
+		kind      derived.DataKind
+		values    map[string]any
+	}{
+		{namespace: "properties", kind: derived.DataKindProperty, values: edge.Properties},
+		{namespace: "payload", kind: derived.DataKindPayload, values: edge.Payload},
+		{namespace: "meta", kind: derived.DataKindMeta, values: edge.Meta},
+	} {
+		for name, value := range bucket.values {
+			ref, err := m.edgeFieldDataRef(ctx, edge, bucket.namespace, bucket.kind, name)
+			if err != nil {
+				return domaingraph.Edge{}, err
+			}
+			canonical[ref.Key()] = value
+		}
+	}
+	edge.CanonicalFields = canonical
+	return edge, nil
+}
+
+func (m *Module) edgeFieldDataRef(ctx context.Context, edge domaingraph.Edge, namespace string, kind derived.DataKind, name string) (derived.DataRef, error) {
+	ref := derived.DataRef{EntityKind: derived.EntityKindEdge, EntityID: edge.ID.String(), Kind: kind, DynamicPath: name}
+	resolver, ok := m.schemaValidator.(StableEdgeFieldResolver)
+	if !ok || resolver == nil {
+		return ref, nil
+	}
+	binding, declared, err := resolver.ResolveEdgeField(ctx, edge.DomainID, edge, namespace, name)
+	if err != nil {
+		return derived.DataRef{}, err
+	}
+	if declared {
+		ref.DynamicPath = ""
+		ref.FieldID = binding.FieldID.String()
+	}
+	return ref, nil
+}
+
+func (m *Module) nodeFieldDataRef(ctx context.Context, node domaingraph.Node, namespace string, kind derived.DataKind, name string) (derived.DataRef, error) {
+	ref := derived.DataRef{EntityKind: derived.EntityKindNode, EntityID: node.ID.String(), Kind: kind, DynamicPath: name}
+	resolver, ok := m.schemaValidator.(StableFieldResolver)
+	if !ok || resolver == nil {
+		return ref, nil
+	}
+	binding, declared, err := resolver.ResolveNodeField(ctx, node.DomainID, node, namespace, name)
+	if err != nil {
+		return derived.DataRef{}, err
+	}
+	if declared {
+		ref.DynamicPath = ""
+		ref.FieldID = binding.FieldID.String()
+	}
+	return ref, nil
+}
+
+func (m *Module) nodeUpdatePatches(ctx context.Context, base, updated domaingraph.Node, input domaingraph.UpdateNodeInput) ([]graphstorage.DataPatch, error) {
+	var err error
+	base, err = m.canonicalizeNodeFields(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	updated, err = m.canonicalizeNodeFields(ctx, updated)
+	if err != nil {
+		return nil, err
+	}
+	paths := maskSet(input.UpdateMask)
+	patches := map[string]graphstorage.DataPatch{}
+	if input.Labels != nil && (len(paths) == 0 || paths["labels"]) {
+		ref := derived.DataRef{EntityKind: derived.EntityKindNode, EntityID: updated.ID.String(), Kind: derived.DataKindLabels}
+		patches[ref.Key()] = graphstorage.DataPatch{Ref: ref, Present: true, ExpectedRevision: base.DataRevisions[ref.Key()]}
+	}
+	addBucket := func(namespace string, kind derived.DataKind, before, after map[string]any, supplied bool) error {
+		if !supplied {
+			return nil
+		}
+		names := touchedMapNames(paths, namespace, before, after)
+		for _, name := range names {
+			ref, refErr := m.nodeFieldDataRef(ctx, updated, canonicalNamespace(namespace), kind, name)
+			if refErr != nil {
+				return refErr
+			}
+			_, present := after[name]
+			expected := base.DataRevisions[ref.Key()]
+			if expected == 0 && ref.FieldID != "" {
+				dynamic := ref
+				dynamic.FieldID = ""
+				dynamic.DynamicPath = name
+				expected = base.DataRevisions[dynamic.Key()]
+			}
+			patches[ref.Key()] = graphstorage.DataPatch{Ref: ref, Name: name, Present: present, ExpectedRevision: expected}
+		}
+		return nil
+	}
+	if err := addBucket("properties", derived.DataKindProperty, base.Properties, updated.Properties, input.Properties != nil); err != nil {
+		return nil, err
+	}
+	if err := addBucket("payload", derived.DataKindPayload, base.Payload, updated.Payload, input.Payload != nil); err != nil {
+		return nil, err
+	}
+	if err := addBucket("meta", derived.DataKindMeta, base.Meta, updated.Meta, input.Meta != nil); err != nil {
+		return nil, err
+	}
+	if err := addBucket("props", derived.DataKindProperty, base.Props, updated.Props, input.Props != nil); err != nil {
+		return nil, err
+	}
+	if input.Content != nil && (len(paths) == 0 || paths["content"] || paths["payload.text"]) {
+		ref, refErr := m.nodeFieldDataRef(ctx, updated, "payload", derived.DataKindPayload, "text")
+		if refErr != nil {
+			return nil, refErr
+		}
+		expected := base.DataRevisions[ref.Key()]
+		if expected == 0 && ref.FieldID != "" {
+			dynamic := ref
+			dynamic.FieldID = ""
+			dynamic.DynamicPath = "text"
+			expected = base.DataRevisions[dynamic.Key()]
+		}
+		_, present := updated.Payload["text"]
+		patches[ref.Key()] = graphstorage.DataPatch{Ref: ref, Name: "text", Present: present, ExpectedRevision: expected}
+	}
+	keys := make([]string, 0, len(patches))
+	for key := range patches {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]graphstorage.DataPatch, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, patches[key])
+	}
+	return out, nil
+}
+
+func canonicalNamespace(namespace string) string {
+	if namespace == "props" {
+		return "properties"
+	}
+	return namespace
+}
+
+func touchedMapNames(paths map[string]bool, namespace string, before, after map[string]any) []string {
+	if len(paths) == 0 || paths[namespace] {
+		seen := map[string]bool{}
+		for name := range before {
+			seen[name] = true
+		}
+		for name := range after {
+			seen[name] = true
+		}
+		out := make([]string, 0, len(seen))
+		for name := range seen {
+			out = append(out, name)
+		}
+		sort.Strings(out)
+		return out
+	}
+	prefix := namespace + "."
+	out := make([]string, 0)
+	for path := range paths {
+		if strings.HasPrefix(path, prefix) && len(path) > len(prefix) {
+			out = append(out, strings.TrimPrefix(path, prefix))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (m *Module) stageNode(ctx context.Context, tx sessionmodel.GraphTransaction, node domaingraph.Node) error {
 	return m.stageNodeWithFence(ctx, tx, node, false)
 }
 
 func (m *Module) stageNodeWithFence(ctx context.Context, tx sessionmodel.GraphTransaction, node domaingraph.Node, automationOutputFence bool) error {
+	var err error
+	node, err = m.canonicalizeNodeFields(ctx, node)
+	if err != nil {
+		return err
+	}
 	if node.DomainID.String() != strings.TrimSpace(tx.DomainID) {
 		return fmt.Errorf("%w: node domain_id %s does not match transaction domain_id %s", ErrInvalidInput, node.DomainID, tx.DomainID)
 	}
@@ -3159,7 +3470,80 @@ func (m *Module) stageNodeWithFence(ctx context.Context, tx sessionmodel.GraphTr
 	}
 	m.recordNodeMutationLocked(tx.ID, o, node.ID)
 	delete(o.deleteNodes, node.ID)
+	delete(o.nodePatches, node.ID)
 	o.putNodes[node.ID] = cloneNode(node)
+	o.stagedBytes += nodeBytes
+	if automationOutputFence {
+		o.automationFenceNodes[node.ID] = struct{}{}
+	}
+	o.opCount++
+	return nil
+}
+
+func (m *Module) stageNodePatch(ctx context.Context, tx sessionmodel.GraphTransaction, node domaingraph.Node, patches []graphstorage.DataPatch, automationOutputFence bool) error {
+	var err error
+	node, err = m.canonicalizeNodeFields(ctx, node)
+	if err != nil {
+		return err
+	}
+	if len(patches) == 0 {
+		return m.stageNodeWithFence(ctx, tx, node, automationOutputFence)
+	}
+	if node.DomainID.String() != strings.TrimSpace(tx.DomainID) {
+		return fmt.Errorf("%w: node domain_id %s does not match transaction domain_id %s", ErrInvalidInput, node.DomainID, tx.DomainID)
+	}
+	if err := m.requireRaftGraphWriteRoute(tx.SpaceID); err != nil {
+		return err
+	}
+	nodeBytes, err := estimateNodeMutationBytes(node)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o := m.overlay(tx.ID)
+	if err := m.checkStagedMutationLocked(tx, o, nodeBytes); err != nil {
+		return err
+	}
+	m.recordNodeMutationLocked(tx.ID, o, node.ID)
+	delete(o.deleteNodes, node.ID)
+	_, alreadyStagedAsFullPut := o.putNodes[node.ID]
+	o.putNodes[node.ID] = cloneNode(node)
+	if alreadyStagedAsFullPut && len(o.nodePatches[node.ID]) == 0 {
+		// A node created or fully replaced in this transaction has no committed
+		// data-reference revisions to fence. Keep it as one full put so later
+		// field updates merge into the transaction-local entity rather than
+		// incorrectly conflicting with an absent committed node.
+		o.stagedBytes += nodeBytes
+		if automationOutputFence {
+			o.automationFenceNodes[node.ID] = struct{}{}
+		}
+		o.opCount++
+		return nil
+	}
+	existing := make(map[string]graphstorage.DataPatch, len(o.nodePatches[node.ID])+len(patches))
+	for _, patch := range o.nodePatches[node.ID] {
+		existing[patch.Ref.Key()] = patch
+	}
+	for _, patch := range patches {
+		if tx.BaseRevision >= 0 && patch.ExpectedRevision > uint64(tx.BaseRevision) {
+			patch.ExpectedRevision = uint64(tx.BaseRevision)
+		}
+		key := patch.Ref.Key()
+		if previous, ok := existing[key]; ok {
+			patch.ExpectedRevision = previous.ExpectedRevision
+		}
+		existing[key] = patch
+	}
+	keys := make([]string, 0, len(existing))
+	for key := range existing {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	o.nodePatches[node.ID] = o.nodePatches[node.ID][:0]
+	for _, key := range keys {
+		o.nodePatches[node.ID] = append(o.nodePatches[node.ID], existing[key])
+	}
 	o.stagedBytes += nodeBytes
 	if automationOutputFence {
 		o.automationFenceNodes[node.ID] = struct{}{}
@@ -3180,6 +3564,7 @@ func (m *Module) stageNodeDelete(ctx context.Context, tx sessionmodel.GraphTrans
 	}
 	m.recordNodeMutationLocked(tx.ID, o, id)
 	delete(o.putNodes, id)
+	delete(o.nodePatches, id)
 	delete(o.automationFenceNodes, id)
 	o.deleteNodes[id] = struct{}{}
 	o.stagedBytes += estimateNodeDeleteBytes(id)
@@ -3192,6 +3577,11 @@ func (m *Module) stageEdge(ctx context.Context, tx sessionmodel.GraphTransaction
 }
 
 func (m *Module) stageEdgeWithFence(ctx context.Context, tx sessionmodel.GraphTransaction, edge domaingraph.Edge, automationOutputFence bool) error {
+	var err error
+	edge, err = m.canonicalizeEdgeFields(ctx, edge)
+	if err != nil {
+		return err
+	}
 	if edge.DomainID.String() != strings.TrimSpace(tx.DomainID) {
 		return fmt.Errorf("%w: edge domain_id %s does not match transaction domain_id %s", ErrInvalidInput, edge.DomainID, tx.DomainID)
 	}
@@ -3238,6 +3628,96 @@ func (m *Module) stageEdgeDelete(ctx context.Context, tx sessionmodel.GraphTrans
 	return nil
 }
 
+// StageDerivedPublication attaches generic provenance and dependency edges to
+// the same authoritative transaction that publishes the target value.
+func (m *Module) StageDerivedPublication(ctx context.Context, tx sessionmodel.GraphTransaction, target derived.DataRef, provenance derived.DerivationProvenance) error {
+	lockedCtx, releaseMutation, err := m.lockActiveTransactionMutation(ctx, tx)
+	if err != nil {
+		return err
+	}
+	ctx = lockedCtx
+	defer releaseMutation()
+	if err := ensureWritable(tx); err != nil {
+		return err
+	}
+	if err := m.validateTransactionActive(ctx, tx); err != nil {
+		return err
+	}
+	if err := m.requireRaftGraphWriteRoute(tx.SpaceID); err != nil {
+		return err
+	}
+	target = target.Normalize()
+	if err := target.Validate(); err != nil {
+		return fmt.Errorf("%w: invalid derived target: %v", ErrInvalidInput, err)
+	}
+	for _, source := range provenance.Sources {
+		if err := source.Ref.Validate(); err != nil {
+			return fmt.Errorf("%w: invalid derived source: %v", ErrInvalidInput, err)
+		}
+		if err := source.Revision.Validate(); err != nil || source.Revision.ConsistencyDomainID != tx.DomainID {
+			return fmt.Errorf("%w: derived source revision must belong to the transaction domain", ErrInvalidInput)
+		}
+	}
+	publication := derived.DerivedState{Target: target, Freshness: derived.FreshnessCurrent, Provenance: provenance}
+	raw, err := json.Marshal(publication)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o := m.overlay(tx.ID)
+	if err := m.checkStagedMutationLocked(tx, o, int64(len(raw))); err != nil {
+		return err
+	}
+	o.derivedPublications[target.Key()] = publication
+	o.stagedBytes += int64(len(raw))
+	o.opCount++
+	return nil
+}
+
+// StageSecurityMutation adds a current, non-historical visibility decision to
+// the same authoritative domain transaction as graph and dependency changes.
+func (m *Module) StageSecurityMutation(ctx context.Context, tx sessionmodel.GraphTransaction, mutation derived.SecurityOverlayMutation) error {
+	if err := m.validateTransactionActive(ctx, tx); err != nil {
+		return err
+	}
+	if err := m.requireRaftGraphWriteRoute(tx.SpaceID); err != nil {
+		return err
+	}
+	mutation.Ref = mutation.Ref.Normalize()
+	if err := mutation.Validate(); err != nil {
+		return fmt.Errorf("%w: invalid security overlay mutation: %v", ErrInvalidInput, err)
+	}
+	store, err := m.store(ctx, tx.SpaceID, tx.DomainID)
+	if err != nil {
+		return err
+	}
+	_, erased, err := store.SecurityOverlay(mutation.Ref)
+	if err != nil {
+		return mapStorageError(err)
+	}
+	if erased && mutation.Action != derived.SecurityOverlayErase {
+		return fmt.Errorf("%w: erased entity security tombstone is permanent", ErrConflict)
+	}
+	raw, err := json.Marshal(mutation)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o := m.overlay(tx.ID)
+	if err := m.checkStagedMutationLocked(tx, o, int64(len(raw))); err != nil {
+		return err
+	}
+	if staged, ok := o.securityMutations[mutation.Ref.Key()]; ok && staged.Action == derived.SecurityOverlayErase && mutation.Action != derived.SecurityOverlayErase {
+		return fmt.Errorf("%w: erased entity security tombstone is permanent", ErrConflict)
+	}
+	o.securityMutations[mutation.Ref.Key()] = mutation
+	o.stagedBytes += int64(len(raw))
+	o.opCount++
+	return nil
+}
+
 func (m *Module) overlay(txID string) *overlay {
 	o := m.overlays[txID]
 	if o == nil {
@@ -3248,7 +3728,7 @@ func (m *Module) overlay(txID string) *overlay {
 }
 
 func newOverlay() *overlay {
-	return &overlay{putNodes: map[domaingraph.NodeID]domaingraph.Node{}, deleteNodes: map[domaingraph.NodeID]struct{}{}, putEdges: map[domaingraph.EdgeID]domaingraph.Edge{}, deleteEdges: map[domaingraph.EdgeID]struct{}{}, automationFenceNodes: map[domaingraph.NodeID]struct{}{}, automationFenceEdges: map[domaingraph.EdgeID]struct{}{}}
+	return &overlay{putNodes: map[domaingraph.NodeID]domaingraph.Node{}, nodePatches: map[domaingraph.NodeID][]graphstorage.DataPatch{}, deleteNodes: map[domaingraph.NodeID]struct{}{}, putEdges: map[domaingraph.EdgeID]domaingraph.Edge{}, deleteEdges: map[domaingraph.EdgeID]struct{}{}, automationFenceNodes: map[domaingraph.NodeID]struct{}{}, automationFenceEdges: map[domaingraph.EdgeID]struct{}{}, derivedPublications: map[string]derived.DerivedState{}, securityMutations: map[string]derived.SecurityOverlayMutation{}}
 }
 
 func (m *Module) boundedOrderedNodeOverlay(ctx context.Context, txID string, requestedLimit int, requestedExamine int) (*overlay, int, error) {
@@ -3335,6 +3815,7 @@ func (o *overlay) clone() *overlay {
 	out.stagedBytes = o.stagedBytes
 	for id, node := range o.putNodes {
 		out.putNodes[id] = cloneNode(node)
+		out.nodePatches[id] = append([]graphstorage.DataPatch(nil), o.nodePatches[id]...)
 	}
 	for id := range o.deleteNodes {
 		out.deleteNodes[id] = struct{}{}
@@ -3350,6 +3831,14 @@ func (o *overlay) clone() *overlay {
 	}
 	for id := range o.automationFenceEdges {
 		out.automationFenceEdges[id] = struct{}{}
+	}
+	for key, publication := range o.derivedPublications {
+		publication.Provenance.Sources = append([]derived.SourceSnapshot(nil), publication.Provenance.Sources...)
+		publication.Reasons = append([]string(nil), publication.Reasons...)
+		out.derivedPublications[key] = publication
+	}
+	for key, mutation := range o.securityMutations {
+		out.securityMutations[key] = mutation
 	}
 	return out
 }
@@ -3406,7 +3895,7 @@ func (m *Module) decodeRevisionFences(ctx context.Context, tx sessionmodel.Graph
 			return nil, fmt.Errorf("%w: revision witness set has too many dependencies", ErrInvalidInput)
 		}
 		for _, dependency := range dependencies {
-			if dependency.Kind != "node" && dependency.Kind != "edge" && dependency.Kind != "domain" && dependency.Kind != "authorization" && dependency.Kind != "visibility" {
+			if dependency.Kind != "node" && dependency.Kind != "edge" && dependency.Kind != "domain" && dependency.Kind != "authorization" && dependency.Kind != "auth_session" && dependency.Kind != "space_visibility" && dependency.Kind != "domain_visibility" && dependency.Kind != "visibility" {
 				return nil, fmt.Errorf("%w: revision witness has an unsupported dependency kind", ErrInvalidInput)
 			}
 			id, err := uuid.Parse(dependency.ID)
@@ -3416,7 +3905,7 @@ func (m *Module) decodeRevisionFences(ctx context.Context, tx sessionmodel.Graph
 			if dependency.Kind == "domain" && id.String() != tx.DomainID {
 				return nil, fmt.Errorf("%w: revision witness domain dependency does not match transaction", ErrInvalidInput)
 			}
-			if dependency.Kind == "authorization" || dependency.Kind == "visibility" {
+			if dependency.Kind == "authorization" || dependency.Kind == "auth_session" || dependency.Kind == "space_visibility" || dependency.Kind == "domain_visibility" || dependency.Kind == "visibility" {
 				m.mu.Lock()
 				validator := m.revisionFenceDependencyValidator
 				m.mu.Unlock()
@@ -3452,6 +3941,9 @@ func (m *Module) decodeRevisionFences(ctx context.Context, tx sessionmodel.Graph
 func mapStorageError(err error) error {
 	if errors.Is(err, graphstorage.ErrNotFound) {
 		return ErrNotFound
+	}
+	if errors.Is(err, graphstorage.ErrSnapshotExpired) {
+		return ErrSnapshotExpired
 	}
 	if errors.Is(err, graphstorage.ErrRevisionFenceConflict) {
 		return ErrRevisionFenceConflict
@@ -3499,6 +3991,8 @@ func cloneNode(n domaingraph.Node) domaingraph.Node {
 	n.Payload = cloneProps(n.Payload)
 	n.Meta = cloneProps(n.Meta)
 	n.Props = cloneProps(n.Props)
+	n.CanonicalFields = cloneProps(n.CanonicalFields)
+	n.DataRevisions = cloneRevisionMap(n.DataRevisions)
 	return n
 }
 func cloneEdge(e domaingraph.Edge) domaingraph.Edge {
@@ -3506,7 +4000,17 @@ func cloneEdge(e domaingraph.Edge) domaingraph.Edge {
 	e.Properties = cloneProps(e.Properties)
 	e.Payload = cloneProps(e.Payload)
 	e.Meta = cloneProps(e.Meta)
+	e.CanonicalFields = cloneProps(e.CanonicalFields)
+	e.DataRevisions = cloneRevisionMap(e.DataRevisions)
 	return e
+}
+
+func cloneRevisionMap(values map[string]uint64) map[string]uint64 {
+	out := make(map[string]uint64, len(values))
+	for key, revision := range values {
+		out[key] = revision
+	}
+	return out
 }
 
 func appendUniqueStrings(values []string, candidates ...string) []string {
@@ -3709,6 +4213,18 @@ func sortedNodes(in map[domaingraph.NodeID]domaingraph.Node) []domaingraph.Node 
 	sort.Slice(out, func(i, j int) bool { return out[i].ID.String() < out[j].ID.String() })
 	return out
 }
+func sortedNodePatches(in map[domaingraph.NodeID][]graphstorage.DataPatch) []graphNodePatchRecord {
+	out := make([]graphNodePatchRecord, 0, len(in))
+	for id, patches := range in {
+		if len(patches) == 0 {
+			continue
+		}
+		out = append(out, graphNodePatchRecord{NodeID: id, Patches: append([]graphstorage.DataPatch(nil), patches...)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].NodeID.String() < out[j].NodeID.String() })
+	return out
+}
+
 func sortedEdges(in map[domaingraph.EdgeID]domaingraph.Edge) []domaingraph.Edge {
 	out := make([]domaingraph.Edge, 0, len(in))
 	for _, edge := range in {

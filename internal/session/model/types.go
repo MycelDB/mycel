@@ -8,11 +8,12 @@ import (
 )
 
 type OpenSessionInput struct {
-	PrincipalID string
-	SpaceID     string
-	DomainID    string
-	IdleTimeout time.Duration
-	Origin      graphchange.OriginMetadata
+	PrincipalID   string
+	AuthSessionID string
+	SpaceID       string
+	DomainID      string
+	IdleTimeout   time.Duration
+	Origin        graphchange.OriginMetadata
 }
 
 type BeginTransactionInput struct {
@@ -50,22 +51,24 @@ const (
 )
 
 type GraphSession struct {
-	ID          string
-	PrincipalID string
-	SpaceID     string
-	DomainID    string
-	HomeNodeID  consensus.NodeID
-	State       SessionState
-	Origin      graphchange.OriginMetadata
-	CreatedAt   time.Time
-	LastSeen    time.Time
-	ExpiresAt   time.Time
+	ID            string
+	PrincipalID   string
+	AuthSessionID string
+	SpaceID       string
+	DomainID      string
+	HomeNodeID    consensus.NodeID
+	State         SessionState
+	Origin        graphchange.OriginMetadata
+	CreatedAt     time.Time
+	LastSeen      time.Time
+	ExpiresAt     time.Time
 }
 
 type GraphTransaction struct {
 	ID                                 string
 	SessionID                          string
 	PrincipalID                        string
+	AuthSessionID                      string
 	SpaceID                            string
 	DomainID                           string
 	HomeNodeID                         consensus.NodeID

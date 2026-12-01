@@ -19,6 +19,7 @@ import (
 const (
 	defaultSessionIdleTimeout = 30 * time.Minute
 	maxSessionIdleTimeout     = 24 * time.Hour
+	defaultSnapshotLease      = 2 * time.Minute
 )
 
 type Module struct {
@@ -94,7 +95,7 @@ func (m *Module) OpenSession(ctx context.Context, input sessionmodel.OpenSession
 	now := time.Now().UTC()
 	origin := input.Origin
 	origin.PrincipalID = strings.TrimSpace(input.PrincipalID)
-	s := sessionmodel.GraphSession{ID: routing.NewSessionID(m.localHomeNodeID), PrincipalID: strings.TrimSpace(input.PrincipalID), SpaceID: strings.TrimSpace(input.SpaceID), DomainID: strings.TrimSpace(input.DomainID), HomeNodeID: m.localHomeNodeID, State: sessionmodel.SessionStateActive, Origin: origin, CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(idle)}
+	s := sessionmodel.GraphSession{ID: routing.NewSessionID(m.localHomeNodeID), PrincipalID: strings.TrimSpace(input.PrincipalID), AuthSessionID: strings.TrimSpace(input.AuthSessionID), SpaceID: strings.TrimSpace(input.SpaceID), DomainID: strings.TrimSpace(input.DomainID), HomeNodeID: m.localHomeNodeID, State: sessionmodel.SessionStateActive, Origin: origin, CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(idle)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sessions[s.ID] = s
@@ -148,6 +149,9 @@ func (m *Module) HeartbeatSession(ctx context.Context, principalID string, sessi
 		if tx.SessionID == s.ID && tx.State == sessionmodel.TransactionStateActive {
 			tx.LastSeen = now
 			tx.ExpiresAt = s.ExpiresAt
+			if tx.Mode == sessionmodel.TransactionModeReadOnly {
+				tx.ExpiresAt = earlierExpiry(tx.ExpiresAt, tx.CreatedAt.Add(defaultSnapshotLease))
+			}
 			m.transactions[id] = tx
 			m.transactionRoutes[id] = transactionRouteFromTransaction(tx, now)
 		}
@@ -225,7 +229,7 @@ func (m *Module) BeginTransaction(ctx context.Context, input sessionmodel.BeginT
 	m.sessions[s.ID] = s
 	m.sessionRoutes[s.ID] = sessionRouteFromSession(s, now)
 	baseRevision := m.revisions[revisionKey(s.SpaceID, s.DomainID)]
-	if input.BaseRevision != nil && *input.BaseRevision > baseRevision {
+	if input.BaseRevision != nil {
 		baseRevision = *input.BaseRevision
 	}
 	origin := mergeOrigin(s.Origin, input.Origin)
@@ -238,7 +242,11 @@ func (m *Module) BeginTransaction(ctx context.Context, input sessionmodel.BeginT
 	origin.SessionID = s.ID
 	txID := routing.NewTransactionID(s.HomeNodeID)
 	origin.TransactionID = txID
-	tx := sessionmodel.GraphTransaction{ID: txID, SessionID: s.ID, PrincipalID: s.PrincipalID, SpaceID: s.SpaceID, DomainID: s.DomainID, HomeNodeID: s.HomeNodeID, Mode: input.Mode, State: sessionmodel.TransactionStateActive, BaseRevision: baseRevision, Origin: origin, CreatedAt: now, LastSeen: now, ExpiresAt: s.ExpiresAt}
+	expiresAt := s.ExpiresAt
+	if input.Mode == sessionmodel.TransactionModeReadOnly {
+		expiresAt = earlierExpiry(expiresAt, now.Add(defaultSnapshotLease))
+	}
+	tx := sessionmodel.GraphTransaction{ID: txID, SessionID: s.ID, PrincipalID: s.PrincipalID, AuthSessionID: s.AuthSessionID, SpaceID: s.SpaceID, DomainID: s.DomainID, HomeNodeID: s.HomeNodeID, Mode: input.Mode, State: sessionmodel.TransactionStateActive, BaseRevision: baseRevision, Origin: origin, CreatedAt: now, LastSeen: now, ExpiresAt: expiresAt}
 	m.transactions[tx.ID] = tx
 	m.transactionRoutes[tx.ID] = transactionRouteFromTransaction(tx, now)
 	return tx, nil
@@ -271,7 +279,7 @@ func (m *Module) ValidateTransactionFinalized(ctx context.Context, expected sess
 }
 
 func sameTransactionIdentity(actual, expected sessionmodel.GraphTransaction) bool {
-	return actual.ID == expected.ID && actual.SessionID == expected.SessionID && actual.PrincipalID == expected.PrincipalID &&
+	return actual.ID == expected.ID && actual.SessionID == expected.SessionID && actual.PrincipalID == expected.PrincipalID && actual.AuthSessionID == expected.AuthSessionID &&
 		actual.SpaceID == expected.SpaceID && actual.DomainID == expected.DomainID &&
 		actual.Mode == expected.Mode && actual.BaseRevision == expected.BaseRevision
 }
@@ -600,6 +608,13 @@ func mergeOrigin(sessionOrigin graphchange.OriginMetadata, txOrigin graphchange.
 		out.Label = txOrigin.Label
 	}
 	return out
+}
+
+func earlierExpiry(left time.Time, right time.Time) time.Time {
+	if left.IsZero() || (!right.IsZero() && right.Before(left)) {
+		return right
+	}
+	return left
 }
 
 func normalizeTimeout(value time.Duration) time.Duration {

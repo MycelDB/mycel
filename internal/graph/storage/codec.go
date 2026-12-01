@@ -13,6 +13,8 @@ import (
 	"github.com/myceldb/mycel/internal/graph/model"
 )
 
+var dataRevisionExtensionMagic = [6]byte{'K', 'D', 'A', 'T', 'A', '2'}
+
 const (
 	valueNil uint8 = iota
 	valueString
@@ -51,7 +53,76 @@ func encodeNode(node graph.Node) ([]byte, error) {
 	if err := writeMap(&b, node.Meta); err != nil {
 		return nil, err
 	}
+	if err := writeDataRevisionExtension(&b, node.EntityRevision, node.DataRevisions, node.CanonicalFields); err != nil {
+		return nil, err
+	}
 	return b.Bytes(), nil
+}
+
+func writeDataRevisionExtension(b *bytes.Buffer, entityRevision uint64, revisions map[string]uint64, canonicalFields map[string]any) error {
+	b.Write(dataRevisionExtensionMagic[:])
+	if err := binary.Write(b, binary.BigEndian, entityRevision); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(revisions))
+	for key := range revisions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if err := binary.Write(b, binary.BigEndian, uint32(len(keys))); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		writeString(b, key)
+		if err := binary.Write(b, binary.BigEndian, revisions[key]); err != nil {
+			return err
+		}
+	}
+	return writeMap(b, canonicalFields)
+}
+
+func readDataRevisionExtension(r *bytes.Reader) (uint64, map[string]uint64, map[string]any, error) {
+	if r.Len() == 0 {
+		return 0, nil, nil, nil
+	}
+	if r.Len() < len(dataRevisionExtensionMagic)+8+4 {
+		return 0, nil, nil, fmt.Errorf("%w: truncated data revision extension", ErrInvalidRecord)
+	}
+	magic := make([]byte, len(dataRevisionExtensionMagic))
+	if _, err := io.ReadFull(r, magic); err != nil {
+		return 0, nil, nil, err
+	}
+	if !bytes.Equal(magic, dataRevisionExtensionMagic[:]) {
+		return 0, nil, nil, fmt.Errorf("%w: unknown graph value extension", ErrUnsupported)
+	}
+	var entityRevision uint64
+	if err := binary.Read(r, binary.BigEndian, &entityRevision); err != nil {
+		return 0, nil, nil, err
+	}
+	var count uint32
+	if err := binary.Read(r, binary.BigEndian, &count); err != nil {
+		return 0, nil, nil, err
+	}
+	if count > maxEncodedMapEntries {
+		return 0, nil, nil, fmt.Errorf("%w: too many data revisions", ErrUnsupported)
+	}
+	revisions := make(map[string]uint64, count)
+	for i := uint32(0); i < count; i++ {
+		key, err := readString(r)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		var revision uint64
+		if err := binary.Read(r, binary.BigEndian, &revision); err != nil {
+			return 0, nil, nil, err
+		}
+		revisions[key] = revision
+	}
+	canonicalFields, err := readMap(r)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	return entityRevision, revisions, canonicalFields, nil
 }
 
 func writeStringSlice(b *bytes.Buffer, values []string) {
@@ -176,8 +247,9 @@ func decodeNode(payload []byte) (graph.Node, error) {
 						return graph.Node{}, err
 					}
 				}
-				if r.Len() == 0 {
-					return graph.Node{ID: graph.NodeID(id), DomainID: domainID, Labels: labels, Properties: properties, Payload: payload, Meta: meta, BlobRef: blobRef, Content: content, Props: props, CreatedAt: createdAt, UpdatedAt: updatedAt}, nil
+				entityRevision, dataRevisions, canonicalFields, extensionErr := readDataRevisionExtension(r)
+				if extensionErr == nil && r.Len() == 0 {
+					return graph.Node{ID: graph.NodeID(id), DomainID: domainID, Labels: labels, Properties: properties, Payload: payload, Meta: meta, BlobRef: blobRef, Content: content, Props: props, CreatedAt: createdAt, UpdatedAt: updatedAt, EntityRevision: entityRevision, DataRevisions: dataRevisions, CanonicalFields: canonicalFields}, nil
 				}
 			}
 		}
@@ -252,6 +324,9 @@ func encodeEdge(edge graph.Edge) ([]byte, error) {
 	}
 	writeTime(&b, edge.CreatedAt)
 	writeTime(&b, edge.UpdatedAt)
+	if err := writeDataRevisionExtension(&b, edge.EntityRevision, edge.DataRevisions, edge.CanonicalFields); err != nil {
+		return nil, err
+	}
 	return b.Bytes(), nil
 }
 
@@ -297,7 +372,14 @@ func decodeEdge(payload []byte) (graph.Edge, error) {
 	if err != nil {
 		return graph.Edge{}, err
 	}
-	return graph.Edge{ID: graph.EdgeID(id), DomainID: graph.DomainID(domainID), FromID: graph.NodeID(from), ToID: graph.NodeID(to), Labels: labels, Properties: properties, Payload: edgePayload, Meta: meta, CreatedAt: createdAt, UpdatedAt: updatedAt}, nil
+	entityRevision, dataRevisions, canonicalFields, err := readDataRevisionExtension(r)
+	if err != nil {
+		return graph.Edge{}, err
+	}
+	if r.Len() != 0 {
+		return graph.Edge{}, fmt.Errorf("%w: trailing edge payload bytes", ErrUnsupported)
+	}
+	return graph.Edge{ID: graph.EdgeID(id), DomainID: graph.DomainID(domainID), FromID: graph.NodeID(from), ToID: graph.NodeID(to), Labels: labels, Properties: properties, Payload: edgePayload, Meta: meta, CreatedAt: createdAt, UpdatedAt: updatedAt, EntityRevision: entityRevision, DataRevisions: dataRevisions, CanonicalFields: canonicalFields}, nil
 }
 
 func writeUUID(b *bytes.Buffer, id uuid.UUID) { b.Write(id[:]) }

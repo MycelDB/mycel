@@ -20,9 +20,17 @@ func Validate(s DomainSchema) error {
 	}
 	nodeTypes := map[string]NodeType{}
 	nodeLabels := map[string]string{}
+	entityTypeIDs := map[uuid.UUID]string{}
+	fieldIDs := map[uuid.UUID]string{}
 	for _, nt := range s.NodeTypes {
 		if nt.Name == "" {
 			return fmt.Errorf("node type name is required")
+		}
+		if nt.ID != uuid.Nil {
+			if owner, ok := entityTypeIDs[nt.ID]; ok {
+				return fmt.Errorf("entity types %q and %q share stable id %s", owner, nt.Name, nt.ID)
+			}
+			entityTypeIDs[nt.ID] = nt.Name
 		}
 		if _, ok := nodeTypes[nt.Name]; ok {
 			return fmt.Errorf("duplicate node type %q", nt.Name)
@@ -34,13 +42,13 @@ func Validate(s DomainSchema) error {
 			}
 			nodeLabels[label] = nt.Name
 		}
-		if err := validateFields("node type "+nt.Name+" properties", nt.Properties); err != nil {
+		if err := validateFields("node type "+nt.Name+" properties", nt.Properties, fieldIDs); err != nil {
 			return err
 		}
-		if err := validateFields("node type "+nt.Name+" payload", nt.Payload); err != nil {
+		if err := validateFields("node type "+nt.Name+" payload", nt.Payload, fieldIDs); err != nil {
 			return err
 		}
-		if err := validateFields("node type "+nt.Name+" meta", nt.Meta); err != nil {
+		if err := validateFields("node type "+nt.Name+" meta", nt.Meta, fieldIDs); err != nil {
 			return err
 		}
 		if nt.Indexing.SemanticDirtyCooldown < 0 {
@@ -52,6 +60,12 @@ func Validate(s DomainSchema) error {
 	for _, et := range s.EdgeTypes {
 		if et.Name == "" {
 			return fmt.Errorf("edge type name is required")
+		}
+		if et.ID != uuid.Nil {
+			if owner, ok := entityTypeIDs[et.ID]; ok {
+				return fmt.Errorf("entity types %q and %q share stable id %s", owner, et.Name, et.ID)
+			}
+			entityTypeIDs[et.ID] = et.Name
 		}
 		if _, ok := edgeTypes[et.Name]; ok {
 			return fmt.Errorf("duplicate edge type %q", et.Name)
@@ -69,13 +83,13 @@ func Validate(s DomainSchema) error {
 		if err := validateEndpoint("edge type "+et.Name+" to", et.To, nodeTypes, nodeLabels); err != nil {
 			return err
 		}
-		if err := validateFields("edge type "+et.Name+" properties", et.Properties); err != nil {
+		if err := validateFields("edge type "+et.Name+" properties", et.Properties, fieldIDs); err != nil {
 			return err
 		}
-		if err := validateFields("edge type "+et.Name+" payload", et.Payload); err != nil {
+		if err := validateFields("edge type "+et.Name+" payload", et.Payload, fieldIDs); err != nil {
 			return err
 		}
-		if err := validateFields("edge type "+et.Name+" meta", et.Meta); err != nil {
+		if err := validateFields("edge type "+et.Name+" meta", et.Meta, fieldIDs); err != nil {
 			return err
 		}
 		if et.Indexing.SemanticDirtyCooldown < 0 {
@@ -194,12 +208,18 @@ func validateEndpoint(scope string, spec EndpointSpec, nodeTypes map[string]Node
 	return nil
 }
 
-func validateFields(scope string, fields []FieldSpec) error {
+func validateFields(scope string, fields []FieldSpec, stableIDs map[uuid.UUID]string) error {
 	seen := map[string]struct{}{}
 	for _, field := range fields {
 		name := strings.TrimSpace(field.Name)
 		if name == "" {
 			return fmt.Errorf("%s contains field with empty name", scope)
+		}
+		if field.ID != uuid.Nil {
+			if owner, ok := stableIDs[field.ID]; ok {
+				return fmt.Errorf("%s field %q shares stable id with %s", scope, name, owner)
+			}
+			stableIDs[field.ID] = scope + "." + name
 		}
 		if _, ok := seen[name]; ok {
 			return fmt.Errorf("%s contains duplicate field %q", scope, name)

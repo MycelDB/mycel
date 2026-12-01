@@ -119,7 +119,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if setter, ok := cfg.GraphManager.(interface {
 		SetRevisionFenceDependencyValidator(daegraph.RevisionFenceDependencyValidator)
 	}); ok {
-		setter.SetRevisionFenceDependencyValidator(revisionFenceDependencyValidator{spaces: cfg.SpaceManager})
+		validator := revisionFenceDependencyValidator{spaces: cfg.SpaceManager}
+		validator.graphs, _ = cfg.GraphManager.(graphSecurityRevisionProvider)
+		setter.SetRevisionFenceDependencyValidator(validator)
 	}
 	if cfg.TokenManager == nil {
 		var err error
@@ -351,6 +353,7 @@ func defaultPublicMethods() map[string]bool {
 
 func defaultQuiesceReadOnlyMethods() map[string]bool {
 	return map[string]bool{
+		commonv1.AuthService_GetServerCompatibility_FullMethodName:         true,
 		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName: true,
 		clientv1.QueryService_ExecuteQuery_FullMethodName:                  true,
 		clientv1.QueryService_ExecuteGQL_FullMethodName:                    true,

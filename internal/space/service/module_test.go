@@ -135,8 +135,8 @@ func TestModuleWALUpdateDomainAppendsAndApplies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateDomain() error = %v", err)
 	}
-	if updated.Description != desc {
-		t.Fatalf("updated domain=%#v", updated)
+	if sp.SecurityRevision != 1 || domain.SecurityRevision != 1 || updated.Description != desc || updated.SecurityRevision != 2 {
+		t.Fatalf("space=%#v domain=%#v updated=%#v", sp, domain, updated)
 	}
 	if got := walManager.LastCommittedLSN(); got != 3 {
 		t.Fatalf("LastCommittedLSN() = %v, want 3", got)
