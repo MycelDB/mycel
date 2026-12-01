@@ -1,9 +1,12 @@
 # Phase 1 exit review — authoritative transaction foundation
 
-Status: Complete  
-Reviewed: 2026-12-01  
-Branch: `refactor_semantic`  
-Baseline before the uncommitted Phase 1 tranche: `ba95b3dd12e83ca6ecfc3cde0eb9bd91fd8df89a`
+Status: Complete
+
+Reviewed: 2026-12-01
+
+Branch: `refactor_semantic`
+
+Baseline before the Phase 1 tranche: `ba95b3dd12e83ca6ecfc3cde0eb9bd91fd8df89a`
 
 ## Exit decision
 

@@ -1,6 +1,7 @@
 # Phase 1 authoritative transaction implementation plan
 
-Status: Complete (implementation and repository validation, 2026-12-01)  
+Status: Complete (implementation and repository validation, 2026-12-01)
+
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, and ADR-SR-001/002
 
 ## Scope and invariants
