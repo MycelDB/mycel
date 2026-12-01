@@ -16,6 +16,17 @@ The completed Phase 0 inventory and boundary lock are in
 This plan deliberately sequences small, verifiable tranches rather than
 introducing a generic index framework or rewriting all derived stores at once.
 
+> **Relationship to the semantic refactor:** the completed common projection
+> registry, frontier, fencing, checkpoint, manifest, and publication mechanics
+> remain reusable for replica-local lexical/vector index generations. The
+> [semantic retrieval and storage refactoring plan](semantic-retrieval-storage-refactoring-plan.md)
+> supersedes this plan where the semantic pilot reflects the legacy ownership
+> model: embedding metadata and authoritative vector bytes are not rebuildable
+> projection artifacts and must participate in the owning consistency domain's
+> authoritative transaction substrate and commit log. Managed provider
+> invocation remains supported through the inference subsystem but never occurs
+> inside graph/Raft apply or projection publication critical sections.
+
 ## Invariants to preserve
 
 - Graph transactions remain atomic and are not split to accommodate derived
@@ -313,18 +324,23 @@ outbox contract.
   evidence against the common checkpoint.
 - Clustered empty-storage rejoin coverage proves graph-checkpoint lifecycle
   metadata survives a partition snapshot and is replayed on the rejoined node.
-- Existing graph, lexical, semantic, and vector artifact validators remain the
-  local-artifact authority: missing, corrupt, stale, or incompatible artifacts
-  fail closed rather than making a restored common checkpoint authoritative.
+- Existing graph, lexical, and legacy semantic index/vector artifact validators
+  remain the local-artifact authority for the implemented pilot: missing,
+  corrupt, stale, or incompatible artifacts fail closed rather than making a
+  restored common checkpoint authoritative. The semantic refactor replaces the
+  legacy vector ownership model; new authoritative vector pools use transaction-
+  substrate, snapshot, backup, and restore validation rather than projection
+  rebuild semantics.
 - Restore preflight regression coverage now exercises missing, partial, corrupt,
   stale, configuration-mismatched, fencing-mismatched, and newer-than-source
   artifact/checkpoint evidence. Missing artifacts remain explicitly rebuildable;
   no invalid artifact can certify a restored checkpoint.
-- Source-history compaction remains subsystem-owned: common lexical and semantic
-  artifacts rebuild from authoritative graph snapshots, while graph notification
-  cursors are opaque caller-owned state and are not common projection
-  watermarks. Retain retention-gap regression coverage rather than coupling
-  compaction to local artifact claims.
+- Source-history compaction remains subsystem-owned: common lexical and legacy
+  semantic index artifacts rebuild from authoritative graph/embedding snapshots,
+  while graph notification cursors are opaque caller-owned state and are not
+  common projection watermarks. Authoritative vector bytes are retained and
+  restored, not regenerated as projection artifacts. Retain retention-gap
+  regression coverage rather than coupling compaction to local artifact claims.
 
 ### Exit criteria
 
