@@ -17,32 +17,40 @@ import (
 
 	"github.com/myceldb/mycel/internal/graph/adjacency"
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
+const storeManifestVersion = 2
+
 type manifest struct {
-	FormatVersion     int      `json:"format_version"`
-	NodeSegments      []string `json:"node_segments"`
-	EdgeSegments      []string `json:"edge_segments"`
-	TxnSegments       []string `json:"txn_segments"`
-	ActiveNodeSegment string   `json:"active_node_segment"`
-	ActiveEdgeSegment string   `json:"active_edge_segment"`
-	ActiveTxnSegment  string   `json:"active_txn_segment"`
+	FormatVersion        int      `json:"format_version"`
+	NodeSegments         []string `json:"node_segments"`
+	EdgeSegments         []string `json:"edge_segments"`
+	TxnSegments          []string `json:"txn_segments"`
+	JournalSegments      []string `json:"journal_segments,omitempty"`
+	ActiveNodeSegment    string   `json:"active_node_segment"`
+	ActiveEdgeSegment    string   `json:"active_edge_segment"`
+	ActiveTxnSegment     string   `json:"active_txn_segment"`
+	ActiveJournalSegment string   `json:"active_journal_segment,omitempty"`
 }
 
 type Options struct {
 	Encryption *encryption.Service
+	Faults     *faultinject.Controller
 }
 
 type LocalStore struct {
 	mu            sync.RWMutex
 	path          string
 	encryption    *encryption.Service
+	faults        *faultinject.Controller
 	state         StoreState
 	manifest      manifest
 	nodes         *segment
 	edges         *segment
 	txns          *segment
+	journal       *segment
 	nodeRecords   map[graph.NodeID]graph.Node
 	edgeRecords   map[graph.EdgeID]graph.Edge
 	nodeMeta      map[graph.NodeID]NodeMeta
@@ -77,10 +85,16 @@ type LocalStore struct {
 	// nodeModRev/edgeModRev record the store revision at which each entity was
 	// last written, enabling write-set (fine-grained) conflict detection so that
 	// concurrent transactions touching disjoint entities do not conflict.
-	nodeModRev           map[graph.NodeID]uint64
-	edgeModRev           map[graph.EdgeID]uint64
-	idempotencyRecords   map[string]IdempotencyRecord
-	idempotencyEvictions uint64
+	nodeModRev               map[graph.NodeID]uint64
+	edgeModRev               map[graph.EdgeID]uint64
+	idempotencyRecords       map[string]IdempotencyRecord
+	idempotencyEvictions     uint64
+	transactionCommits       []TransactionCommitRecord
+	commandCommits           map[string]TransactionCommitRecord
+	transactionByID          map[uuid.UUID]TransactionCommitRecord
+	changeBatches            map[uint64]CommittedChangeBatch
+	lastCommitLocation       RecordLocation
+	loadedCheckpointRevision uint64
 }
 
 type entityVersion[T any] struct {
@@ -97,7 +111,7 @@ func Open(ctx context.Context, spacePath string) (*LocalStore, error) {
 }
 
 func OpenWithOptions(ctx context.Context, spacePath string, opts Options) (*LocalStore, error) {
-	s := &LocalStore{path: spacePath, encryption: opts.Encryption, state: StoreStateOpening}
+	s := &LocalStore{path: spacePath, encryption: opts.Encryption, faults: opts.Faults, state: StoreStateOpening}
 	if err := s.open(ctx); err != nil {
 		s.state = StoreStateError
 		return nil, err
@@ -148,6 +162,10 @@ func (s *LocalStore) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.journal, err = openSegment(filepath.Join(s.path, m.ActiveJournalSegment), SegmentKindJournal, s.encryption)
+	if err != nil {
+		return err
+	}
 	s.state = StoreStateRebuildingIndex
 	loaded, err := s.loadCheckpoint(ctx)
 	if err != nil {
@@ -159,6 +177,9 @@ func (s *LocalStore) open(ctx context.Context) error {
 		}
 	}
 	if err := s.loadIdempotencyRecords(ctx); err != nil {
+		return err
+	}
+	if err := s.loadAuthoritativeTransactions(ctx); err != nil {
 		return err
 	}
 	s.rebuildNodePropertyOrdersLocked()
@@ -174,15 +195,36 @@ func (s *LocalStore) loadManifest() (manifest, error) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return manifest{}, err
 		}
+		if m.FormatVersion < 1 || m.FormatVersion > storeManifestVersion {
+			return manifest{}, fmt.Errorf("%w: graph store manifest version %d", ErrUnsupported, m.FormatVersion)
+		}
+		if m.FormatVersion == 1 {
+			m.FormatVersion = storeManifestVersion
+			m.JournalSegments = []string{"segments/journal-000001.kseg"}
+			m.ActiveJournalSegment = m.JournalSegments[0]
+			if err := writeStoreManifest(path, m); err != nil {
+				return manifest{}, err
+			}
+		}
+		if len(m.JournalSegments) == 0 || m.ActiveJournalSegment == "" {
+			return manifest{}, fmt.Errorf("%w: graph store manifest is missing journal family", ErrInvalidRecord)
+		}
 		return m, nil
 	}
 	if !os.IsNotExist(err) {
 		return manifest{}, err
 	}
-	m := manifest{FormatVersion: 1, NodeSegments: []string{"segments/nodes-000001.kseg"}, EdgeSegments: []string{"segments/edges-000001.kseg"}, TxnSegments: []string{"segments/txns-000001.kseg"}, ActiveNodeSegment: "segments/nodes-000001.kseg", ActiveEdgeSegment: "segments/edges-000001.kseg", ActiveTxnSegment: "segments/txns-000001.kseg"}
-	b, _ := json.MarshalIndent(m, "", "  ")
+	m := manifest{FormatVersion: storeManifestVersion, NodeSegments: []string{"segments/nodes-000001.kseg"}, EdgeSegments: []string{"segments/edges-000001.kseg"}, TxnSegments: []string{"segments/txns-000001.kseg"}, JournalSegments: []string{"segments/journal-000001.kseg"}, ActiveNodeSegment: "segments/nodes-000001.kseg", ActiveEdgeSegment: "segments/edges-000001.kseg", ActiveTxnSegment: "segments/txns-000001.kseg", ActiveJournalSegment: "segments/journal-000001.kseg"}
+	return m, writeStoreManifest(path, m)
+}
+
+func writeStoreManifest(path string, m manifest) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
 	b = append(b, '\n')
-	return m, os.WriteFile(path, b, fsperm.PrivateFile)
+	return os.WriteFile(path, b, fsperm.PrivateFile)
 }
 
 func (s *LocalStore) rebuildIndexes(ctx context.Context) error {
@@ -259,6 +301,12 @@ func (s *LocalStore) resetIndexes() {
 	s.nodeModRev = map[graph.NodeID]uint64{}
 	s.edgeModRev = map[graph.EdgeID]uint64{}
 	s.idempotencyRecords = map[string]IdempotencyRecord{}
+	s.transactionCommits = nil
+	s.commandCommits = map[string]TransactionCommitRecord{}
+	s.transactionByID = map[uuid.UUID]TransactionCommitRecord{}
+	s.changeBatches = map[uint64]CommittedChangeBatch{}
+	s.lastCommitLocation = RecordLocation{}
+	s.loadedCheckpointRevision = 0
 }
 func (s *LocalStore) Close() error {
 	s.mu.Lock()
@@ -275,6 +323,11 @@ func (s *LocalStore) Close() error {
 	}
 	if s.txns != nil {
 		if e := s.txns.close(); err == nil {
+			err = e
+		}
+	}
+	if s.journal != nil {
+		if e := s.journal.close(); err == nil {
 			err = e
 		}
 	}
@@ -606,14 +659,20 @@ func (s *LocalStore) JournalNodesByDayRange(ctx context.Context, from, to int) (
 }
 
 func (s *LocalStore) replayNodeSegmentFrom(path string, offset int64, commitRevision map[uuid.UUID]uint64) error {
-	return scanSegmentFrom(path, SegmentKindNode, s.encryption, offset, func(r scannedRecord) error {
-		rev, ok := commitRevision[r.header.txnID]
-		if !ok {
-			return nil
+	return scanSegmentFromFilter(path, SegmentKindNode, s.encryption, offset, func(header recordHeader) bool {
+		_, ok := commitRevision[header.txnID]
+		return ok
+	}, func(r scannedRecord) error {
+		rev := commitRevision[r.header.txnID]
+		payload := r.payload
+		if envelope, wrapped, err := decodePreparedRecord(r.payload); err != nil {
+			return err
+		} else if wrapped {
+			payload = envelope.Payload
 		}
 		switch r.header.kind {
 		case RecordKindNodePut:
-			n, err := decodeNode(r.payload)
+			n, err := decodeNode(payload)
 			if err != nil {
 				return err
 			}
@@ -631,14 +690,20 @@ func (s *LocalStore) replayNodeSegmentFrom(path string, offset int64, commitRevi
 }
 
 func (s *LocalStore) replayEdgeSegmentFrom(path string, offset int64, commitRevision map[uuid.UUID]uint64) error {
-	return scanSegmentFrom(path, SegmentKindEdge, s.encryption, offset, func(r scannedRecord) error {
-		rev, ok := commitRevision[r.header.txnID]
-		if !ok {
-			return nil
+	return scanSegmentFromFilter(path, SegmentKindEdge, s.encryption, offset, func(header recordHeader) bool {
+		_, ok := commitRevision[header.txnID]
+		return ok
+	}, func(r scannedRecord) error {
+		rev := commitRevision[r.header.txnID]
+		payload := r.payload
+		if envelope, wrapped, err := decodePreparedRecord(r.payload); err != nil {
+			return err
+		} else if wrapped {
+			payload = envelope.Payload
 		}
 		switch r.header.kind {
 		case RecordKindEdgePut:
-			e, err := decodeEdge(r.payload)
+			e, err := decodeEdge(payload)
 			if err != nil {
 				return err
 			}

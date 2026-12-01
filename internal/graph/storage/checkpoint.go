@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	checkpointManifestVersion = 1
+	checkpointManifestVersion = 2
 	checkpointPayloadVersion  = 1
 	checkpointLatestPointer   = "LATEST"
 	checkpointNodePayload     = "nodes.kchk"
@@ -55,9 +55,10 @@ type CheckpointManifest struct {
 }
 
 type CheckpointSegmentState struct {
-	Txns  []CheckpointSegmentOffset `json:"txns"`
-	Nodes []CheckpointSegmentOffset `json:"nodes"`
-	Edges []CheckpointSegmentOffset `json:"edges"`
+	Txns     []CheckpointSegmentOffset `json:"txns"`
+	Nodes    []CheckpointSegmentOffset `json:"nodes"`
+	Edges    []CheckpointSegmentOffset `json:"edges"`
+	Journals []CheckpointSegmentOffset `json:"journals,omitempty"`
 }
 
 type CheckpointSegmentOffset struct {
@@ -205,6 +206,9 @@ func (s *LocalStore) captureCheckpointSegmentOffsetsLocked() (CheckpointSegmentS
 	if state.Edges, err = capture(s.manifest.EdgeSegments); err != nil {
 		return CheckpointSegmentState{}, err
 	}
+	if state.Journals, err = capture(s.manifest.JournalSegments); err != nil {
+		return CheckpointSegmentState{}, err
+	}
 	return state, nil
 }
 
@@ -291,6 +295,7 @@ func (s *LocalStore) loadCheckpoint(ctx context.Context) (bool, error) {
 	// Invalid or incomplete checkpoints are ignored for the initial phase. The
 	// caller falls back to authoritative full segment replay.
 	s.resetIndexes()
+	s.loadedCheckpointRevision = 0
 	return false, nil
 }
 
@@ -367,6 +372,7 @@ func (s *LocalStore) tryLoadCheckpoint(ctx context.Context) (bool, error) {
 		s.hydrateCheckpointFull(nodes, edges, checkpointLoc, manifest.GraphRevision)
 	}
 	s.revision = manifest.GraphRevision
+	s.loadedCheckpointRevision = manifest.GraphRevision
 	if err := s.replayCheckpointTail(ctx, manifest.AppliedSegmentOffsets); err != nil {
 		return false, err
 	}
@@ -435,7 +441,7 @@ func (s *LocalStore) latestCheckpointDir() (string, error) {
 }
 
 func (s *LocalStore) validateCheckpointManifest(manifest CheckpointManifest) error {
-	if manifest.FormatVersion != checkpointManifestVersion {
+	if manifest.FormatVersion != 1 && manifest.FormatVersion != checkpointManifestVersion {
 		return fmt.Errorf("%w: unsupported checkpoint format %d", ErrUnsupported, manifest.FormatVersion)
 	}
 	if manifest.GraphRevision == 0 && (manifest.NodeCount > 0 || manifest.EdgeCount > 0) {
@@ -464,6 +470,11 @@ func (s *LocalStore) validateCheckpointManifest(manifest CheckpointManifest) err
 	}
 	if err := validateCheckpointSegmentOffsets(s.manifest.EdgeSegments, manifest.AppliedSegmentOffsets.Edges); err != nil {
 		return err
+	}
+	if manifest.FormatVersion >= 2 {
+		if err := validateCheckpointSegmentOffsets(s.manifest.JournalSegments, manifest.AppliedSegmentOffsets.Journals); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed for the coordinated `refactor_semantic` branches of:
+Phase 0 is approved and Phase 1 is implementation-complete on the coordinated
+`refactor_semantic` branches. Phase 2 and later phases remain planned.
+
+Repositories:
 
 - `mycel-api`
 - `mycel`

@@ -2,10 +2,13 @@ package graphstorage
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/graph/model"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 )
 
 type localTxn struct {
@@ -17,6 +20,8 @@ type localTxn struct {
 	edgeDeletes      []graph.EdgeID
 	expectedRevision *uint64
 	revisionFences   []RevisionFence
+	commandID        string
+	changeBatch      ChangeBatchInput
 	commitHook       CommitHook
 	idempotency      *IdempotencyRecord
 	closed           bool
@@ -45,6 +50,30 @@ func (t *localTxn) ExpectRevisionFence(fence RevisionFence) {
 		}
 	}
 	t.revisionFences = append(t.revisionFences, fence)
+}
+
+func (t *localTxn) SetIdentity(commandID string, transactionID uuid.UUID) error {
+	if t.closed {
+		return ErrTxnClosed
+	}
+	commandID = strings.TrimSpace(commandID)
+	if commandID == "" || len(commandID) > 512 || transactionID == uuid.Nil {
+		return fmt.Errorf("%w: transaction command and transaction identity are required", ErrInvalidRecord)
+	}
+	t.commandID = commandID
+	t.id = transactionID
+	return nil
+}
+
+func (t *localTxn) SetChangeBatch(input ChangeBatchInput) error {
+	if t.closed {
+		return ErrTxnClosed
+	}
+	if len(input.Payload) > 16<<20 {
+		return fmt.Errorf("%w: change batch exceeds 16 MiB", ErrUnsupported)
+	}
+	t.changeBatch = ChangeBatchInput{Kind: strings.TrimSpace(input.Kind), Payload: append([]byte(nil), input.Payload...)}
+	return nil
 }
 
 func (t *localTxn) SetCommitHook(hook CommitHook) {
@@ -123,48 +152,38 @@ func (t *localTxn) touchedDomains() map[graph.DomainID]struct{} {
 }
 
 func (t *localTxn) syncDataSegments(timing *CommitTiming) error {
-	type syncResult struct {
-		kind SegmentKind
-		dur  time.Duration
-		err  error
-	}
-	needsNodeSync := len(t.nodePuts) > 0 || len(t.nodeDeletes) > 0
-	needsEdgeSync := len(t.edgePuts) > 0 || len(t.edgeDeletes) > 0
-	if !needsNodeSync && !needsEdgeSync {
-		return nil
-	}
-	resultCount := 0
-	results := make(chan syncResult, 2)
-	if needsNodeSync {
-		resultCount++
-		go func() {
-			start := time.Now()
-			err := t.store.nodes.sync()
-			results <- syncResult{kind: SegmentKindNode, dur: time.Since(start), err: err}
-		}()
-	}
-	if needsEdgeSync {
-		resultCount++
-		go func() {
-			start := time.Now()
-			err := t.store.edges.sync()
-			results <- syncResult{kind: SegmentKindEdge, dur: time.Since(start), err: err}
-		}()
-	}
-	var firstErr error
-	for i := 0; i < resultCount; i++ {
-		result := <-results
-		switch result.kind {
-		case SegmentKindNode:
-			timing.NodeSync = result.dur
-		case SegmentKindEdge:
-			timing.EdgeSync = result.dur
+	if len(t.nodePuts) > 0 || len(t.nodeDeletes) > 0 {
+		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
+			return err
 		}
-		if result.err != nil && firstErr == nil {
-			firstErr = result.err
+		start := time.Now()
+		if err := t.store.nodes.sync(); err != nil {
+			t.store.state = StoreStateError
+			return err
 		}
+		timing.NodeSync = time.Since(start)
 	}
-	return firstErr
+	if len(t.edgePuts) > 0 || len(t.edgeDeletes) > 0 {
+		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
+			return err
+		}
+		start := time.Now()
+		if err := t.store.edges.sync(); err != nil {
+			t.store.state = StoreStateError
+			return err
+		}
+		timing.EdgeSync = time.Since(start)
+	}
+	if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
+		return err
+	}
+	start := time.Now()
+	if err := t.store.journal.sync(); err != nil {
+		t.store.state = StoreStateError
+		return err
+	}
+	timing.JournalSync = time.Since(start)
+	return nil
 }
 
 func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
@@ -177,19 +196,38 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	t.store.mu.Lock()
 	timing.WaitLock = time.Since(lockStart)
 	defer t.store.mu.Unlock()
+
 	stepStart := time.Now()
 	if err := t.store.ensureReady(); err != nil {
 		return CommitInfo{}, err
 	}
 	timing.EnsureReady = time.Since(stepStart)
+	if strings.TrimSpace(t.commandID) == "" {
+		t.commandID = "local:" + t.id.String()
+	}
+	if existing, ok := t.store.commandCommits[t.commandID]; ok {
+		if existing.TransactionID != t.id.String() {
+			return CommitInfo{}, fmt.Errorf("%w: command identity already belongs to transaction %s", ErrInvalidRecord, existing.TransactionID)
+		}
+		t.closed = true
+		timing.Total = time.Since(totalStart)
+		return CommitInfo{TxnID: t.id, CommandID: t.commandID, NextRevision: existing.Revision, Timing: timing, IdempotentReplay: true}, nil
+	}
+	if existing, ok := t.store.transactionByID[t.id]; ok {
+		if existing.CommandID != t.commandID {
+			return CommitInfo{}, fmt.Errorf("%w: transaction identity already belongs to command %s", ErrInvalidRecord, existing.CommandID)
+		}
+		t.closed = true
+		timing.Total = time.Since(totalStart)
+		return CommitInfo{TxnID: t.id, CommandID: t.commandID, NextRevision: existing.Revision, Timing: timing, IdempotentReplay: true}, nil
+	}
+
 	var idempotency *IdempotencyRecord
 	if t.idempotency != nil {
 		record := cloneIdempotencyRecord(*t.idempotency)
 		if err := validateIdempotencyRecord(record); err != nil {
 			return CommitInfo{}, err
 		}
-		// CommittedAt is part of the replicated/WAL record, so it is the
-		// deterministic expiry cutoff for every node applying this commit.
 		t.store.purgeExpiredIdempotencyRecordsLocked(record.CommittedAt)
 		identity := idempotencyRecordIdentity(record.Scope, record.Key)
 		if existing, ok := t.store.idempotencyRecords[identity]; ok {
@@ -199,15 +237,18 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 			t.closed = true
 			existing = cloneIdempotencyRecord(existing)
 			timing.Total = time.Since(totalStart)
-			return CommitInfo{TxnID: existing.StorageTxnID, NextRevision: existing.CommittedRevision, Timing: timing, Idempotency: &existing, IdempotentReplay: true}, nil
+			commandID := t.commandID
+			if commit, ok := t.store.transactionByID[existing.StorageTxnID]; ok {
+				commandID = commit.CommandID
+			}
+			return CommitInfo{TxnID: existing.StorageTxnID, CommandID: commandID, NextRevision: existing.CommittedRevision, Timing: timing, Idempotency: &existing, IdempotentReplay: true}, nil
 		}
 		if len(t.store.idempotencyRecords) >= MaxIdempotencyRecordsPerStore {
 			return CommitInfo{}, ErrIdempotencyCapacity
 		}
-		record.StorageTxnID = t.id
-		record.CommittedRevision = t.store.revision + 1
 		idempotency = &record
 	}
+
 	stepStart = time.Now()
 	if t.expectedRevision != nil && *t.expectedRevision > t.store.revision {
 		return CommitInfo{}, ErrConflict
@@ -234,127 +275,235 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 		}
 	}
 	timing.IndexValidation = time.Since(stepStart)
+
+	nextRevision := t.store.revision + 1
+	if idempotency != nil {
+		idempotency.StorageTxnID = t.id
+		idempotency.CommittedRevision = nextRevision
+	}
 	zero := uuid.Nil
-	stepStart = time.Now()
-	if _, err := t.store.txns.appendRecord(RecordKindTxnBegin, t.id, zero, nil); err != nil {
+	beginPayload, err := json.Marshal(struct {
+		Version       int    `json:"version"`
+		TransactionID string `json:"transaction_id"`
+		CommandID     string `json:"command_id"`
+	}{Version: transactionCommitVersion, TransactionID: t.id.String(), CommandID: t.commandID})
+	if err != nil {
 		return CommitInfo{}, err
 	}
+	stepStart = time.Now()
+	if _, err := t.store.txns.appendRecord(RecordKindTxnBegin, t.id, zero, beginPayload); err != nil {
+		t.store.state = StoreStateError
+		return CommitInfo{}, err
+	}
+	t.closed = true
 	timing.TxnBeginAppend = time.Since(stepStart)
+
 	nodeLocs := make([]RecordLocation, len(t.nodePuts))
 	edgeLocs := make([]RecordLocation, len(t.edgePuts))
 	nodeDelLocs := make([]RecordLocation, len(t.nodeDeletes))
 	edgeDelLocs := make([]RecordLocation, len(t.edgeDeletes))
+	references := make([]PreparedRecordReference, 0, len(t.nodePuts)+len(t.nodeDeletes)+len(t.edgePuts)+len(t.edgeDeletes)+1)
+	ordinal := uint32(1)
 	stepStart = time.Now()
-	for i, n := range t.nodePuts {
-		payload, err := encodeNode(n)
+	for i, node := range t.nodePuts {
+		payload, err := encodeNode(node)
 		if err != nil {
 			return CommitInfo{}, err
 		}
-		loc, err := t.store.nodes.appendRecord(RecordKindNodePut, t.id, n.ID, payload)
+		location, reference, err := t.appendPreparedRecord(t.store.nodes, FamilyGraphNode, RecordKindNodePut, node.ID, ordinal, payload)
 		if err != nil {
 			return CommitInfo{}, err
 		}
-		nodeLocs[i] = loc
+		nodeLocs[i] = location
+		references = append(references, reference)
+		ordinal++
 	}
 	for i, id := range t.nodeDeletes {
-		loc, err := t.store.nodes.appendRecord(RecordKindNodeTombstone, t.id, id, nil)
+		location, reference, err := t.appendPreparedRecord(t.store.nodes, FamilyGraphNode, RecordKindNodeTombstone, id, ordinal, nil)
 		if err != nil {
 			return CommitInfo{}, err
 		}
-		nodeDelLocs[i] = loc
+		nodeDelLocs[i] = location
+		references = append(references, reference)
+		ordinal++
 	}
 	timing.NodeAppend = time.Since(stepStart)
 	stepStart = time.Now()
-	for i, e := range t.edgePuts {
-		payload, err := encodeEdge(e)
+	for i, edge := range t.edgePuts {
+		payload, err := encodeEdge(edge)
 		if err != nil {
 			return CommitInfo{}, err
 		}
-		loc, err := t.store.edges.appendRecord(RecordKindEdgePut, t.id, e.ID, payload)
+		location, reference, err := t.appendPreparedRecord(t.store.edges, FamilyGraphEdge, RecordKindEdgePut, edge.ID, ordinal, payload)
 		if err != nil {
 			return CommitInfo{}, err
 		}
-		edgeLocs[i] = loc
+		edgeLocs[i] = location
+		references = append(references, reference)
+		ordinal++
 	}
 	for i, id := range t.edgeDeletes {
-		loc, err := t.store.edges.appendRecord(RecordKindEdgeTombstone, t.id, id, nil)
+		location, reference, err := t.appendPreparedRecord(t.store.edges, FamilyGraphEdge, RecordKindEdgeTombstone, id, ordinal, nil)
 		if err != nil {
 			return CommitInfo{}, err
 		}
-		edgeDelLocs[i] = loc
+		edgeDelLocs[i] = location
+		references = append(references, reference)
+		ordinal++
 	}
 	timing.EdgeAppend = time.Since(stepStart)
+
+	stepStart = time.Now()
+	changeBatchPayload, changeBatch, err := encodeChangeBatchRecord(nextRevision, t.id, t.commandID, t.changeBatch)
+	if err != nil {
+		return CommitInfo{}, err
+	}
+	batchID := uuid.NewSHA1(t.id, []byte("change-batch"))
+	_, changeBatchReference, err := t.appendPreparedRecord(t.store.journal, FamilyJournal, RecordKindJournalChangeBatch, batchID, ordinal, changeBatchPayload)
+	if err != nil {
+		return CommitInfo{}, err
+	}
+	references = append(references, changeBatchReference)
+	timing.JournalAppend = time.Since(stepStart)
+
 	if err := t.syncDataSegments(&timing); err != nil {
 		return CommitInfo{}, err
 	}
-	info := CommitInfo{TxnID: t.id, NextRevision: t.store.revision + 1, Timing: timing}
+	info := CommitInfo{TxnID: t.id, CommandID: t.commandID, NextRevision: nextRevision, Timing: timing}
 	if t.commitHook != nil {
 		if err := t.commitHook(info); err != nil {
 			return CommitInfo{}, err
 		}
 	}
-	stepStart = time.Now()
-	var commitPayload []byte
+	idempotencySHA256 := ""
 	if idempotency != nil {
-		var err error
-		commitPayload, err = json.Marshal(txnCommitMetadata{Idempotency: idempotency})
+		payload, err := json.Marshal(idempotency)
 		if err != nil {
 			return CommitInfo{}, err
 		}
+		idempotencySHA256 = sha256Hex(payload)
 	}
-	if _, err := t.store.txns.appendRecord(RecordKindTxnCommit, t.id, zero, commitPayload); err != nil {
+	commitRecord, err := finalizeTransactionCommit(TransactionCommitRecord{
+		Version:               transactionCommitVersion,
+		TransactionID:         t.id.String(),
+		CommandID:             t.commandID,
+		Revision:              nextRevision,
+		PreviousRevision:      t.store.revision,
+		ParticipatingFamilies: participatingFamilyRanges(references),
+		Records:               references,
+		ChangeBatch:           changeBatchReference,
+		IdempotencySHA256:     idempotencySHA256,
+	})
+	if err != nil {
+		return CommitInfo{}, err
+	}
+	commitPayload, err := json.Marshal(txnCommitMetadata{Version: transactionCommitVersion, Commit: &commitRecord, Idempotency: idempotency})
+	if err != nil {
+		return CommitInfo{}, err
+	}
+	if err := t.store.faults.Hit(faultinject.CommitRecordAppend); err != nil {
+		return CommitInfo{}, err
+	}
+	stepStart = time.Now()
+	commitLocation, err := t.store.txns.appendRecord(RecordKindTxnCommit, t.id, zero, commitPayload)
+	if err != nil {
+		t.store.state = StoreStateError
 		return CommitInfo{}, err
 	}
 	timing.TxnCommitAppend = time.Since(stepStart)
+	if err := t.store.faults.Hit(faultinject.CommitRecordSync); err != nil {
+		t.store.state = StoreStateError
+		return CommitInfo{}, err
+	}
 	stepStart = time.Now()
 	if err := t.store.txns.sync(); err != nil {
+		t.store.state = StoreStateError
 		return CommitInfo{}, err
 	}
 	timing.TxnSync = time.Since(stepStart)
+	if err := t.store.faults.Hit(faultinject.VisibleWatermarkPublish); err != nil {
+		t.store.state = StoreStateError
+		return CommitInfo{}, err
+	}
+
 	stepStart = time.Now()
-	for i, n := range t.nodePuts {
-		t.store.applyNodePut(n, nodeLocs[i])
+	for i, node := range t.nodePuts {
+		t.store.applyNodePut(node, nodeLocs[i])
 	}
 	for i, id := range t.nodeDeletes {
 		t.store.applyNodeDelete(id, nodeDelLocs[i])
 	}
-	for i, e := range t.edgePuts {
-		t.store.applyEdgePut(e, edgeLocs[i])
+	for i, edge := range t.edgePuts {
+		t.store.applyEdgePut(edge, edgeLocs[i])
 	}
 	for i, id := range t.edgeDeletes {
 		t.store.applyEdgeDelete(id, edgeDelLocs[i])
 	}
-	t.store.revision++
-	newRev := t.store.revision
+	t.store.revision = nextRevision
 	if idempotency != nil {
 		stored := cloneIdempotencyRecord(*idempotency)
 		t.store.idempotencyRecords[idempotencyRecordIdentity(stored.Scope, stored.Key)] = stored
 		info.Idempotency = &stored
 	}
-	for _, n := range t.nodePuts {
-		t.store.appendNodeVersion(n, false, newRev)
-		t.store.nodeModRev[n.ID] = newRev
+	for _, node := range t.nodePuts {
+		t.store.appendNodeVersion(node, false, nextRevision)
+		t.store.nodeModRev[node.ID] = nextRevision
 	}
 	for _, id := range t.nodeDeletes {
-		t.store.appendNodeTombstone(id, newRev)
-		t.store.nodeModRev[id] = newRev
+		t.store.appendNodeTombstone(id, nextRevision)
+		t.store.nodeModRev[id] = nextRevision
 	}
-	for _, e := range t.edgePuts {
-		t.store.appendEdgeVersion(e, false, newRev)
-		t.store.edgeModRev[e.ID] = newRev
+	for _, edge := range t.edgePuts {
+		t.store.appendEdgeVersion(edge, false, nextRevision)
+		t.store.edgeModRev[edge.ID] = nextRevision
 	}
 	for _, id := range t.edgeDeletes {
-		t.store.appendEdgeTombstone(id, newRev)
-		t.store.edgeModRev[id] = newRev
+		t.store.appendEdgeTombstone(id, nextRevision)
+		t.store.edgeModRev[id] = nextRevision
 	}
+	t.store.transactionCommits = append(t.store.transactionCommits, commitRecord)
+	t.store.commandCommits[t.commandID] = commitRecord
+	t.store.transactionByID[t.id] = commitRecord
+	t.store.changeBatches[nextRevision] = changeBatch
+	t.store.lastCommitLocation = commitLocation
 	domains := t.touchedDomains()
-	t.store.markReadyIndexesIndexedThrough(newRev, domains)
+	t.store.markReadyIndexesIndexedThrough(nextRevision, domains)
 	timing.TouchedDomains = len(domains)
 	timing.InMemoryApply = time.Since(stepStart)
 	timing.Total = time.Since(totalStart)
-	t.closed = true
 	info.Timing = timing
 	return info, nil
+}
+
+func (t *localTxn) appendPreparedRecord(target *segment, family FamilyKind, kind RecordKind, entityID uuid.UUID, ordinal uint32, payload []byte) (RecordLocation, PreparedRecordReference, error) {
+	encoded, reference, err := encodePreparedRecord(t.id, t.commandID, family, ordinal, payload)
+	if err != nil {
+		return RecordLocation{}, PreparedRecordReference{}, err
+	}
+	if err := t.store.faults.Hit(faultinject.FamilyRecordAppend); err != nil {
+		return RecordLocation{}, PreparedRecordReference{}, err
+	}
+	location, err := target.appendRecord(kind, t.id, entityID, encoded)
+	if err != nil {
+		t.store.state = StoreStateError
+		return RecordLocation{}, PreparedRecordReference{}, err
+	}
+	reference.RecordKind = kind
+	reference.EntityID = entityID.String()
+	reference.Location = location
+	return location, reference, nil
+}
+
+func participatingFamilyRanges(references []PreparedRecordReference) []ParticipatingFamilyRange {
+	out := make([]ParticipatingFamilyRange, 0, 3)
+	for _, reference := range references {
+		if len(out) == 0 || out[len(out)-1].Family != reference.Family {
+			out = append(out, ParticipatingFamilyRange{Family: reference.Family, FirstOrdinal: reference.Ordinal, RecordCount: 1})
+			continue
+		}
+		out[len(out)-1].RecordCount++
+	}
+	return out
 }
 
 // invariantConflict reports graph-shape conflicts that are not captured by

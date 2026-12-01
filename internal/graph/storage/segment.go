@@ -172,6 +172,14 @@ func scanSegment(path string, kind SegmentKind, enc *encryption.Service, visit f
 }
 
 func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, startOffset int64, visit func(scannedRecord) error) error {
+	return scanSegmentFromFilter(path, kind, enc, startOffset, nil, visit)
+}
+
+// scanSegmentFromFilter may skip payload validation and decoding for records the
+// caller proves are uncommitted. This lets recovery ignore corrupt prepared
+// payloads that have no authoritative commit record while retaining strict
+// validation for every visible record.
+func scanSegmentFromFilter(path string, kind SegmentKind, enc *encryption.Service, startOffset int64, accept func(recordHeader) bool, visit func(scannedRecord) error) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -217,10 +225,14 @@ func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, sta
 				return err
 			}
 		}
+		recordKind := RecordKind(buf[recordKindOffset])
+		header := recordHeader{kind: recordKind, txnID: txnID, entityID: entityID, payloadLen: l, crc: crc}
+		if accept != nil && !accept(header) {
+			continue
+		}
 		if crc32.ChecksumIEEE(payload) != crc {
 			return fmt.Errorf("%w: bad crc at %s:%d", ErrInvalidRecord, path, off)
 		}
-		recordKind := RecordKind(buf[recordKindOffset])
 		if enc != nil {
 			var err error
 			payload, err = enc.DecryptRecord(context.Background(), payload, graphRecordAAD(filepath.Base(path), kind, recordKind, txnID, entityID))
@@ -228,7 +240,7 @@ func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, sta
 				return err
 			}
 		}
-		if err := visit(scannedRecord{header: recordHeader{kind: recordKind, txnID: txnID, entityID: entityID, payloadLen: l, crc: crc}, location: RecordLocation{Segment: filepath.Base(path), Offset: off, Length: uint32(recordHeaderLen) + l}, payload: payload}); err != nil {
+		if err := visit(scannedRecord{header: header, location: RecordLocation{Segment: filepath.Base(path), Offset: off, Length: uint32(recordHeaderLen) + l}, payload: payload}); err != nil {
 			return err
 		}
 	}

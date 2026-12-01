@@ -38,6 +38,7 @@ import (
 	"github.com/myceldb/mycel/internal/graph/writetrace"
 	"github.com/myceldb/mycel/internal/projection"
 	runtime "github.com/myceldb/mycel/internal/runtime"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
@@ -92,6 +93,7 @@ type Module struct {
 	walProgress                      wal.AppliedLSNStore
 	walWaiter                        *wal.ApplyWaiter
 	encryption                       *encryption.Service
+	faults                           *faultinject.Controller
 	writeAllowed                     func() error
 	usageAccounting                  graphUsageDeltaApplier
 	usageReconciliationMu            sync.RWMutex
@@ -144,6 +146,13 @@ func NewModule() *Module {
 
 func (m *Module) WithCheckpointPolicy(cfg CheckpointPolicyConfig) *Module {
 	m.checkpointPolicy = normalizeCheckpointPolicyConfig(cfg)
+	return m
+}
+
+// WithFaultInjection supplies instance-scoped deterministic failure points for
+// transaction and snapshot tests. A nil or zero-value controller is disabled.
+func (m *Module) WithFaultInjection(controller *faultinject.Controller) *Module {
+	m.faults = controller
 	return m
 }
 
@@ -294,22 +303,122 @@ func (m *Module) compactGraphChangeJournalIfEligible(ctx context.Context, partit
 }
 
 func (m *Module) graphChangeJournalEntries(ctx context.Context, partitionID uint32) ([]graphjournal.Entry, error) {
+	return m.graphChangeJournalEntriesWithCount(ctx, partitionID, 0)
+}
+
+func (m *Module) graphChangeJournalEntriesWithCount(ctx context.Context, partitionID, partitionCount uint32) ([]graphjournal.Entry, error) {
 	journal, err := m.graphChangeJournal(ctx, partitionID)
 	if err != nil {
 		return nil, err
 	}
-	return journal.Entries(), nil
+	byRevision := map[string]graphjournal.Entry{}
+	for _, entry := range journal.Entries() {
+		byRevision[entry.SpaceID+"\x00"+entry.DomainID+fmt.Sprintf("\x00%d", entry.Revision)] = entry
+	}
+	authoritative, err := m.authoritativeGraphChangeEntries(ctx, partitionID, partitionCount)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range authoritative {
+		byRevision[entry.SpaceID+"\x00"+entry.DomainID+fmt.Sprintf("\x00%d", entry.Revision)] = entry
+	}
+	entries := make([]graphjournal.Entry, 0, len(byRevision))
+	for _, entry := range byRevision {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].SpaceID != entries[j].SpaceID {
+			return entries[i].SpaceID < entries[j].SpaceID
+		}
+		if entries[i].DomainID != entries[j].DomainID {
+			return entries[i].DomainID < entries[j].DomainID
+		}
+		return entries[i].Revision < entries[j].Revision
+	})
+	return entries, nil
+}
+
+func (m *Module) authoritativeGraphChangeEntries(ctx context.Context, partitionID, partitionCount uint32) ([]graphjournal.Entry, error) {
+	if partitionCount == 0 {
+		m.mu.Lock()
+		partitionCount = m.raftPartitionCount
+		m.mu.Unlock()
+	}
+	keys, err := m.partitionDomainStoreKeys(ctx, partitionID, partitionCount)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]graphjournal.Entry, 0)
+	for _, key := range keys {
+		store, err := m.store(ctx, key.SpaceID, key.DomainID)
+		if err != nil {
+			return nil, err
+		}
+		batches, err := store.CommittedChangeBatches(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, batch := range batches {
+			if batch.Kind != graphstorage.ChangeBatchKindGraph {
+				continue
+			}
+			var event graphchange.CommittedEvent
+			if err := json.Unmarshal(batch.Payload, &event); err != nil {
+				return nil, fmt.Errorf("decode committed graph change batch at revision %d: %w", batch.Revision, err)
+			}
+			spaceID, err := uuid.Parse(key.SpaceID)
+			if err != nil {
+				return nil, err
+			}
+			domainID, err := uuid.Parse(key.DomainID)
+			if err != nil {
+				return nil, err
+			}
+			event.SpaceID = domainspace.SpaceID(spaceID)
+			event.DomainID = domaingraph.DomainID(domainID)
+			event.DomainIDs = []domaingraph.DomainID{event.DomainID}
+			event.TxnID = batch.TransactionID
+			event.TransactionID = batch.TransactionID
+			event.GraphRevision = batch.Revision
+			event.Revision = batch.Revision
+			event.Normalize()
+			entry, err := graphjournal.EntryFromEvent(event)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }
 
 // GraphChangeJournalEntriesAfter returns authoritative graph-change entries for
 // a source partition. Consumers must treat the returned entries as durable
 // handoff metadata and read graph truth separately before materialization.
 func (m *Module) GraphChangeJournalEntriesAfter(ctx context.Context, partitionID uint32, scope graphchange.Scope, after uint64) ([]graphjournal.Entry, error) {
-	journal, err := m.graphChangeJournal(ctx, partitionID)
+	entries, err := m.graphChangeJournalEntries(ctx, partitionID)
 	if err != nil {
 		return nil, err
 	}
-	return journal.EntriesAfter(ctx, scope, after)
+	iterator, err := graphjournal.NewGraphCommittedIterator(entries)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]graphjournal.Entry, 0)
+	for {
+		transaction, ok, err := iterator.Next(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+		if transaction.SpaceID != scope.SpaceID || (scope.DomainID != "" && transaction.DomainID != scope.DomainID) || transaction.Revision <= after || transaction.GraphEntry == nil {
+			continue
+		}
+		out = append(out, *transaction.GraphEntry)
+	}
+	return out, nil
 }
 
 // CompactGraphChangeJournal applies the durable source-partition cursor fence
@@ -335,7 +444,7 @@ func (m *Module) GraphChangeJournalScopes(ctx context.Context, partitionCount ui
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		entries, err := m.graphChangeJournalEntries(ctx, partitionID)
+		entries, err := m.graphChangeJournalEntriesWithCount(ctx, partitionID, partitionCount)
 		if err != nil {
 			return nil, err
 		}
@@ -1881,6 +1990,13 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 		return graphchange.CommitResult{}, err
 	}
 	record.Idempotency = idempotency
+	commandID := graphRaftCommandIDForRecord(ctx, tx.ID, record)
+	record.CommandID = commandID
+	transactionID, err := graphStorageTransactionID(record.TransactionID, commandID)
+	if err != nil {
+		return graphchange.CommitResult{}, err
+	}
+	record.TransactionID = transactionID.String()
 	timing.RecordBuild = time.Since(stepStart)
 	releaseIdempotency := m.lockGraphCommitIdempotencyScope(tx)
 	idempotencyLocked := true
@@ -1938,6 +2054,9 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 	if err != nil {
 		return graphchange.CommitResult{}, err
 	}
+	graphEvent.TxnID = transactionID
+	graphEvent.TransactionID = transactionID
+	graphEvent.CommittedAt = record.CommittedAt
 	if err := attachIdempotencyEvent(record.Idempotency, graphEvent, changes); err != nil {
 		return graphchange.CommitResult{}, err
 	}
@@ -1962,7 +2081,7 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 	if m.raftGroups != nil {
 		timing.StorageMode = "raft"
 		stepStart = time.Now()
-		cmd, err := m.buildGraphCommitRaftCommand(record, m.raftPartitionCount, graphRaftCommandIDForRecord(ctx, tx.ID, record))
+		cmd, err := m.buildGraphCommitRaftCommand(record, m.raftPartitionCount, commandID)
 		if err != nil {
 			return graphchange.CommitResult{}, err
 		}
@@ -2007,52 +2126,10 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 	} else if m.wal == nil {
 		timing.StorageMode = "direct"
 		stepStart = time.Now()
-		storageTx, err := store.Begin(ctx)
+		committedRevision, record, info, err = m.applyGraphCommitRecordCommand(ctx, record, commandID)
 		if err != nil {
-			return graphchange.CommitResult{}, mapStorageError(err)
+			return graphchange.CommitResult{}, m.observeIdempotencyError(record.Idempotency, err)
 		}
-		if record.Idempotency != nil {
-			idempotencyRecord, err := record.Idempotency.storageRecord()
-			if err != nil {
-				_ = storageTx.Rollback()
-				return graphchange.CommitResult{}, err
-			}
-			storageTx.SetIdempotency(idempotencyRecord)
-		}
-		storageTx.ExpectRevision(uint64(tx.BaseRevision))
-		for _, fence := range record.RevisionFences {
-			storageTx.ExpectRevisionFence(fence)
-		}
-		for _, node := range record.PutNodes {
-			if err := storageTx.PutNode(node); err != nil {
-				_ = storageTx.Rollback()
-				return graphchange.CommitResult{}, mapStorageError(err)
-			}
-		}
-		for _, edge := range record.PutEdges {
-			if err := storageTx.PutEdge(edge); err != nil {
-				_ = storageTx.Rollback()
-				return graphchange.CommitResult{}, mapStorageError(err)
-			}
-		}
-		for _, id := range record.DeleteNodeIDs {
-			if err := storageTx.DeleteNode(id); err != nil {
-				_ = storageTx.Rollback()
-				return graphchange.CommitResult{}, mapStorageError(err)
-			}
-		}
-		for _, id := range record.DeleteEdgeIDs {
-			if err := storageTx.DeleteEdge(id); err != nil {
-				_ = storageTx.Rollback()
-				return graphchange.CommitResult{}, mapStorageError(err)
-			}
-		}
-		info, err = m.commitGraphStorageWithUsage(ctx, storageTx, record, changes)
-		if err != nil {
-			mappedErr := mapStorageError(err)
-			return graphchange.CommitResult{}, m.observeIdempotencyError(record.Idempotency, mappedErr)
-		}
-		committedRevision = int64(store.Revision())
 		timing.DirectStorage = time.Since(stepStart)
 		timing.StorageCommit = info.Timing
 	} else {
@@ -2067,7 +2144,7 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 		}
 		timing.WALMarshal = time.Since(stepStart)
 		stepStart = time.Now()
-		lsn, err := m.wal.Append(ctx, wal.PendingRecord{Type: recordTypeGraphCommit, SchemaVersion: 1, Encoding: wal.PayloadEncodingJSON, Payload: payload})
+		lsn, err := m.wal.Append(ctx, wal.PendingRecord{Type: recordTypeGraphCommit, SchemaVersion: 2, Encoding: wal.PayloadEncodingJSON, Payload: payload})
 		if err != nil {
 			return graphchange.CommitResult{}, err
 		}
@@ -2078,7 +2155,7 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 		}
 		timing.WALSync = time.Since(stepStart)
 		stepStart = time.Now()
-		committedRevision, _, info, err = m.applyGraphCommitRecord(ctx, record)
+		committedRevision, record, info, err = m.applyGraphCommitRecordCommand(ctx, record, commandID)
 		if err != nil {
 			return graphchange.CommitResult{}, m.observeIdempotencyError(record.Idempotency, err)
 		}
@@ -2089,8 +2166,6 @@ func (m *Module) CommitTransactionGraphWithRevisionFences(ctx context.Context, t
 			return graphchange.CommitResult{}, err
 		}
 		timing.WALMarkApplied = time.Since(stepStart)
-		info.TxnID = uuid.New()
-		info.NextRevision = uint64(committedRevision)
 	}
 	restoreOverlay = false
 	commitResult := graphchange.CommitResult{OperationCount: snapshot.opCount, CommittedRevision: committedRevision, Changes: changes}
@@ -2451,7 +2526,7 @@ func (m *Module) store(ctx context.Context, spaceID string, domainID string) (*g
 	if store := m.stores[key]; store != nil {
 		return store, nil
 	}
-	store, err := graphstorage.OpenWithOptions(ctx, m.domainStorePath(key), graphstorage.Options{Encryption: m.encryption})
+	store, err := graphstorage.OpenWithOptions(ctx, m.domainStorePath(key), graphstorage.Options{Encryption: m.encryption, Faults: m.faults})
 	if err != nil {
 		return nil, err
 	}
@@ -2470,7 +2545,7 @@ func (m *Module) existingDomainStore(ctx context.Context, key domainStoreKey) (*
 	if err := validateExistingGraphStoreForReadOnlyOpen(storePath); err != nil {
 		return nil, err
 	}
-	store, err := graphstorage.OpenWithOptions(ctx, storePath, graphstorage.Options{Encryption: m.encryption})
+	store, err := graphstorage.OpenWithOptions(ctx, storePath, graphstorage.Options{Encryption: m.encryption, Faults: m.faults})
 	if err != nil {
 		return nil, err
 	}

@@ -26,6 +26,24 @@ func TestNewSpaceCommandValidatesPartition(t *testing.T) {
 	}
 }
 
+func TestNewVersionedSpaceCommandBindsSchemaIntoHash(t *testing.T) {
+	spaceID := domainspace.SpaceID(uuid.MustParse("00000000-0000-0000-0000-000000000001"))
+	versionOne, err := NewVersionedSpaceCommand(spaceID, 64, wal.RecordType("graph.commit.v1"), 1, []byte(`{}`), "cmd-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionTwo, err := NewVersionedSpaceCommand(spaceID, 64, wal.RecordType("graph.commit.v1"), 2, []byte(`{}`), "cmd-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if versionTwo.SchemaVersion != 2 || bytes.Equal(versionOne.CommandHash, versionTwo.CommandHash) {
+		t.Fatalf("versioned commands do not bind schema: v1=%+v v2=%+v", versionOne, versionTwo)
+	}
+	if err := versionTwo.Validate(64); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCommandEncodeDecode(t *testing.T) {
 	cmd := NewCommand(CommandScopeSystem, wal.RecordType("system.user.create"), []byte(`{"user":"a"}`), "cmd-1")
 	encoded, err := EncodeCommand(cmd)
@@ -54,6 +72,7 @@ func TestCommandValidateRejectsInvalid(t *testing.T) {
 		{"bad scope", func() RaftCommand { c := valid; c.Scope = "bad"; return c }()},
 		{"system with partition", func() RaftCommand { c := valid; c.PartitionID = 1; return c }()},
 		{"missing record", func() RaftCommand { c := valid; c.RecordType = ""; c.CommandHash = c.ComputeHash(); return c }()},
+		{"missing schema version", func() RaftCommand { c := valid; c.SchemaVersion = 0; c.CommandHash = c.ComputeHash(); return c }()},
 		{"missing command id", func() RaftCommand { c := valid; c.CommandID = ""; return c }()},
 		{"hash mismatch", func() RaftCommand { c := valid; c.Payload = []byte(`{"changed":true}`); return c }()},
 	}

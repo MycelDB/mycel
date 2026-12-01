@@ -1,6 +1,6 @@
-# Semantic refactoring Phase 0 evidence
+# Semantic refactoring implementation evidence
 
-This directory tracks executable evidence for Phase 0 of
+This directory tracks executable evidence and tranche plans for
 [`semantic-retrieval-storage-refactoring-plan.md`](../semantic-retrieval-storage-refactoring-plan.md).
 Technical Design Baseline 2.0 remains authoritative; these artifacts do not
 reopen Gates 1–12.
@@ -25,6 +25,7 @@ reopen Gates 1–12.
 | Compatibility/common-operation/introspection fixtures | Complete | `mycel-api/docs/semantic-refactoring/client-operability-contract.json` plus API validation script |
 | Benchmark dataset/runner manifests | Complete | `mycel-lab/tests/reliability/benchmarks/semantic-refactoring-qualification-v1.json` pins four profiles, deterministic dataset identities/checksums, seeds, protocol, provenance and regression gates |
 | Phase 0 exit review | Approved | [`phase-0-exit-review.md`](phase-0-exit-review.md) records the reviewed snapshot, operational findings and approval to begin Phase 1 |
+| Phase 1 authoritative transaction foundation | Complete | [`phase-1-authoritative-transaction-implementation-plan.md`](phase-1-authoritative-transaction-implementation-plan.md) and [`phase-1-exit-review.md`](phase-1-exit-review.md) record the commit protocol, recovery, journal, snapshot, failover and repository-validation evidence |
 
 ## Baseline rules
 
@@ -39,9 +40,14 @@ reopen Gates 1–12.
   hand-edited.
 - Phase 0 changes must not alter daemon behavior or migrate/reset user data.
 
-## Next tranche
+## Phase 1 tranche
 
-Phase 0 is complete. Phase 1 may begin from Technical Design Baseline 2.0 and
-the approved exit review. Future destructive or release-qualification runs
-remain separately approval-bound and must use immutable images, exact source
-provenance and dedicated artifact roots.
+Phase 1 is implementation-complete and preserves the existing graph API while
+moving graph commits, revisions and logical journal publication onto one
+authoritative consistency-domain transaction. The implementation and validation
+evidence is recorded in
+[`phase-1-exit-review.md`](phase-1-exit-review.md).
+
+Future destructive or release-qualification runs remain separately
+approval-bound and must use immutable images, exact source provenance and
+dedicated artifact roots.

@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -52,6 +53,15 @@ func (s *countingSnapshotStateMachine) Count() int {
 	return s.count
 }
 
+type failingSnapshotStateMachine struct {
+	countingSnapshotStateMachine
+	err error
+}
+
+func (s *failingSnapshotStateMachine) Snapshot() ([]byte, error) {
+	return nil, s.err
+}
+
 type blockingSnapshotStateMachine struct {
 	countingSnapshotStateMachine
 	snapshotStarted chan struct{}
@@ -72,6 +82,51 @@ func (s *blockingSnapshotStateMachine) Snapshot() ([]byte, error) {
 	s.startedOnce.Do(func() { close(s.snapshotStarted) })
 	<-s.snapshotRelease
 	return s.countingSnapshotStateMachine.Snapshot()
+}
+
+func TestCreateSnapshotFailureDoesNotCompactRaftLog(t *testing.T) {
+	transport := newMemoryTransport()
+	store, err := NewPersistentStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("incomplete state-machine snapshot")
+	sm := &failingSnapshotStateMachine{err: injected}
+	g, err := StartGroup(context.Background(), GroupOptions{ID: "snapshot-failure-no-compaction", NodeID: 1, Peers: []NodeID{1}, PartitionCount: 1, StateMachine: sm, Transport: transport, Storage: store, ElectionTick: 5, HeartbeatTick: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.register(g)
+	defer g.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := g.Campaign(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := WaitUntil(ctx, 10*time.Millisecond, func() bool { g.Tick(); return g.Leader() == 1 }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Propose(ctx, NewCommand(CommandScopeSystem, wal.RecordType("test.count"), []byte(`{}`), "no-compact-1")); err != nil {
+		t.Fatal(err)
+	}
+	firstBefore, err := store.FirstIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CreateSnapshot(0, true); !errors.Is(err, injected) {
+		t.Fatalf("CreateSnapshot() error = %v, want injected failure", err)
+	}
+	firstAfter, err := store.FirstIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstAfter != firstBefore || snapshot.Metadata.Index != 0 {
+		t.Fatalf("failed snapshot compacted state: first index %d -> %d, snapshot index %d", firstBefore, firstAfter, snapshot.Metadata.Index)
+	}
 }
 
 func TestCreateSnapshotSerializesStateMachineApplyAndTailReplay(t *testing.T) {

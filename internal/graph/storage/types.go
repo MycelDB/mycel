@@ -46,14 +46,16 @@ const (
 	RecordKindNodeTombstone           RecordKind = 11
 	RecordKindEdgePut                 RecordKind = 20
 	RecordKindEdgeTombstone           RecordKind = 21
+	RecordKindJournalChangeBatch      RecordKind = 30
 )
 
 type SegmentKind uint8
 
 const (
-	SegmentKindTxn  SegmentKind = 1
-	SegmentKindNode SegmentKind = 2
-	SegmentKindEdge SegmentKind = 3
+	SegmentKindTxn     SegmentKind = 1
+	SegmentKindNode    SegmentKind = 2
+	SegmentKindEdge    SegmentKind = 3
+	SegmentKindJournal SegmentKind = 4
 )
 
 type RecordLocation struct {
@@ -152,6 +154,7 @@ type RevisionFence struct {
 
 type CommitInfo struct {
 	TxnID            uuid.UUID
+	CommandID        string
 	NextRevision     uint64
 	Timing           CommitTiming
 	Idempotency      *IdempotencyRecord
@@ -169,9 +172,11 @@ type CommitTiming struct {
 	TxnBeginAppend  time.Duration
 	NodeAppend      time.Duration
 	EdgeAppend      time.Duration
+	JournalAppend   time.Duration
 	TxnCommitAppend time.Duration
 	NodeSync        time.Duration
 	EdgeSync        time.Duration
+	JournalSync     time.Duration
 	TxnSync         time.Duration
 	InMemoryApply   time.Duration
 	NodePuts        int
@@ -186,6 +191,8 @@ type CommitHook func(CommitInfo) error
 type Txn interface {
 	ExpectRevision(revision uint64)
 	ExpectRevisionFence(fence RevisionFence)
+	SetIdentity(commandID string, transactionID uuid.UUID) error
+	SetChangeBatch(input ChangeBatchInput) error
 	SetCommitHook(hook CommitHook)
 	SetIdempotency(record IdempotencyRecord)
 	PutNode(node graph.Node) error

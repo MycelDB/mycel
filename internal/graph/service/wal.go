@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
@@ -28,6 +30,10 @@ type graphChangeJournalCursorRecord struct {
 }
 
 type graphCommitRecord struct {
+	Version                   int                              `json:"version,omitempty"`
+	CommandID                 string                           `json:"command_id,omitempty"`
+	TransactionID             string                           `json:"transaction_id,omitempty"`
+	CommittedAt               time.Time                        `json:"committed_at,omitempty"`
 	SpaceID                   string                           `json:"space_id"`
 	DomainID                  string                           `json:"domain_id,omitempty"`
 	Origin                    graphchange.OriginMetadata       `json:"origin,omitempty"`
@@ -46,7 +52,7 @@ type graphCommitRecord struct {
 }
 
 func graphCommitRecordFromSnapshot(tx sessionmodel.GraphTransaction, snapshot *overlay, fences []graphstorage.RevisionFence) graphCommitRecord {
-	return graphCommitRecord{SpaceID: tx.SpaceID, DomainID: tx.DomainID, Origin: tx.Origin, BaseRevision: tx.BaseRevision, RevisionFences: append([]graphstorage.RevisionFence(nil), fences...), PutNodes: sortedNodes(snapshot.putNodes), DeleteNodeIDs: sortedNodeIDs(snapshot.deleteNodes), PutEdges: sortedEdges(snapshot.putEdges), DeleteEdgeIDs: sortedEdgeIDs(snapshot.deleteEdges), AutomationFenceNodeIDs: sortedNodeIDs(snapshot.automationFenceNodes), AutomationFenceEdgeIDs: sortedEdgeIDs(snapshot.automationFenceEdges), OperationCount: snapshot.opCount}
+	return graphCommitRecord{Version: 2, TransactionID: tx.ID, CommittedAt: time.Now().UTC(), SpaceID: tx.SpaceID, DomainID: tx.DomainID, Origin: tx.Origin, BaseRevision: tx.BaseRevision, RevisionFences: append([]graphstorage.RevisionFence(nil), fences...), PutNodes: sortedNodes(snapshot.putNodes), DeleteNodeIDs: sortedNodeIDs(snapshot.deleteNodes), PutEdges: sortedEdges(snapshot.putEdges), DeleteEdgeIDs: sortedEdgeIDs(snapshot.deleteEdges), AutomationFenceNodeIDs: sortedNodeIDs(snapshot.automationFenceNodes), AutomationFenceEdgeIDs: sortedEdgeIDs(snapshot.automationFenceEdges), OperationCount: snapshot.opCount}
 }
 
 func (m *Module) applyGraphCommit(ctx context.Context, rec wal.Record) error {
@@ -54,11 +60,25 @@ func (m *Module) applyGraphCommit(ctx context.Context, rec wal.Record) error {
 	if err := json.Unmarshal(rec.Payload, &payload); err != nil {
 		return err
 	}
-	_, _, _, err := m.applyGraphCommitRecord(ctx, payload)
+	if strings.TrimSpace(payload.CommandID) == "" {
+		payload.CommandID = fmt.Sprintf("legacy-wal:%d", rec.LSN)
+	}
+	if payload.CommittedAt.IsZero() {
+		payload.CommittedAt = rec.Timestamp.UTC()
+	}
+	_, _, _, err := m.applyGraphCommitRecordCommand(ctx, payload, payload.CommandID)
 	return err
 }
 
 func (m *Module) applyGraphCommitRecord(ctx context.Context, payload graphCommitRecord) (int64, graphCommitRecord, graphstorage.CommitInfo, error) {
+	commandID := strings.TrimSpace(payload.CommandID)
+	if commandID == "" {
+		commandID = "local:" + uuid.NewString()
+	}
+	return m.applyGraphCommitRecordCommand(ctx, payload, commandID)
+}
+
+func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload graphCommitRecord, commandID string) (int64, graphCommitRecord, graphstorage.CommitInfo, error) {
 	totalStart := time.Now()
 	timing := graphApplyTiming{}
 	stepStart := time.Now()
@@ -88,13 +108,41 @@ func (m *Module) applyGraphCommitRecord(ctx context.Context, payload graphCommit
 		err := store.MarkIdempotencyPublicationAcknowledged(ctx, ack.Scope, ack.Key, ack.Digest, ack.Metadata)
 		return int64(store.Revision()), payload, graphstorage.CommitInfo{}, mapStorageError(err)
 	}
-	usageChanges, err := m.graphUsageChangesForRecord(ctx, store, payload)
+	payload.Version = 2
+	payload.CommandID = strings.TrimSpace(commandID)
+	if payload.CommandID == "" {
+		return 0, payload, graphstorage.CommitInfo{}, fmt.Errorf("graph command_id is required")
+	}
+	transactionID, err := graphStorageTransactionID(payload.TransactionID, payload.CommandID)
+	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
+	payload.TransactionID = transactionID.String()
+	if payload.CommittedAt.IsZero() {
+		payload.CommittedAt = time.Unix(0, 0).UTC()
+	}
+	event, usageChanges, err := m.graphChangeEventFromRaftRecord(ctx, payload, payload.CommandID)
+	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
+	event.CommittedAt = payload.CommittedAt
+	batchEvent := event.NormalizedCopy()
+	batchEvent.Changes = nil
+	eventPayload, err := json.Marshal(batchEvent)
 	if err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, err
 	}
 	stepStart = time.Now()
 	storageTx, err := store.Begin(ctx)
 	if err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+	}
+	if err := storageTx.SetIdentity(payload.CommandID, transactionID); err != nil {
+		_ = storageTx.Rollback()
+		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+	}
+	if err := storageTx.SetChangeBatch(graphstorage.ChangeBatchInput{Kind: graphstorage.ChangeBatchKindGraph, Payload: eventPayload}); err != nil {
+		_ = storageTx.Rollback()
 		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 	}
 	if payload.Idempotency != nil {
@@ -154,6 +202,17 @@ func (m *Module) applyGraphCommitRecord(ctx context.Context, payload graphCommit
 	timing.Total = time.Since(totalStart)
 	m.logGraphApplyTiming(payload, info.NextRevision, timing)
 	return int64(store.Revision()), payload, info, nil
+}
+
+func graphStorageTransactionID(value string, commandID string) (uuid.UUID, error) {
+	if strings.TrimSpace(value) != "" {
+		trimmed := strings.TrimSpace(value)
+		if parsed, err := uuid.Parse(trimmed); err == nil && parsed != uuid.Nil {
+			return parsed, nil
+		}
+		return uuid.NewSHA1(uuid.NameSpaceURL, []byte("mycel:graph-session-transaction:"+trimmed)), nil
+	}
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("mycel:graph-storage-transaction:"+strings.TrimSpace(commandID))), nil
 }
 
 func (m *Module) markWALApplied(ctx context.Context, lsn wal.LSN) error {
