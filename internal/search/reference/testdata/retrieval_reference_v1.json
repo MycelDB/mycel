@@ -6,7 +6,9 @@
     {"name": "one", "input": "1", "expected_bits": "3f800000"},
     {"name": "halfway_rounds_to_even_lower", "input": "1.000000059604644775390625", "expected_bits": "3f800000"},
     {"name": "halfway_rounds_to_even_upper", "input": "1.000000178813934326171875", "expected_bits": "3f800002"},
-    {"name": "smallest_positive_subnormal", "input": "1.4012984643248170709237295832899161312802619418765e-45", "expected_bits": "00000001"}
+    {"name": "smallest_positive_subnormal", "input": "1.4012984643248170709237295832899161312802619418765e-45", "expected_bits": "00000001"},
+    {"name": "smallest_negative_subnormal", "input": "-1.4012984643248170709237295832899161312802619418765e-45", "expected_bits": "80000001"},
+    {"name": "maximum_finite_float32", "input": "3.4028234663852885981170418348451692544e+38", "expected_bits": "7f7fffff"}
   ],
   "vector_cases": [
     {

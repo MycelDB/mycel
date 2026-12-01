@@ -9,6 +9,7 @@ import (
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 )
 
 func TestInvokeFakeChatRecordsSuccessUsage(t *testing.T) {
@@ -54,6 +55,51 @@ func TestInvokeFakeChatRecordsSuccessUsage(t *testing.T) {
 	}
 	if strings.Contains(event.ErrorMessage, "super-secret") || strings.Contains(strings.TrimSpace(event.ProviderRequestID), "super-secret") {
 		t.Fatalf("usage event leaked secret: %#v", event)
+	}
+}
+
+func TestInvokeFaultInjectionRespectsProviderAttemptBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		point           faultinject.Point
+		wantSecretCalls int
+		wantProvider    int
+		wantUsageEvents int
+	}{
+		{name: "attempt reservation", point: faultinject.ProviderAttemptReserve, wantSecretCalls: 0, wantProvider: 0, wantUsageEvents: 1},
+		{name: "provider start fence", point: faultinject.ProviderStartFence, wantSecretCalls: 1, wantProvider: 0, wantUsageEvents: 1},
+		{name: "terminal publication", point: faultinject.ProviderTerminalPublication, wantSecretCalls: 1, wantProvider: 1, wantUsageEvents: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			module, fixture := newResolverFixture(t, ctx)
+			fake := &connectors.FakeConnector{Text: "hello from fake"}
+			resolver := &countingSecretResolver{value: "super-secret"}
+			module.SetConnector(domaininference.ConnectorOpenAICompatible, fake)
+			module.SetSecretResolver(resolver)
+			controller := &faultinject.Controller{}
+			injected := errors.New("injected inference boundary failure")
+			if err := controller.Arm(tc.point, 1, injected); err != nil {
+				t.Fatal(err)
+			}
+			module.WithFaultInjection(controller)
+
+			_, err := module.Invoke(ctx, inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{SpaceID: fixture.spaceID, DomainID: "domain-a", Operation: domaininference.OperationChat, UsageMode: domaininference.UsageModeAutomation, ProfileRef: fixture.profile.Key, ActorPrincipalID: "actor-a"}, Input: "hello", RequestID: "fault-" + string(tc.point)})
+			if !errors.Is(err, injected) {
+				t.Fatalf("Invoke() error = %v, want injected failure", err)
+			}
+			_, providerCalls := fake.Calls()
+			if resolver.calls != tc.wantSecretCalls || providerCalls != tc.wantProvider {
+				t.Fatalf("boundary calls: secret=%d provider=%d, want secret=%d provider=%d", resolver.calls, providerCalls, tc.wantSecretCalls, tc.wantProvider)
+			}
+			events, listErr := module.UsageLedger().ListUsageEvents(ctx)
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			if len(events) != tc.wantUsageEvents {
+				t.Fatalf("usage events = %d, want %d", len(events), tc.wantUsageEvents)
+			}
+		})
 	}
 }
 

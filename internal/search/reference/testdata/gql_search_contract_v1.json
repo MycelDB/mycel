@@ -6,31 +6,40 @@
       "name": "direct_lexical",
       "statement": "MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'idx_notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
       "parameter_types": {"query": "string", "top": "uint32"},
-      "form": "lexical"
+      "form": "lexical",
+      "expected_default_order": ["score_desc", "logical_identity_asc"]
     },
     {
       "name": "direct_vector_text",
       "statement": "MATCH (n:Note) SEARCH n USING VECTOR INDEX 'idx_note_vectors' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
       "parameter_types": {"query": "string", "top": "uint32"},
-      "form": "vector_text"
+      "form": "vector_text",
+      "expected_default_order": ["score_desc", "logical_identity_asc"]
     },
     {
       "name": "direct_typed_vector",
       "statement": "MATCH (n:Note) SEARCH n USING VECTOR INDEX 'idx_note_vectors' VERSION 'iv_note_vectors_7' QUERY VECTOR $query_vector TOP $top AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
       "parameter_types": {"query_vector": "vector<float32,type=et_note_1536>", "top": "uint32"},
-      "form": "vector_typed"
+      "form": "vector_typed",
+      "expected_default_order": ["score_desc", "logical_identity_asc"]
     },
     {
       "name": "search_profile",
       "statement": "MATCH (n:Note) SEARCH n USING PROFILE 'profile_notes' VERSION 'spv_notes_3' PARAMETERS {query: $query, top: $top} AS hit RETURN n, SCORE(hit), RANK(hit), EVIDENCE(hit)",
       "parameter_types": {"query": "string", "top": "uint32"},
-      "form": "profile"
+      "form": "profile",
+      "expected_default_order": ["score_desc", "logical_identity_asc"]
     }
   ],
   "rejected": [
     {
       "name": "retrieval_mutation",
       "statement": "MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'idx_notes' QUERY TEXT $query AS hit SET n.seen = true RETURN n",
+      "reason": "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED"
+    },
+    {
+      "name": "retrieval_delete_mutation",
+      "statement": "MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'idx_notes' QUERY TEXT $query AS hit DELETE n RETURN n",
       "reason": "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED"
     },
     {
@@ -62,6 +71,24 @@
       "same_template": false,
       "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
       "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_8"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"}
+    },
+    {
+      "name": "security_population_change_invalidates",
+      "same_template": false,
+      "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
+      "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_5", "planner_version": "1", "resource_policy_version": "1"}
+    },
+    {
+      "name": "planner_version_change_invalidates",
+      "same_template": false,
+      "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
+      "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "2", "resource_policy_version": "1"}
+    },
+    {
+      "name": "resource_policy_version_change_invalidates",
+      "same_template": false,
+      "left": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "1"},
+      "right": {"ast_digest": "ast-direct-vector", "parameter_signature": ["string", "uint32"], "resource_versions": ["iv_note_vectors_7"], "security_population_version": "population_4", "planner_version": "1", "resource_policy_version": "2"}
     }
   ],
   "resource_limits": {

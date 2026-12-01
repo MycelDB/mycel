@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/myceldb/mycel/internal/filestore"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	domainsemantic "github.com/myceldb/mycel/internal/semantic/model"
 )
 
@@ -54,6 +55,7 @@ type MycelFileBackend struct {
 	AfterSegmentSync    func(domainsemantic.AdvancedEmbeddingRecord) error
 	AfterSegmentAppend  func(domainsemantic.AdvancedEmbeddingRecord) error
 	BeforePhysicalWrite func(domainsemantic.AdvancedEmbeddingRecord) error
+	Faults              *faultinject.Controller
 	pendingLimitCount   int
 	pendingLimitBytes   int64
 }
@@ -776,6 +778,9 @@ func (b MycelFileBackend) writeLatestSearchIndex(file latestSearchIndexFile) err
 	if err != nil {
 		return err
 	}
+	if err := b.Faults.Hit(faultinject.LocalManifestPublish); err != nil {
+		return err
+	}
 	return b.writeMaybeEncrypted(context.Background(), path, append(raw, '\n'))
 }
 
@@ -973,7 +978,7 @@ func (b MycelFileBackend) prepareAndAppendRecord(ctx context.Context, record dom
 	if err := b.writeNewPendingPublication(ctx, pending); err != nil {
 		return pendingRecordPublication{}, err
 	}
-	if err := appendEncodedRecord(path, pending.SegmentOffset, encoded); err != nil {
+	if err := b.appendEncodedRecord(path, pending.SegmentOffset, encoded); err != nil {
 		return pendingRecordPublication{}, err
 	}
 	_ = b.touchManifest(record.SpaceID, record.SemanticIndexID)
@@ -1180,7 +1185,7 @@ func (b MycelFileBackend) recoverPreparedPublicationLocked(ctx context.Context, 
 	if err := b.writePendingPublication(ctx, pending); err != nil {
 		return pending, err
 	}
-	if err := appendEncodedRecord(path, pending.SegmentOffset, encoded); err != nil {
+	if err := b.appendEncodedRecord(path, pending.SegmentOffset, encoded); err != nil {
 		return pending, err
 	}
 	_ = b.touchManifest(record.SpaceID, record.SemanticIndexID)
@@ -1196,7 +1201,7 @@ func encodedRecordChecksum(encoded []byte) string {
 	return fmt.Sprintf("%x", digest[:])
 }
 
-func appendEncodedRecord(path string, offset int64, encoded []byte) error {
+func (b MycelFileBackend) appendEncodedRecord(path string, offset int64, encoded []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY, fsperm.PrivateFile)
 	if err != nil {
 		return err
@@ -1218,9 +1223,15 @@ func appendEncodedRecord(path string, offset int64, encoded []byte) error {
 		}
 		return io.ErrShortWrite
 	}
+	if err := b.Faults.Hit(faultinject.FamilyRecordAppend); err != nil {
+		return err
+	}
 	if err := f.Sync(); err != nil {
 		_ = f.Truncate(offset)
 		_ = f.Sync()
+		return err
+	}
+	if err := b.Faults.Hit(faultinject.FamilyRecordSync); err != nil {
 		return err
 	}
 	return nil

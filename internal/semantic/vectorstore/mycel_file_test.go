@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/graph/model"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	domainsemantic "github.com/myceldb/mycel/internal/semantic/model"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 )
@@ -82,6 +84,61 @@ func TestMycelFileBackendRecoversPreparedAppendWithoutDuplicateFrame(t *testing.
 	_, observed, err = backend.readAllBounded(ctx, spaceID, domainsemantic.SemanticIndexID(ruleID), 0)
 	if err != nil || observed != 2 {
 		t.Fatalf("delete recovery duplicated raw frame: observed=%d err=%v", observed, err)
+	}
+}
+
+func TestMycelFileBackendRecoversControllerInjectedAppendBoundaries(t *testing.T) {
+	for _, point := range []faultinject.Point{faultinject.FamilyRecordAppend, faultinject.FamilyRecordSync} {
+		t.Run(string(point), func(t *testing.T) {
+			ctx := context.Background()
+			spaceID := domainspace.SpaceID(uuid.New())
+			domainID := graph.DomainID(uuid.New())
+			ruleID := domainsemantic.SemanticRuleID(uuid.New())
+			nodeID := graph.NodeID(uuid.New())
+			storeID := domainsemantic.VectorStoreID(uuid.New())
+			controller := &faultinject.Controller{}
+			injected := fmt.Errorf("injected %s failure", point)
+			if err := controller.Arm(point, 1, injected); err != nil {
+				t.Fatal(err)
+			}
+			backend := MycelFileBackend{GraphsDir: t.TempDir(), Faults: controller}
+			input := domainsemantic.AdvancedEmbeddingRecord{SpaceID: spaceID, DomainID: domainID, SemanticRuleID: ruleID, SemanticIndexID: domainsemantic.SemanticIndexID(ruleID), EmbeddingBindingKey: "search", NodeID: nodeID, TargetNodeID: nodeID, SourceMode: "self", SourceGraphRevision: 1, SemanticGeneration: 1, ModelEndpointID: domainsemantic.ModelEndpointID(uuid.New()), ModelID: domainsemantic.InferenceModelID(uuid.New()), VectorStoreID: storeID, VectorSpaceKey: "test/2", Dimensions: 2, Vector: []float64{1, 0}}
+			if _, err := backend.Upsert(ctx, input); !errors.Is(err, injected) {
+				t.Fatalf("Upsert() error = %v, want injected failure", err)
+			}
+			if _, err := backend.Upsert(ctx, input); err != nil {
+				t.Fatalf("recovery failed: %v", err)
+			}
+			_, observed, err := backend.readAllBounded(ctx, spaceID, domainsemantic.SemanticIndexID(ruleID), 0)
+			if err != nil || observed != 1 {
+				t.Fatalf("recovery duplicated raw frame: observed=%d err=%v", observed, err)
+			}
+		})
+	}
+}
+
+func TestMycelFileBackendFaultBeforeManifestPublishPreservesPreviousManifest(t *testing.T) {
+	controller := &faultinject.Controller{}
+	backend := MycelFileBackend{GraphsDir: t.TempDir(), Faults: controller}
+	key := SearchIndexKey{SpaceID: domainspace.SpaceID(uuid.New()), DomainID: graph.DomainID(uuid.New()), SemanticRuleID: domainsemantic.SemanticRuleID(uuid.New()), EmbeddingBindingKey: "search", VectorStoreID: domainsemantic.VectorStoreID(uuid.New()), VectorSpaceKey: "test/2"}
+	first := latestSearchIndexFile{Key: key, UpdatedAt: time.Unix(1, 0).UTC()}
+	if err := backend.writeLatestSearchIndex(first); err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("injected manifest publication failure")
+	if err := controller.Arm(faultinject.LocalManifestPublish, 1, injected); err != nil {
+		t.Fatal(err)
+	}
+	second := latestSearchIndexFile{Key: key, UpdatedAt: time.Unix(2, 0).UTC()}
+	if err := backend.writeLatestSearchIndex(second); !errors.Is(err, injected) {
+		t.Fatalf("writeLatestSearchIndex() error = %v, want injected failure", err)
+	}
+	stored, err := backend.readLatestSearchIndex(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.UpdatedAt.Equal(first.UpdatedAt) {
+		t.Fatalf("published manifest changed after injected failure: got %s want %s", stored.UpdatedAt, first.UpdatedAt)
 	}
 }
 
@@ -289,7 +346,7 @@ func TestMycelFileBackendPreparedRecoveryHandlesValidOvertakeAndRejectsCorruptio
 		if err := os.Truncate(segment, pending.SegmentOffset); err != nil {
 			t.Fatal(err)
 		}
-		if err := appendEncodedRecord(segment, pending.SegmentOffset, encoded); err != nil {
+		if err := backend.appendEncodedRecord(segment, pending.SegmentOffset, encoded); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := backend.Upsert(ctx, pendingRecord); err != nil {

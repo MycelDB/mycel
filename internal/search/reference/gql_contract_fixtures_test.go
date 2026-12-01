@@ -21,10 +21,11 @@ type gqlContractFixture struct {
 }
 
 type gqlAcceptedCase struct {
-	Name           string            `json:"name"`
-	Statement      string            `json:"statement"`
-	ParameterTypes map[string]string `json:"parameter_types"`
-	Form           string            `json:"form"`
+	Name                 string            `json:"name"`
+	Statement            string            `json:"statement"`
+	ParameterTypes       map[string]string `json:"parameter_types"`
+	Form                 string            `json:"form"`
+	ExpectedDefaultOrder []string          `json:"expected_default_order"`
 }
 
 type gqlRejectedCase struct {
@@ -61,6 +62,9 @@ func TestGQLSearchContractFixture(t *testing.T) {
 		}
 		if len(accepted.ParameterTypes) == 0 {
 			t.Fatalf("accepted case %s has no typed parameters", accepted.Name)
+		}
+		if !reflect.DeepEqual(accepted.ExpectedDefaultOrder, []string{"score_desc", "logical_identity_asc"}) {
+			t.Fatalf("accepted case %s default order = %v", accepted.Name, accepted.ExpectedDefaultOrder)
 		}
 		forms = append(forms, accepted.Form)
 	}

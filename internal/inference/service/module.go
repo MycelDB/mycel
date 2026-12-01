@@ -15,6 +15,7 @@ import (
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferencestorage "github.com/myceldb/mycel/internal/inference/storage"
 	mycelruntime "github.com/myceldb/mycel/internal/runtime"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	"github.com/myceldb/mycel/internal/wal"
 	"google.golang.org/grpc/codes"
@@ -48,6 +49,7 @@ type Module struct {
 	principals           PrincipalStatusChecker
 	authorizationSource  AuthorizationRevisionSource
 	derivedProjectionErr string
+	faults               *faultinject.Controller
 	logger               *slog.Logger
 	gate                 *quiesce.Gate
 	raftGroups           *consensus.MultiGroup
@@ -72,6 +74,22 @@ func (m *Module) WithAuthorizationRevisionSource(source AuthorizationRevisionSou
 	defer m.mu.Unlock()
 	m.authorizationSource = source
 	return m
+}
+
+// WithFaultInjection installs an instance-scoped, disabled-by-default fault
+// controller. Production construction does not call this method.
+func (m *Module) WithFaultInjection(controller *faultinject.Controller) *Module {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.faults = controller
+	return m
+}
+
+func (m *Module) hitFault(point faultinject.Point) error {
+	m.mu.Lock()
+	controller := m.faults
+	m.mu.Unlock()
+	return controller.Hit(point)
 }
 
 func (m *Module) authorizationRevisionSource() AuthorizationRevisionSource {

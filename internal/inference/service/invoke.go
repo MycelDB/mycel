@@ -11,6 +11,7 @@ import (
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 )
 
 func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
@@ -100,6 +101,23 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 			req.Resolve.Parameters.MaxOutputTokens = int(budgetAttempt.ReservedOutputTokens)
 		}
 	}
+	failBeforeProvider := func(failure error, reason string) (inferenceruntime.InvokeResponse, error) {
+		providerCancel()
+		if req.BudgetScopeID != "" {
+			if completionErr := m.failReservedInvocationBudget(req, reason); completionErr != nil {
+				return inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusFailed}, errors.Join(failure, completionErr)
+			}
+		}
+		usageEvent, appendErr := m.appendUsage(context.WithoutCancel(ctx), req, resolved, domaininference.Usage{}, "", domaininference.UsageStatusFailed, reason, reason, started)
+		out := inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusFailed, UsageEventID: usageEvent.ID.String()}
+		if appendErr != nil {
+			return out, errors.Join(failure, appendErr)
+		}
+		return out, failure
+	}
+	if faultErr := m.hitFault(faultinject.ProviderAttemptReserve); faultErr != nil {
+		return failBeforeProvider(faultErr, "provider_attempt_reserve_failed")
+	}
 	secretValue := ""
 	if resolved.Credential.AuthType != domaininference.CredentialAuthNone && resolved.Endpoint.ConnectorType != domaininference.ConnectorFake {
 		secretValue, err = m.resolveSecret(providerCtx, resolved.Secret)
@@ -147,18 +165,11 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 	resolved = rechecked
 	if req.BeforeProviderAttempt != nil {
 		if err := req.BeforeProviderAttempt(providerCtx, resolved); err != nil {
-			providerCancel()
-			if req.BudgetScopeID != "" {
-				if completionErr := m.failReservedInvocationBudget(req, "provider_start_fence_failed"); completionErr != nil {
-					return inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusFailed}, fmt.Errorf("%w; budget completion failed: %v", err, completionErr)
-				}
-			}
-			usageEvent, appendErr := m.appendUsage(context.WithoutCancel(ctx), req, resolved, domaininference.Usage{}, "", domaininference.UsageStatusFailed, "provider_start_fence_failed", "provider_start_fence_failed", started)
-			if appendErr != nil {
-				return inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusFailed, UsageEventID: usageEvent.ID.String()}, errors.Join(err, appendErr)
-			}
-			return inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, Status: domaininference.UsageStatusFailed, UsageEventID: usageEvent.ID.String()}, err
+			return failBeforeProvider(err, "provider_start_fence_failed")
 		}
+	}
+	if faultErr := m.hitFault(faultinject.ProviderStartFence); faultErr != nil {
+		return failBeforeProvider(faultErr, "provider_start_fence_failed")
 	}
 	providerStarted := time.Now().UTC()
 	resp, err := m.invokeConnector(providerCtx, connector, req, resolved, secretValue)
@@ -197,6 +208,13 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 	appendCtx := ctx
 	if status == domaininference.UsageStatusCanceled {
 		appendCtx = context.Background()
+	}
+	if faultErr := m.hitFault(faultinject.ProviderTerminalPublication); faultErr != nil {
+		out := inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, ProviderRequestID: resp.ProviderRequestID, Text: resp.Text, JSON: resp.JSON, Embedding: resp.Embedding, Usage: resp.Usage, Status: status}
+		if err != nil {
+			return out, errors.Join(err, faultErr)
+		}
+		return out, faultErr
 	}
 	usageEvent, appendErr := m.appendUsage(appendCtx, req, resolved, resp.Usage, resp.ProviderRequestID, status, errorCode, errorMessage, started)
 	out := inferenceruntime.InvokeResponse{Allowed: true, Decision: resolved.Decision, ProviderRequestID: resp.ProviderRequestID, Text: resp.Text, JSON: resp.JSON, Embedding: resp.Embedding, Usage: resp.Usage, Status: status, UsageEventID: usageEvent.ID.String()}
