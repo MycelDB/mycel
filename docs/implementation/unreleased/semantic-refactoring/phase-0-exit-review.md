@@ -1,23 +1,22 @@
 # Semantic refactoring Phase 0 exit review
 
-Status: **blocked on approved operational execution**.
+Status: **approved with recorded non-blocking operational findings**.
 
 Technical Design Baseline 2.0 remains accepted. No architecture gate is open,
 no data migration or reset was performed, and production behavior remains
 unchanged when the Phase 0 instance-scoped fault controllers are not supplied.
-Phase 1 must not begin until the operational evidence below is either executed
-or explicitly waived by the architecture owner.
+The required operational evidence has now been executed and reviewed.
 
 ## Reviewed source snapshot
 
 | Repository | Revision | Tree |
 |---|---|---|
 | `mycel-api` | `4b29a9b3f69f60a3f50fd9bd17868b5a4152bb1a` | `5f774f27a1b424e474b47a81626cd67fb8b1c44d` |
-| `mycel` | `1ba88c2c55805c21a9d546bdc71a97112292e18b` | `a37fc27baab54bbf52dabc1d34d419b06f81ab2c` |
+| `mycel` | `ec64877ab1bf54aa36a3080dc95d9223a822cb12` | `3329e6fc814997c168f952c86d12700cf691e397` |
 | `mycel-go-sdk` | `5d022e6b80f5e8a673daaddc14325128ff120deb` | `bedbeebf1792b3b59f36be59f07acc901982599e` |
 | `mycel-rust-sdk` | `1e5ba4e9ba25610e78fb76c4c380f2aa14ff2f38` | `2b8bf767f7ef1f2abcef630e53ae5f2f276a8ff3` |
 | `mycel-console` | `3c6bdab42dc1ffbab252331ce4a9f2663b3c6ce0` | `21687bfc6419b09a286364e16bb132bf8862c9ed` |
-| `mycel-lab` | `2ab1b508664def20af4d224b4f66e5c7501b5e4c` | `7a0bf101b2456e550bb7b0e01f271ad9a69555b6` |
+| `mycel-lab` | `3e21fc676f9b30e358dfb7d124b0ec8222fa505d` | `66f91df45e42a6dfeeee32daed532f104334b5ea` |
 
 The review document itself may advance the `mycel` documentation tree without
 changing the reviewed daemon/test implementation.
@@ -45,6 +44,13 @@ changing the reviewed daemon/test implementation.
 - Dry-run resolution of semantic recovery/scaling, Compose restart, k3d Raft
   disruption and k3d backup/restore suites. All ten dry-run scenarios passed
   redaction scanning without starting a daemon or mutating an environment.
+- Approved digest-pinned operational execution of all ten scenarios, including
+  rolling and all-node restarts, out-of-order semantic publication, k3d Raft
+  disruption and a three-node fresh-PVC system backup restore.
+- Checked-in sanitized operational reports, checksums, release-bundle evidence,
+  benchmark output and cleanup/redaction results in
+  `mycel-lab/tests/reliability/baselines/semantic-refactoring-phase-0-operational-execution-v1.json`
+  and its evidence directory.
 
 ## Validation summary
 
@@ -64,33 +70,53 @@ The known pre-existing
 test and package passed, and a subsequent complete suite passed. This remains a
 baseline flake, not a new Phase 0 behavior change.
 
-## Blocking operational evidence
+## Operational execution evidence
 
-The following commands have only been dry-run. Actual execution creates or
-restarts Compose/k3d environments, mutates retained volumes, and in the backup
-case restores fresh PVCs. It therefore requires explicit operator approval and
-real immutable image digests.
+The operator authorized temporary local registry/image creation, destructive
+Compose/k3d execution, cluster and volume deletion, rolling and all-node
+restarts, fresh-PVC restore, sanitized evidence retention and infrastructure
+cleanup. Every run used `--confirm-destructive`, immutable digest references and
+a dedicated artifact root.
 
-| Evidence ID | Suite | Purpose |
+| Evidence ID | Suite | Result |
 |---|---|---|
-| `P0-OPS-RECOVERY-001` | `semantic-graph-index-recovery` | Retained semantic restart, pending publication recovery and out-of-order publication |
-| `P0-OPS-SCALING-001` | `semantic-search-scaling` | Current indexed and graph-only semantic scaling baseline |
-| `P0-OPS-RESTART-001` | `compose-cluster-validation` | Graph data-plane rolling restart and post-restart verification |
-| `P0-OPS-FAILOVER-001` | `k3d-raft-disruption` | Single-node, all-node and edge-heavy Raft disruption |
-| `P0-OPS-BACKUP-001` | `k3d-system-backup-restore` | Repository backup, fresh-PVC restore and workload verification |
+| `P0-OPS-RECOVERY-001` | `semantic-graph-index-recovery` | All three scenarios passed after bounded harness corrections. Restart persistence, pending-work preservation, rebuild/local-baseline recovery and out-of-order publication checks passed. |
+| `P0-OPS-SCALING-001` | `semantic-search-scaling` | Both measured phases completed and recorded indexed and graph-only results. The development ARM64 benchmark status is inconclusive; no release latency claim is made. |
+| `P0-OPS-RESTART-001` | `compose-cluster-validation` | Passed rolling restart, converged-count and acknowledged-transaction-loss assertions. Expected transient reads during restart did not violate required assertions. |
+| `P0-OPS-FAILOVER-001` | `k3d-raft-disruption` | Single-node, all-node and edge-heavy disruption scenarios passed with zero unresolved graph commits and no acknowledged transaction loss. |
+| `P0-OPS-BACKUP-001` | `k3d-system-backup-restore` | Passed backup creation/validation, replacement of all three PVC UIDs, endpoint reconnection and restored fixture verification on all three pods. |
 
-Every actual invocation must include:
+The execution used daemon source `ec64877a`, immutable ARM64 and multiarch
+local-registry daemon digests, an immutable ARM64 provider-emulator digest, and
+immutable multiarch MinIO helper digests. The Compose restart and k3d
+backup/restore runs additionally used validated hermetic release bundles.
 
-1. a daemon image referenced by immutable digest;
-2. a provider image digest where the scenario uses the emulator;
-3. a dedicated artifact root;
-4. the harness source revision and resolved-scenario checksum;
-5. cleanup/retention intent;
-6. `--confirm-destructive` supplied only after approval.
+All ten retained redaction scans passed. Every environment driver deletion and
+absence check completed with zero remaining test clusters, containers, networks
+or volumes. No Commonfolio container or unrelated pre-existing Docker resource
+was modified.
 
-Dry-run evidence is recorded in
-`mycel-lab/tests/reliability/baselines/semantic-refactoring-phase-0-operational-dry-run-v1.json`.
-It is not correctness, recovery or performance evidence.
+### Non-blocking findings
+
+- The indexed scaling run reached the 1,000-record point but exhausted its
+  twelve-minute setup budget at 3,000 records. Both scaling runs had
+  one-client samples expire their measurement budgets; eight-client samples
+  completed where reached. These are development-host observations only.
+- Scaling logical inference-resource cleanup returned `FailedPrecondition`
+  after measurement. Compose project deletion and the independent absence
+  checks still removed and verified all temporary infrastructure.
+- Operational discovery exposed harness defects in deletion thresholds,
+  post-restart endpoint settling, local multiarch provenance and k3d digest
+  imports. The fixes and regression coverage were committed on
+  `refactor_semantic`; affected correctness and recovery scenarios passed on
+  rerun.
+
+The canonical report is
+`mycel-lab/tests/reliability/baselines/semantic-refactoring-phase-0-operational-execution-v1.json`.
+It records the exact source revisions, image and release-bundle digests,
+resolved-scenario checksums, report SHA-256 values, findings and cleanup state.
+Raw sanitized artifacts remain retained under the dedicated local
+`mycel-lab/artifacts/phase0-operational/` root.
 
 ## Accepted deferred work
 
@@ -109,8 +135,12 @@ phases have not introduced the corresponding production boundary:
 
 ## Exit decision
 
-Phase 0 is **not yet approved for exit**. The only mandatory remaining tranche is
-actual digest-pinned operational baseline execution and review. Once those
-reports are checked in and show no acknowledged-data loss, authorization leak,
-recovery violation or unredacted artifact, this document can be amended to
-**approved**, after which Phase 1 may begin.
+Phase 0 is **approved for exit**. The digest-pinned operational reports show no
+acknowledged-data loss, authorization violation, recovery violation or
+unredacted artifact. The scaling and logical resource-cleanup observations above
+are retained as non-blocking development findings and do not establish release
+performance or capacity claims.
+
+Phase 1 may begin from the reviewed contracts and evidence. Later release
+qualification must still satisfy the pinned AMD64, ARM64 and distributed
+performance/correctness gates in Technical Design Baseline 2.0.
