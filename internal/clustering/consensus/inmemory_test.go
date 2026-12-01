@@ -172,6 +172,43 @@ func TestInMemoryRaftGroupElectsLeaderAndCommits(t *testing.T) {
 	}
 }
 
+func TestRaftStopReleasesPendingProposal(t *testing.T) {
+	cluster := newMemoryCluster(t)
+	defer cluster.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := WaitUntil(ctx, 5*time.Millisecond, func() bool { return cluster.leader() != nil }); err != nil {
+		t.Fatal(err)
+	}
+	leader := cluster.leader()
+	cluster.transport.unregister(leader.nodeID) // Can't reach apply; no new quorum replies.
+	proposalCtx, stopProposal := context.WithCancel(context.Background())
+	defer stopProposal()
+	cmd := NewCommand(CommandScopeSystem, wal.RecordType("system.test"), []byte(`{"ok":true}`), "waiting-on-apply")
+	result := make(chan error, 1)
+	go func() {
+		_, err := leader.Propose(proposalCtx, cmd)
+		result <- err
+	}()
+	if err := WaitUntil(ctx, time.Millisecond, func() bool {
+		leader.mu.Lock()
+		defer leader.mu.Unlock()
+		timing := leader.proposalTimings[cmd.CommandID]
+		return timing != nil && timing.NodePropose > 0
+	}); err != nil {
+		t.Fatalf("proposal never reached the apply wait: %v", err)
+	}
+	leader.Stop()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("proposal returned %v after stop, want cancellation", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("stopped group stranded proposal even though the caller stayed live")
+	}
+}
+
 func TestInMemoryRaftGroupRecoversAfterOneNodeStopped(t *testing.T) {
 	cluster := newMemoryCluster(t)
 	defer cluster.close()
