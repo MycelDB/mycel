@@ -933,6 +933,39 @@ func TestMycelFilePhysicalSearchIndexBindingIsolationAndTombstone(t *testing.T) 
 	}
 }
 
+func BenchmarkLegacyCosineScan10000x768(b *testing.B) {
+	const (
+		population = 10_000
+		dimensions = 768
+	)
+	query := make([]float64, dimensions)
+	vectors := make([][]float64, population)
+	for dimension := range query {
+		query[dimension] = float64((dimension%31)+1) / 31
+	}
+	for index := range vectors {
+		vector := make([]float64, dimensions)
+		for dimension := range vector {
+			vector[dimension] = float64(((index+1)*(dimension+3))%97) / 97
+		}
+		vectors[index] = vector
+	}
+	b.ReportAllocs()
+	b.SetBytes(population * dimensions * 8)
+	var sink float64
+	b.ResetTimer()
+	for iteration := 0; iteration < b.N; iteration++ {
+		total := 0.0
+		for _, vector := range vectors {
+			total += cosine(query, vector)
+		}
+		sink = total
+	}
+	legacyCosineBenchmarkSink = sink
+}
+
+var legacyCosineBenchmarkSink float64
+
 func TestMycelFilePhysicalSearchIndexMissingFailsClosedAndBoundedRebuild(t *testing.T) {
 	ctx := context.Background()
 	backend := MycelFileBackend{GraphsDir: filepath.Join(t.TempDir(), "graphs")}
