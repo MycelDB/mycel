@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"go.etcd.io/raft/v3"
 	raftpb "go.etcd.io/raft/v3/raftpb"
 )
@@ -130,6 +131,7 @@ type Group struct {
 	waiters              map[string]chan proposalOutcome
 	readSeq              uint64
 	readinessGeneration  uint64
+	restoringSnapshot    bool
 	readWaiters          map[string]chan readIndexOutcome
 	readDiagnostics      ReadDiagnostics
 	applyFailure         error
@@ -609,10 +611,36 @@ func (g *Group) ReadDiagnostics() ReadDiagnostics {
 }
 
 func (g *Group) LinearizableRead(ctx context.Context) (ReadBarrierResult, error) {
+	return g.linearizableRead(ctx, true)
+}
+
+// LinearizableReplicaRead asks the Raft leader for a fresh quorum ReadIndex
+// via the local group, then waits for that index to apply locally. Unlike
+// LinearizableRead, it expressly supports replicas; existing leader-only
+// callers retain their routing and error behavior.
+func (g *Group) LinearizableReplicaRead(ctx context.Context) (ReadBarrierResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ReadBarrierResult{}, err
 	}
-	readCtx, ch, err := g.beginReadIndex(ctx)
+	view := g.ReadinessState()
+	if view.Unusable {
+		return ReadBarrierResult{}, ErrReadinessRouteChanged
+	}
+	barrier, err := g.linearizableRead(ctx, false)
+	if err != nil {
+		return ReadBarrierResult{}, err
+	}
+	if view.Unusable || barrier.Index == 0 || barrier.Term != view.Term || g.ReadinessState() != view {
+		return ReadBarrierResult{}, ErrReadinessRouteChanged
+	}
+	return barrier, ctx.Err()
+}
+
+func (g *Group) linearizableRead(ctx context.Context, requireLeader bool) (ReadBarrierResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ReadBarrierResult{}, err
+	}
+	readCtx, ch, err := g.beginReadIndex(requireLeader)
 	if err != nil {
 		return ReadBarrierResult{}, err
 	}
@@ -669,7 +697,7 @@ func (g *Group) WaitApplied(ctx context.Context, index uint64) error {
 	return err
 }
 
-func (g *Group) beginReadIndex(ctx context.Context) (string, chan readIndexOutcome, error) {
+func (g *Group) beginReadIndex(requireLeader bool) (string, chan readIndexOutcome, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.readDiagnostics.ReadIndexAttempts++
@@ -682,14 +710,26 @@ func (g *Group) beginReadIndex(ctx context.Context) (string, chan readIndexOutco
 		slog.Default().Warn("raft read-index failed", "group_id", string(g.id), "local_node_id", uint64(g.nodeID), "leader_node_id", uint64(g.leader), "reason", g.readDiagnostics.LastFailureReason)
 		return "", nil, ErrNoLeader
 	}
-	if g.leader != g.nodeID {
+	if requireLeader && g.leader != g.nodeID {
 		err := fmt.Errorf("%w: leader is %d", ErrNotLeader, g.leader)
 		g.recordReadFailureLocked(err)
 		slog.Default().Warn("raft read-index failed", "group_id", string(g.id), "local_node_id", uint64(g.nodeID), "leader_node_id", uint64(g.leader), "reason", g.readDiagnostics.LastFailureReason)
 		return "", nil, err
 	}
-	g.readSeq++
-	readCtx := fmt.Sprintf("read-%d-%d", g.nodeID, g.readSeq)
+	var readCtx string
+	if requireLeader {
+		g.readSeq++
+		readCtx = fmt.Sprintf("read-%d-%d", g.nodeID, g.readSeq)
+	} else {
+		// A peer response can outlive this process. Do not reuse a request
+		// context after a follower restarts in the same Raft term.
+		nonce, err := uuid.NewRandom()
+		if err != nil {
+			g.recordReadFailureLocked(err)
+			return "", nil, err
+		}
+		readCtx = "replica-read-" + nonce.String()
+	}
 	ch := make(chan readIndexOutcome, 1)
 	g.readWaiters[readCtx] = ch
 	return readCtx, ch, nil
@@ -787,6 +827,10 @@ func (g *Group) processReady(rd raft.Ready) bool {
 		}
 	}
 	if !raft.IsEmptySnap(rd.Snapshot) {
+		g.mu.Lock()
+		g.restoringSnapshot = true
+		g.readinessGeneration++
+		g.mu.Unlock()
 		if err := g.storage.ApplySnapshot(rd.Snapshot); err != nil {
 			g.fail(err)
 			return false
@@ -795,8 +839,11 @@ func (g *Group) processReady(rd raft.Ready) bool {
 			g.fail(err)
 			return false
 		}
-		g.invalidateReadiness()
 		g.markApplied(rd.Snapshot.Metadata.Index)
+		g.mu.Lock()
+		g.restoringSnapshot = false
+		g.readinessGeneration++
+		g.mu.Unlock()
 	}
 	// Persist entries before HardState. If appending fails, writing a commit
 	// index first would leave durable metadata referring to entries that are not

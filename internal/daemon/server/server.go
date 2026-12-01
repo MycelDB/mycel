@@ -249,7 +249,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
 		sessionAPI.WithGraphWriteRouteProvider(provider)
 	}
-	transactionAPI := clientapi.NewTransactionService(cfg.SessionManager, cfg.GraphManager, cfg.SpaceManager).WithClientRequestRouter(clientRouter)
+	transactionAPI := clientapi.NewTransactionService(cfg.SessionManager, cfg.GraphManager, cfg.SpaceManager).
+		WithClientRequestRouter(clientRouter).
+		WithCommitOutcomeCallerValidator(commitOutcomeCallerValidator(cfg))
 	graphAPI := clientapi.NewGraphService(cfg.SessionManager, cfg.GraphManager, cfg.BlobManager).WithSpaceManager(cfg.SpaceManager).WithLogger(cfg.Logger).WithClientRequestRouter(clientRouter)
 	queryEngine := queryengine.New(queryengine.Ports{
 		Entities:           cfg.GraphManager,
@@ -361,6 +363,7 @@ func defaultQuiesceReadOnlyMethods() map[string]bool {
 		clientv1.MetadataCatalogService_ListTags_FullMethodName:            true,
 		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:   true,
 		clientv1.TransactionService_GetTransaction_FullMethodName:          true,
+		clientv1.TransactionService_GetCommitOutcome_FullMethodName:        true,
 		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:        true,
 		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName:   true,
 		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:       true,

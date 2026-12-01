@@ -29,7 +29,7 @@ var ErrReadinessRouteChanged = errors.New("raft readiness route or voter configu
 func (g *Group) ReadinessState() ReadinessState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return ReadinessState{Leader: g.leader, Term: g.term, Generation: g.readinessGeneration, Unusable: g.applyFailure != nil || g.ctx.Err() != nil}
+	return ReadinessState{Leader: g.leader, Term: g.term, Generation: g.readinessGeneration, Unusable: g.restoringSnapshot || g.applyFailure != nil || g.ctx.Err() != nil}
 }
 
 func (g *Group) invalidateReadiness() {
