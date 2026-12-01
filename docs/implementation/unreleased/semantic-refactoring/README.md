@@ -15,7 +15,7 @@ reopen Gates 1–12.
 | Current daemon/package inventory | Complete | [`current-architecture-inventory.md`](current-architecture-inventory.md) |
 | Console ownership/sensitive fixture inventory | Complete | `mycel-console/docs/implementation_plans/semantic_refactoring_phase_0_inventory.md` |
 | Lab suites/provenance/replacement-ID inventory | Complete | `mycel-lab/docs/implementation/semantic-refactoring-phase-0-inventory.md` |
-| Baseline performance and restart/failover/backup reports | Partial | Checked-in ARM64 development microbenchmarks cover legacy graph-open/scan, lexical, vector scoring and hybrid fusion; daemon end-to-end, restart, failover and backup/restore require pinned images and destructive-run approval |
+| Baseline performance and restart/failover/backup reports | Partial | Checked-in ARM64 development microbenchmarks cover legacy graph-open/scan, lexical, vector scoring and hybrid fusion; all operational suites pass dry-run/redaction validation, but actual daemon restart, failover and backup/restore still require pinned images and destructive-run approval |
 | Architecture import-boundary golden/test | Complete | `internal/architecture/semantic_imports_test.go` and its checked-in cross-zone edge golden |
 | Deterministic target reference datasets | Complete | Float32 conversion and edge cases, normalization boundaries, maximum dimensions, exact metrics/ties, BM25/BM25F, Boolean/phrase, graph filtering, RRF, structural GQL `SEARCH`, cache/resource limits and coverage-policy boundaries are checked in under `internal/search/reference/testdata` |
 | Reusable disabled-by-default fault injection | Complete for Phase 0 | `internal/runtime/faultinject` is instance-scoped and tested; current vector append/sync/local-manifest and inference attempt/start/terminal boundaries are wired, while new transaction/snapshot boundaries activate in their owning phases |
@@ -24,7 +24,7 @@ reopen Gates 1–12.
 | Error-reason and capability registries | Complete | `mycel-api/docs/semantic-refactoring/error-reason-registry.json` and `capability-registry.json` |
 | Compatibility/common-operation/introspection fixtures | Complete | `mycel-api/docs/semantic-refactoring/client-operability-contract.json` plus API validation script |
 | Benchmark dataset/runner manifests | Complete | `mycel-lab/tests/reliability/benchmarks/semantic-refactoring-qualification-v1.json` pins four profiles, deterministic dataset identities/checksums, seeds, protocol, provenance and regression gates |
-| Phase 0 exit review | Pending | All six reports and mandatory correctness gates |
+| Phase 0 exit review | Blocked | [`phase-0-exit-review.md`](phase-0-exit-review.md) records the reviewed snapshot and the remaining approved operational execution gate |
 
 ## Baseline rules
 
