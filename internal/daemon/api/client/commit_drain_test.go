@@ -4,8 +4,12 @@ import "testing"
 
 func TestCommitDrainWaitsForAlreadyAdmittedHandlers(t *testing.T) {
 	svc := &TransactionService{}
-	if !svc.commitDrain.enter() || !svc.commitDrain.enter() {
-		t.Fatal("commit admission closed before drain")
+	// Admit two separate commits so the drain must wait for both to leave.
+	if !svc.commitDrain.enter() {
+		t.Fatal("first commit was not admitted before drain")
+	}
+	if !svc.commitDrain.enter() {
+		t.Fatal("second commit was not admitted before drain")
 	}
 	done := svc.BeginCommitDrain()
 	if svc.commitDrain.enter() || done != svc.BeginCommitDrain() {
