@@ -37,8 +37,10 @@ type Service struct {
 	ClusterBackupProvider   ClusterBackupProvider
 	ActivityEmitter         ActivityEmitter
 
-	forwardMu          sync.Mutex
-	forwardDiagnostics ForwardClientDiagnostics
+	verifyReadiness     func(context.Context, consensus.ReadinessProofRequest) error
+	readinessProofSlots chan struct{}
+	forwardMu           sync.Mutex
+	forwardDiagnostics  ForwardClientDiagnostics
 }
 
 func NewService(identity model.NodeIdentity, state model.NodeState, registry *topology.Registry) *Service {
