@@ -8,6 +8,8 @@ Proposed for the coordinated `refactor_semantic` branches of:
 - `mycel`
 - `mycel-go-sdk`
 - `mycel-rust-sdk`
+- `mycel-console`
+- `mycel-lab`
 
 The authoritative architecture is
 [`docs/design/semantic-refactoring.md`](../../design/semantic-refactoring.md),
@@ -42,6 +44,13 @@ contracts.
   reuses the inference profiles, grants, credential, endpoint, authorization,
   budget, and sanitized-attempt foundations without merging procedure execution
   state into retrieval storage.
+- `mycel-console` remains a version-pinned operator client through the Rust SDK
+  and a narrow Tauri bridge; it gains no Console-only daemon authority. New React
+  work follows its feature-owned API/model/controller boundaries and Playwright
+  belongs there.
+- `mycel-lab` remains the deterministic Compose/k3d reliability and benchmark
+  harness. Existing semantic suites are migrated to replacement contracts rather
+  than treated as reusable qualification evidence.
 
 ## Delivery rules
 
@@ -49,7 +58,8 @@ contracts.
    branch.
 2. The contract order for every public tranche is:
    `mycel-api` -> generated daemon bindings -> daemon core and adapters -> Go
-   SDK -> Rust SDK -> cross-repository acceptance tests.
+   SDK -> Rust SDK -> Mycel Console Tauri/UI -> Mycel Lab and cross-repository
+   acceptance tests.
 3. Generated protobuf bindings are never hand-edited.
 4. New service definitions may land before their implementation, but the daemon
    must not register the service until every advertised method is functional.
@@ -151,6 +161,29 @@ helpers for the replacement catalog, embedding-set, derived-data, typed
 retrieval, index, inference-control, managed-maintenance, and Search Profile
 services. Old semantic helpers are removed only in the removal phase.
 
+### `mycel-console`
+
+The Console pins an exact local `mycel-rust-sdk` contract in
+`src-tauri/Cargo.toml` and hard-codes matching compatibility metadata. Its Tauri
+bridge currently owns legacy `semantic.rs`, `semantic_maintenance.rs`,
+`lexical.rs`, inference and schema adapters; React types and routes expose
+Semantic Rules, Vector Stores and separate lexical/direct-semantic search. GQL
+execution sends no parameters, many commands reduce SDK failures to strings,
+legacy graph revisions use JavaScript numbers, semantic capabilities/roles are
+hard-coded, and no Playwright harness exists. Replacement work must preserve
+write-only secrets/raw vectors, opaque revisions, structured errors, capability
+scope and explicit confirmation workflows while removing old semantic routes.
+
+### `mycel-lab`
+
+Mycel Lab is a Go reliability/benchmark harness pinned to a released Go SDK and
+contains extensive legacy semantic graph-index suites, provider emulators,
+Compose/k3d environments and artifact-safety controls. Those scenarios currently
+provision semantic rules/indexes and invoke old semantic/search/maintenance APIs.
+They must be migrated to exact replacement API/SDK/image identities, retain
+fail-closed redaction and destructive-run approval, and produce new evidence;
+old passes do not qualify this refactor.
+
 ## Dependency and ownership direction
 
 The target dependency direction is:
@@ -177,6 +210,9 @@ Raft command and partition routing
                     |
                     v
  daemon gRPC adapters and SDKs
+          /                     \
+ Mycel Console             Mycel Lab actors
+ operator workflows        acceptance/qualification
 ```
 
 The exact package layout may evolve after ADR review, but ownership should
@@ -273,12 +309,14 @@ Public requests expose logical IDs and revision tokens only. They never expose
 vector slots, segment-local document IDs, local filesystem paths, credentials,
 or provider response bodies.
 
-The replacement vector API accepts either natural-language text resolved through
-a pinned authorized inference profile or a caller-supplied vector with an
-explicit compatible embedding type. Contracts define precedence when both are
-present. Managed query embedding, managed stored-embedding generation, external
-publication, and caller-supplied typed vectors all publish or execute through the
-same type, authorization, budget, provenance, and error contracts.
+Each replacement vector retrieval path accepts exactly one query input through a
+protobuf `oneof`: natural-language text resolved through a pinned authorized
+inference profile, or a caller-supplied vector with an explicit compatible
+embedding type. A path never accepts both and has no precedence rule; Search
+Profiles may bind different exclusive inputs to different paths. Managed query
+embedding, managed stored-embedding generation, external publication, and caller-
+supplied typed vectors all publish or execute through the same type,
+authorization, budget, provenance, and error contracts.
 
 Target services remain in the existing `v1` packages for this pre-product
 breaking cutover. They use authoritative `*_id` foreign references; keys and
@@ -307,6 +345,24 @@ unknown reasons, and expose explicit retry disposition; they automatically retry
 only the same stable request/attempt identity. Explicitly permitted partial or
 degraded success carries typed per-path status. A mandatory-path failure is an
 RPC error.
+
+An authenticated compatibility response available without cluster-admin
+authority reports daemon build, API contract ID, enabled feature-contract
+versions, GQL retrieval-extension version and planner/resource-policy version.
+A checked-in machine-readable capability registry assigns stable names and
+scopes to every target action, distinguishes read/manage/apply authority, and
+contains no target `semantic.*` capability. SDKs expose both compatibility and
+effective-capability helpers; Console fails closed before mutation if its exact
+required contract is absent.
+
+Versioned-resource APIs include typed parameter definitions, lifecycle and
+activation/readiness, validation diagnostics, resolved dependency versions and
+fingerprints, and bounded usage references. Retirement, generation, build,
+reconciliation, maintenance and storage actions share reconnectable operation
+IDs, states, bounded progress, cancellation, resumable watch cursors, sanitized
+terminal errors and revision evidence. Credential values are write-only; query
+text, secret drafts and raw vectors are excluded from operation metadata,
+continuation tokens, logs and diagnostics.
 
 Persisted retrieval state is classified as authoritative, rebuildable derived,
 or ambiguous legacy state. Authoritative data is never silently deleted/reset or
@@ -341,11 +397,41 @@ For every phase that changes protobufs:
    - add Go and Rust helpers, typed builders, pagination, error helpers, and
      examples;
    - remove no old helper before the replacement path is complete.
-5. **Acceptance PR or commit**
-   - run a live daemon through both SDKs for the new contract;
-   - record the exact API and daemon commits used.
+5. **Mycel Console PR**
+   - update the exact Rust SDK/API compatibility pin and Tauri typed adapter;
+   - add feature-owned React API/model/controller/UI work and tests without
+     expanding `src/services/adminService.ts`;
+   - expose no mutation before compatibility and effective-capability checks
+     pass.
+6. **Mycel Lab acceptance PR or commit**
+   - run a live daemon through both SDKs and the applicable Console workflow;
+   - update exact source/image/config identities and replacement scenarios;
+   - record the exact API, daemon, SDK and Console commits used.
 
 No repository should publish a release from the middle of a PR train.
+
+## Mycel Console and Mycel Lab adoption tranches
+
+These are phase-exit requirements, not optional post-refactor polish. Console
+work follows `mycel-console/docs/guidelines/react_coding_guidelines.md`, keeps
+Tauri as a thin SDK adapter, and does not commit generated API/SDK bindings,
+`node_modules`, `dist`, or `src-tauri/target`. Lab work pins exact source or
+image digests and retains only redacted artifacts.
+
+| Backend phase | Mycel Console tranche | Mycel Lab tranche |
+|---|---|---|
+| 0 | Inventory legacy commands/routes/types/capabilities and compatibility assumptions; add sanitized UI fixtures for target revisions, errors, evidence and operations. | Inventory semantic suites, Compose/k3d manifests, provider emulators, SDK pins and artifact contracts; freeze replacement scenario IDs and baseline provenance. |
+| 1 | No target mutation UI; consume revision fixtures only. | Add transaction/journal crash and leader-change fixtures through daemon test hooks where applicable. |
+| 2 | Add bootstrap compatibility check, string/opaque `DomainRevision`, structured SDK/Tauri/TypeScript errors, effective-capability model and safe sensitive-input primitives. | Add compatibility/capability/error assertions and reject mismatched API/SDK/daemon combinations. |
+| 3 | Replace legacy Semantic Rules/Intelligence Access editors with feature-owned embedding type/definition, analyzer, index, Search Profile, schema plan/apply and inference resource/version editors, including usage references and write-only credential flows. | Provision/version/retire catalog and inference resources and exercise schema conflict/usage fencing. |
+| 4 | Add embedding-set upload/resume/finalize/inspect/export/delete workflows, external publication diagnostics and destructive confirmation. | Exercise managed/external generation, resumable publication, failover, snapshot/restore and set atomicity. |
+| 5–6 | Add exact and ANN vector retrieval/explain, index generation/readiness, coverage/security/fallback evidence, cursor lifecycle and maintenance progress/cancel/reconnect views. | Exercise mixed-ACL fail-closed behavior, authorization races, exact fallback limits, ANN recall, generation rebuild and cursor/provider non-reinvocation. |
+| 7–8 | Add analyzer/index lifecycle and lexical retrieval/explain with revision/statistics/coverage evidence; retire separate legacy lexical command models as replacement paths qualify. | Exercise lexical flush/merge/recovery equivalence, catch-up bounds, historical deletion and three-node rebuild. |
+| 9 | Add typed GQL parameters/vectors, structural `SEARCH`, explain/limits and planner/resource-policy compatibility; remove `SEMANTIC_SIMILAR` usage. | Run GQL grammar/parameter/error/resource-limit and cache-invalidation scenarios against exact contract revisions. |
+| 10 | Add Search Profile binding/explain/execute, fusion/projection/provenance and managed-query-embedding UX without persisting query text or vectors. | Exercise profile version pinning, hybrid evidence, budget/failure accounting and rare-event datasets. |
+| 11 | Add managed generation/reconciliation/retirement/rebuild and storage inspect/plan/apply operation views with digest-bound confirmation, reconnect and cancellation. | Own destructive Compose/k3d migration/reset/backup/restore, interrupted operation and security-erasure scenarios. |
+| 12 | Remove old semantic/lexical routes, capabilities, types, commands and compatibility line after replacement qualification; archive the approved removal ledger/report. | Remove legacy scenario code/config and prove old symbols/contracts/images are absent. |
+| 13 | Run Playwright component/live-daemon suites, accessibility checks, redaction checks and exact compatibility release checks. | Run pinned AMD64/ARM64/three-node qualification, durability/disruption suites and publish the release evidence manifest. |
 
 ## Phase 0 — Baseline, inventories, and architecture decisions
 
@@ -399,6 +485,16 @@ contracts, security, and recovery. No production behavior changes.
       orientation, stable tie ordering, and scalar/SIMD cross-platform tolerance;
   12. GQL retrieval syntax, plan-cache binding, resource budgets, and benchmark
       environments.
+- Freeze the authenticated compatibility response schema, feature-contract
+  version identifiers, machine-readable capability registry, common operation
+  envelope/watch cursor and versioned-resource introspection conventions.
+- In `mycel-console`, inventory every legacy semantic/lexical command, type,
+  route, capability, compatibility pin and persistence surface; check in
+  sanitized target fixtures for opaque revisions, structured errors, evidence,
+  operations and write-only inputs.
+- In `mycel-lab`, inventory every semantic suite/manifests/provider emulator,
+  record current API/daemon/SDK/image provenance, and assign replacement scenario
+  IDs without accepting old pass/fail history as target evidence.
 
 ### Decision deadlines
 
@@ -425,22 +521,25 @@ weights remain implementation/qualification work within the accepted contracts.
 - Existing unit and integration suites remain green.
 - Reference datasets produce checked-in deterministic expected results.
 - Fault-injection controls are themselves unit tested and disabled by default.
-- API descriptor/golden tests enforce the accepted service/RPC names, v1 package
-  placement, authoritative-ID references, `DomainRevision`, per-access-path
-  evidence and absence of target `Semantic*`/`IntelligenceAccess*` symbols.
-- A checked-in error-reason registry and tests enforce unique stable reasons,
-  `myceldb.io` domains, gRPC mappings, bounded/redacted details and SDK-preserved
-  unknown reasons. Storage-plan tests enforce digest freshness and confirmation.
+- Check in a target API descriptor manifest/golden specification for the accepted
+  service/RPC names, v1 package placement, authoritative-ID references,
+  `DomainRevision`, per-access-path evidence and final absence of target
+  `Semantic*`/`IntelligenceAccess*` symbols. Executable descriptor assertions
+  land with the owning API phases and the final absence assertion lands in
+  Phase 12.
+- Check in the error-reason registry and validate uniqueness, `myceldb.io`
+  domains, intended gRPC mappings, bounded/redacted detail schemas and unknown-
+  reason preservation requirements. Adapter/SDK and storage-plan behavior tests
+  land with the owning phases.
 - Numerical golden datasets cover Float32 conversion, `NONE`/`UNIT_L2`, the
   `1e-4` norm boundary, zero/signed-zero/subnormal/maximum values, cancellation,
   all metrics, inclusive thresholds, stable logical-ID ties, maximum dimensions,
   and canonical scalar expected scores/order.
-- GQL grammar/AST goldens cover direct lexical, vector text, typed-vector and
-  profile `SEARCH`, `SCORE`/`RANK`/`EVIDENCE`, default ordering, forbidden
-  mutations and removal of `SEMANTIC_SIMILAR` fallback. Plan-cache tests cover
-  every key component/exclusion, active-version changes, reauthorization and
-  bounded LRU/TTL behavior. Resource-limit fixtures hit every default and hard
-  ceiling without relying on page size.
+- Check in GQL grammar/AST contract fixtures for direct lexical, vector text,
+  typed-vector and profile `SEARCH`, `SCORE`/`RANK`/`EVIDENCE`, default ordering,
+  forbidden mutations and removal of `SEMANTIC_SIMILAR` fallback. Check in plan-
+  cache key/invalidation vectors and resource-limit boundary fixtures; executable
+  parser/cache/budget tests land in Phase 9.
 - Benchmark manifests pin the four accepted runner profiles, dataset checksums,
   seeds, concurrency, warm-up/measurement duration and regression calculation.
 - Gate 3 fixtures enforce that undeclared permissive fields do not silently
@@ -448,6 +547,11 @@ weights remain implementation/qualification work within the accepted contracts.
   declared stable `FieldID` is explicit.
 - Baseline benchmark output records commit, seed, hardware, OS, Go version, and
   cache state.
+- Console fixture tests prove 64-bit revisions remain opaque strings, unknown
+  structured error reasons survive mapping, and credentials/query vectors/query
+  text cannot enter persisted state or serialized diagnostics.
+- Lab baseline manifests record exact source, API, SDK, image, configuration and
+  dataset identities and reject missing or floating provenance.
 
 ### Migration/reset
 
@@ -456,8 +560,9 @@ None.
 ### Operational checkpoint
 
 The current daemon starts and serves the unchanged API. All twelve architecture
-gates and the baseline reports are reviewed before Phase 1 begins; later phases
-implement and qualify the accepted contracts at the deadlines above.
+gates and the six-repository baseline reports are reviewed before Phase 1 begins;
+later phases implement and qualify the accepted contracts at the deadlines
+above.
 
 ## Phase 1 — Authoritative commit, revision, and journal foundation
 
@@ -543,12 +648,18 @@ commit coordinator between independently authoritative stores.
 
 ### Migration/reset
 
-- Existing graph stores bootstrap one committed watermark equal to their current
-  durable revision.
-- Existing graph journal entries are imported as graph-only `ChangeBatch`
-  records or conservatively marked as requiring derived rebuild.
-- If bootstrap evidence is inconsistent, startup fails with an explicit backup
-  or reset instruction; it never guesses a watermark.
+- Never copy a legacy Raft index or Raft-derived public revision into
+  `DomainRevision`. If the existing journal proves a complete ordered sequence
+  of committed graph transactions, import that sequence deterministically into
+  new domain revisions and persist the migration mapping for diagnostics only.
+  Otherwise compact the certified current graph state into one explicit initial
+  domain transaction/revision and mark every derived consumer for rebuild.
+- Import existing graph journal entries as graph-only `ChangeBatch` records only
+  when their committed order and data correspondence are provable; otherwise
+  retain the bootstrap snapshot plus an explicit rebuild boundary. Invalidate
+  legacy data-revision/page/cursor tokens at cutover.
+- If graph, journal or revision evidence is inconsistent, startup fails with an
+  explicit backup, mapping or reset instruction; it never guesses a watermark.
 
 ### Operational checkpoint
 
@@ -563,6 +674,23 @@ search APIs.
 Establish the revision semantics needed by derived publication and snapshot
 search. Add generic dependency and freshness machinery without replacing the
 current semantic API yet.
+
+### `mycel-api` and generated bindings
+
+- Add common `DomainRevision` (consistency-domain ID plus committed-transaction
+  revision), latest/exact/minimum/read-only-transaction read context, opaque
+  authorization-revision token, read-security evidence, source-snapshot,
+  freshness, and precondition messages needed by later services. Add target
+  data-revision fields while legacy public Raft-index fields remain explicitly
+  transitional until their cutover; raw indexes remain admin diagnostics.
+- Add the authenticated server-compatibility response and common long-running
+  operation/status/progress/watch-cursor messages. Check in the initial
+  machine-readable target capability registry and structured error detail/retry
+  disposition contract.
+- Land the source protobuf first, regenerate daemon/Go/Rust bindings with the
+  repository scripts, and do not register a derived-data service yet. Clients
+  never request historical security state or compare authorization tokens
+  numerically.
 
 ### Daemon work
 
@@ -608,6 +736,10 @@ current semantic API yet.
   `internal/derived`.
 - Implement reverse dependency lookup and same-entity dependency compilation
   from schema.
+- Implement explicit dynamic cross-entity dependency registration plus
+  collection selectors that track membership and relevant member fields,
+  including members added after the prior publication. Bound fan-out and fail
+  publication rather than creating an uncertifiable dependency graph.
 - Apply dependency invalidation in the same authoritative commit as the source
   graph/catalog mutation and journal it.
 - Implement transitive `MISSING`, `CURRENT`, `STALE`, and `INVALID` evaluation.
@@ -615,20 +747,20 @@ current semantic API yet.
   regardless of index lag or historical data revision; ordinary deletion obeys
   MVCC visibility at the selected data revision.
 - Reject derivation cycles while allowing ordinary graph cycles.
-- For read-write graph transactions, return a typed unsupported-search error
-  until a private search overlay exists. Never silently search only committed
-  state.
+- Preserve bounded private-overlay behavior for pure graph operations. Reject
+  every retrieval-backed operation in every read-write transaction, including an
+  empty overlay, with `TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED` before index,
+  vector, provider-budget or graph-mutation effects. Never silently search only
+  committed state.
 
-### API and SDK work
+### SDKs
 
-- Add common `DomainRevision` (consistency-domain ID plus committed-transaction
-  revision), latest/exact/minimum/read-only-transaction read-context, opaque
-  authorization-revision-token, read-security evidence, source-snapshot,
-  freshness, and precondition messages needed by later services. Replace target
-  API uses of public Raft indexes with data revisions; raw Raft indexes remain
-  explicit admin diagnostics. Clients never request historical security state or
-  compare authorization tokens numerically.
-- Regenerate all bindings. Do not register a derived-data service yet.
+- Expose the generated `DomainRevision`, read-context and opaque authorization-
+  evidence types plus builders that do not numerically interpret authorization
+  tokens. No derived-data client is exposed until the service is registered.
+- Expose compatibility, effective-capability, common-operation and structured-
+  error helpers without message parsing, numeric revision coercion or automatic
+  mutation retry.
 
 ### Tests
 
@@ -655,6 +787,9 @@ current semantic API yet.
 - Change-away-and-back advances monotonic revisions; unrelated-principal changes
   do not invalidate the caller.
 - Minimum-revision follower reads route, wait, or fail explicitly.
+- Compatibility mismatch, missing feature-contract version, unknown error reason,
+  common-operation cursor resumption and capability scope fixtures round-trip
+  through generated daemon, Go SDK, Rust SDK and Console mappings.
 
 ### Migration/reset
 
@@ -675,7 +810,9 @@ current semantic API yet.
 
 Existing graph and search APIs remain functional. New revision and freshness
 state survives Raft replay and snapshots, but no old semantic resource is
-removed.
+removed. The Console can connect only through its exact compatibility line,
+represents revisions opaquely and renders structured failures without enabling
+new target mutations.
 
 ## Phase 3 — Schema planning and embedding/analyzer catalogs
 
@@ -710,6 +847,10 @@ required yet.
   dependency diagnostics, ambiguity diagnostics, and destructive-change
   diagnostics.
 - Add usage-inspection methods needed before retirement/deletion.
+- For every versioned resource, expose typed parameter definitions, resolved
+  dependency/version identities and fingerprints, lifecycle/activation/readiness,
+  validation diagnostics and bounded usage references. Bind each RPC/action to
+  the target capability registry and common operation envelope.
 
 ### Daemon
 
@@ -769,6 +910,9 @@ required yet.
   usage-claim/operation watchers, schema plan/apply helpers, and inference-
   profile/endpoint/grant/budget administration helpers.
 - Add typed lifecycle enums and opaque-etag optimistic preconditions.
+- Add introspection-driven editor models, effective-capability checks,
+  write-only credential requests and reconnectable common-operation watchers for
+  Console and other operator clients.
 
 ### Tests
 
@@ -793,6 +937,11 @@ required yet.
 - Parser/compiler golden tests for node, edge, payload, property, single, and
   multiple cardinality definitions.
 - Go and Rust SDK pagination and lifecycle tests against a live daemon.
+- Console controller/component tests cover version creation/activation,
+  dependency and usage rendering, stale schema plan conflicts, capability-gated
+  mutations and secret create/rotate forms that never receive the stored value.
+- Lab provisions, versions and retires catalog/inference resources, including
+  unavailable-partition and stale-schema-plan failures, with exact provenance.
 
 ### Migration/reset
 
@@ -813,9 +962,11 @@ required yet.
 
 ### Operational checkpoint
 
-New catalog, inference-control, and schema APIs are registered and usable.
-Existing semantic search and maintenance continue through the old stack until
-managed and external replacement paths are both functional.
+New catalog, inference-control, and schema APIs are registered and usable from
+both SDKs and the compatibility-pinned Console. Existing semantic search and
+maintenance continue through the old stack until managed and external
+replacement paths are both functional. Lab replacement catalog scenarios pass
+without legacy semantic resource provisioning.
 
 ## Phase 4 — Embedding sets and authoritative vector storage
 
@@ -887,6 +1038,9 @@ external workers, and caller uploads. Search indexes remain optional.
   recovery, and keep a replica unready until segment SHA-256, block checksums,
   transaction/vector-batch watermarks, and every committed mapping validate.
 - Implement compaction with pinned old mappings and conditional publication.
+- Add thin authenticated adapters and register `EmbeddingService` and
+  `DerivedDataService` only after every Phase 4 method, resumability contract and
+  structured failure is functional.
 
 ### SDKs
 
@@ -919,6 +1073,17 @@ external workers, and caller uploads. Search indexes remain optional.
   malformed-segment fuzzing; and scalar/SIMD cross-platform tolerance tests.
   Exact optimized Top-K must match exhaustive canonical identities/order.
 - Go/Rust large-batch ingestion and cancellation tests.
+- Console tests cover resumable upload/finalize/abort, external publication
+  preconditions, export, destructive delete confirmation and raw-vector buffers
+  that are never persisted, logged or included in command errors.
+- Lab replacement scenarios cover managed/external publication, leader failover
+  during BUILDING, bounded snapshot/rejoin and backup/restore with exact vector
+  digests.
+- Before Phase 5, run a controlled exact-scan and catch-up qualification over the
+  accepted vector dimensions/populations to confirm the coverage defaults for
+  pending vectors, full fallback population, authoritative bytes scanned,
+  working memory and wait duration. Any default adjustment stays within the
+  accepted hard ceilings and is recorded as an explicit design/plan update.
 
 ### Migration/reset
 
@@ -932,10 +1097,11 @@ external workers, and caller uploads. Search indexes remain optional.
 
 ### Operational checkpoint
 
-Applications and Mycel-managed workers can publish/read durable vectors through
-one authoritative contract. No provider call occurs inside graph commit or Raft
-apply. Existing semantic search remains available until replacement retrieval is
-complete.
+Applications, the Console and Mycel-managed workers can publish/read durable
+vectors through one authoritative contract. No provider call occurs inside graph
+commit or Raft apply. The pre-Phase-5 coverage-limit qualification and Lab
+publication/durability reports are reviewed. Existing semantic search remains
+available until replacement retrieval is complete.
 
 ## Phase 5 — Unified index catalog, maintenance, and exact vector retrieval
 
@@ -949,10 +1115,17 @@ policies, and exact vector retrieval with snapshot-complete behavior.
 - Add index definition/version lifecycle and local operation/status RPCs.
 - Add common `FreshnessPolicy`, `IndexCoveragePolicy`, and `AccuracyPolicy`
   enums plus explicit partial-result policy and bounded coverage-budget fields.
-- Add `RetrievalService.ExecuteRetrieval` and `ExplainRetrieval` requests using
-  one typed lexical/vector/composed retrieval specification. Accept natural-
-  language text with a resolved inference profile/definition, a caller-supplied
-  compatible typed vector, or both with explicit precedence/validation.
+- Add `RetrievalService.ExecuteRetrieval` and `ExplainRetrieval` with the initial
+  vector retrieval variant only. Each vector path uses a protobuf `oneof` and
+  accepts exactly one input: natural-language text with a resolved inference
+  profile/definition, or a caller-supplied compatible typed vector. Lexical and
+  composed variants are added only when they become functional in Phases 8 and
+  10; they are not advertised in Phase 5.
+- Add the initial `AdminRetrievalMaintenanceService` contract for index/vector
+  inspect, validate, rebuild, compact and cancel plus get/list/watch operation
+  monitoring. Distinguish replicated logical intent from node-local progress.
+- Land the source protos and regenerate daemon/Go/Rust bindings before dependent
+  implementation.
 - Responses report requested/served/visible `DomainRevision` values, current
   opaque authorization revision, requested/achieved policies, profile/version
   bindings, truncation/partial state and bounded execution statistics. Report
@@ -974,6 +1147,11 @@ policies, and exact vector retrieval with snapshot-complete behavior.
   scope and membership-policy fingerprint. Bind every index version/generation
   and candidate set to one population; index/Raft partitioning is never treated
   as authorization.
+- For mixed or fine-grained ACL populations, enumerate currently authorized
+  embedding/entity IDs first and score only those authoritative vectors through
+  the accepted bounded exact fallback. If its population/bytes/memory limits
+  cannot prove the requested result, fail closed with the stable security/
+  coverage reason; never search an unrestricted population and post-filter it.
 - Add a shared logical index catalog with immutable structural versions and
   replica-local generations. Keep a version PREPARING until every existing non-
   empty logical partition has at least one integrity/configuration/security-
@@ -983,8 +1161,10 @@ policies, and exact vector retrieval with snapshot-complete behavior.
 - Reuse `internal/projection` for definitions, desired frontiers, local claims,
   checkpoints, fencing, and validated artifact manifests.
 - Add a shared bounded storage-maintenance scheduler for index catch-up, builds,
-  merges, vector compaction, and later MVCC GC. Provider invocation and
-  automation use separate inference/automation concurrency and budget controls.
+  validation, rebuild, merges, vector compaction, and later MVCC GC. Implement
+  the Phase 5 maintenance operations through this scheduler. Provider invocation
+  and automation use separate inference/automation concurrency and budget
+  controls.
 - Implement Flat exact vector generations first.
 - Add vector read views that bind the authoritative data snapshot, active
   compatible index version, local generation, exact pending authoritative scan,
@@ -1020,20 +1200,30 @@ policies, and exact vector retrieval with snapshot-complete behavior.
   execution when profile version, type/preprocessing contract, parameters,
   principal/security and budget context match and every consuming path is
   independently authorized; do not add persistent or cross-principal caching.
+- Natural-language pagination invokes the provider once. Materialize the bounded
+  final order or retain principal/security-bound server-side cursor state with
+  the ephemeral query vector and remaining execution state; charge it to memory,
+  expire it with the snapshot and put only an opaque handle/binding digest in the
+  token. If state cannot be retained, return no resumable cursor rather than
+  recomputing provider output.
 - Add `VectorExactSearch`, `VectorDeltaSearch`, `VectorRerank`, candidate-set,
   entity aggregation, and Top-K operators to the neutral query packages. Exact
   operators return the same identities/order as exhaustive canonical scalar
   scoring. Optimized kernels obey the accepted metric-specific tolerance and
   canonically rescore every uncertainty set that could change Top-K, threshold
   membership or a tie.
+- Add thin adapters and register `AdminIndexService`, the Phase 5
+  `AdminRetrievalMaintenanceService` methods and vector-capable
+  `RetrievalService` only after every advertised operation is functional.
 
 ### SDKs
 
 - Add typed policy/coverage-budget builders, natural-language and typed-vector
-  exact-search helpers, wait deadlines, explain helpers, and operation watchers.
-  Add one normalized structured-error model that exposes gRPC code, stable
-  reason, typed details and retry disposition, preserves unknown reasons and
-  never parses the human message.
+  exact-search helpers, wait deadlines, explain helpers, maintenance operation
+  watchers and cursor helpers that never expose or resend provider-generated
+  vectors. Add one normalized structured-error model that exposes gRPC code,
+  stable reason, typed details and retry disposition, preserves unknown reasons
+  and never parses the human message.
 
 ### Tests
 
@@ -1051,8 +1241,9 @@ policies, and exact vector retrieval with snapshot-complete behavior.
 - Every pending-revision/vector/fallback/memory/wait budget limit returns the
   specified explicit error rather than approximation or silent index-only
   degradation; missing embeddings remain distinct from index lag.
-- Multi-path retrieval reports separate lexical/vector base, searchable, durable
-  and statistics revisions; direct fallback omits inapplicable index fields.
+- Vector retrieval reports its own base, searchable, durable and applicable
+  statistics evidence; direct fallback omits inapplicable index fields. Later
+  multi-path phases must preserve this per-path shape rather than collapse it.
   Cursor tokens reject changes to every accepted bound component.
 - Structured status tests assert gRPC code, `ErrorInfo` domain/reason, standard
   and Mycel details, redaction and retry disposition without matching message
@@ -1060,13 +1251,25 @@ policies, and exact vector retrieval with snapshot-complete behavior.
 - Natural-language and caller-vector equivalence for a deterministic fake
   provider; profile denial, credential/grant revocation, route incompatibility,
   provider timeout/rate limit, budget exhaustion, ambiguous outcome, and query-
-  vector reuse tests.
+  vector reuse tests. Natural-language continuation performs one provider attempt
+  across all pages, preserves ordering, retains no raw vector/text in the token
+  or diagnostics, and fails explicitly after cursor-state expiry.
+- Mixed/fine-grained ACL exact fallback scores only authorized vectors, obeys
+  every fallback/resource limit and fails closed without unauthorized counts or
+  post-filtered unrestricted search.
 - Authorization revision races and invalidation filter stale generation entries;
   finalized results/cursors cannot rely on an old authorization revision.
 - Activation with one READY generation per non-empty logical partition, empty
   partitions, non-ready replicas, predecessor retention, total generation loss,
   route/wait/fallback/rebuild, promoted-leader fencing, restart, and snapshot
   installation. Exact fallback alone does not certify initial activation.
+- Console tests cover natural-language and typed-vector exclusivity, evidence and
+  structured-error rendering, cursor expiry without provider reinvocation,
+  readiness/fallback distinctions, maintenance reconnect/cancel and capability-
+  gated index mutations. Query text and raw vectors remain memory-only.
+- Lab scenarios cover mixed-ACL and authorization races, all coverage limits,
+  leader promotion/rebuild, cursor continuation, provider failures/budgets and
+  exact reference equivalence through both SDKs.
 
 ### Migration/reset
 
@@ -1076,8 +1279,10 @@ rebuilt without changing authoritative embedding data.
 ### Operational checkpoint
 
 Typed-vector and managed natural-language exact retrieval are production-
-functional, with explicit coverage and security evidence. The old semantic API
-is still present but is no longer required for replacement retrieval.
+functional through both SDKs and Console, with explicit coverage and security
+evidence. The applicable Lab exact/security/disruption scenarios pass. The old
+semantic API is still present but is no longer required for replacement
+retrieval.
 
 ## Phase 6 — Approximate vector acceleration
 
@@ -1106,10 +1311,10 @@ changing authoritative vector data or exact semantics.
   across population boundaries. A current security-erasure overlay prevents an
   erased vector from scoring, returning or traversal; fence/rebuild a structure
   that cannot safely avoid it.
-- For mixed or fine-grained ACL populations, enumerate authorized IDs first and
-  use only the accepted bounded exact authorized fallback, or return an explicit
-  unsupported/security error. Post-filtering unrestricted ANN is forbidden;
-  initial mixed fallback never returns partial results.
+- Reuse the Phase 5 bounded authorized-first exact fallback for mixed or fine-
+  grained ACL populations. Phase 6 adds no mixed-population ANN path: an ANN-only
+  requirement fails explicitly, post-filtering unrestricted ANN is forbidden,
+  and the exact fallback never returns partial results.
 
 ### Tests
 
@@ -1125,6 +1330,9 @@ changing authoritative vector data or exact semantics.
   preserved or routed to the scalar path.
 - Corrupt/missing ANN artifacts trigger rebuild or exact fallback, never loss of
   authoritative data.
+- Console distinguishes exact versus approximate accuracy and population/
+  fallback evidence without promising recall; Lab records recall@K, generation
+  provenance and AMD64/ARM64 kernel equivalence.
 
 ### Migration/reset
 
@@ -1143,11 +1351,18 @@ continues to use only authoritative precision and exact operators.
 Build the target lexical projection, codecs, segments, forward inventory, and
 reference ranking behind the existing lexical serving path.
 
+### `mycel-api` and generated bindings
+
+- Add typed lexical expression messages for TERM, AND, OR, NOT, PHRASE, FIELD,
+  and KEYWORD plus lexical index/ranking configuration fields. Do not yet add the
+  lexical variant to `ExecuteRetrieval`.
+- Land source protos and regenerate daemon/Go/Rust bindings before daemon work.
+
 ### Daemon
 
 - Extend analyzer catalog support for standard, keyword, English, French,
-  technical, and the ADR-selected multilingual policy.
-- Compile declared stable field IDs and ADR-permitted permissive projections into
+  technical, and an explicit versioned multilingual language-handling policy.
+- Compile declared stable field IDs and accepted permissive projections into
   stable logical lexical documents with source revision, security-population
   identity, and owner mapping.
 - Add field-aware term dictionaries, sorted sealed dictionaries, postings,
@@ -1168,13 +1383,11 @@ reference ranking behind the existing lexical serving path.
 - Shadow only side-effect-free result comparisons on bounded deterministic
   datasets; do not return mixed old/new results.
 
-### API and SDK work
+### SDKs
 
-- Add typed lexical expression messages for TERM, AND, OR, NOT, PHRASE, FIELD,
-  and KEYWORD.
-- Add lexical index/ranking configuration fields to the index catalog.
-- Regenerate bindings and add typed expression builders, but keep the new typed
-  lexical RPC unregistered until Phase 8 serving is complete.
+- Add typed lexical expression and ranking/index configuration builders. Keep
+  execution helpers unavailable until Phase 8 adds and serves the lexical
+  retrieval variant.
 
 ### Tests
 
@@ -1188,6 +1401,9 @@ reference ranking behind the existing lexical serving path.
 - Update/delete/partition-move statistics deltas equal full recomputation.
 - Flush and merge preserve exact scores and old pinned readers.
 - Crash at each file/manifest publication boundary.
+- Console analyzer/index configuration fixtures use only target version and
+  parameter-introspection contracts. Lab runs offline build/flush/merge/recovery
+  reference comparisons without treating the new engine as serving yet.
 
 ### Migration/reset
 
@@ -1205,6 +1421,13 @@ validate, and match exact references offline and in shadow comparison.
 
 Make the new lexical engine authoritative for typed lexical retrieval and for
 legacy lexical requests translated into the new logical model.
+
+### `mycel-api` and generated bindings
+
+- Add the lexical variant to the existing typed `ExecuteRetrieval`/
+  `ExplainRetrieval` specification now that the complete serving path is ready.
+  Reuse the Phase 7 expression/ranking messages and per-path evidence contract.
+- Regenerate daemon/Go/Rust bindings before enabling the daemon path.
 
 ### Daemon
 
@@ -1247,6 +1470,11 @@ legacy lexical requests translated into the new logical model.
 - Stop writes to the old lexical index after successful cutover; retain it only
   for rollback until the removal phase.
 
+### SDKs
+
+- Add typed lexical execute/explain, pagination, coverage and error helpers in
+  both SDKs after regenerating from the Phase 8 API contract.
+
 ### Tests
 
 - Search immediately after insert, update, ordinary delete, security erasure,
@@ -1266,6 +1494,12 @@ legacy lexical requests translated into the new logical model.
 - Legacy request adapter and typed request return equivalent results where their
   semantics overlap.
 - Three-node leader promotion and retained-volume recovery.
+- Console typed lexical execute/explain tests cover expressions, ranking,
+  evidence, coverage errors, historical expiry and capability gating; no legacy
+  lexical request model remains on the qualified UI path.
+- Lab exercises flush/merge/recovery, authorized query-local statistics,
+  catch-up ceilings, historical deletion and three-node rebuild through the
+  replacement retrieval API.
 
 ### Migration/reset
 
@@ -1276,7 +1510,8 @@ phase may restore the old serving path; no authoritative data is affected.
 ### Operational checkpoint
 
 All lexical queries execute through the new engine. Existing public lexical RPCs
-still work through translation.
+still work through translation. Console's qualified lexical UI and Lab lexical
+scenarios use the replacement retrieval contract.
 
 ## Phase 9 — Shared retrieval planning and execution
 
@@ -1298,8 +1533,12 @@ executor. Daemon adapters stop owning search algorithms.
 - Add typed `SCORE`, `RANK`, and authorization-safe `EVIDENCE` result values,
   grammar/planner/cache diagnostics, caller-lowered `QueryResourceLimits`,
   resolved usage/limit evidence and stable per-resource exhaustion reasons.
-- Land the public schema first and regenerate daemon, Go SDK and Rust SDK
-  bindings with repository scripts before dependent code; never hand-edit them.
+  Advance the compatibility response's GQL retrieval-extension and planner/
+  resource-policy versions for this breaking tranche.
+- Land the public schema first, archive the explicitly approved Phase 9 Buf
+  breaking report for the QueryService cutover, and regenerate daemon, Go SDK and
+  Rust SDK bindings with repository scripts before dependent code; never hand-
+  edit them.
 - Remove `SemanticSearchExpr`/`SEMANTIC_SIMILAR` after the new clause is live;
   keep `TEXT_CONTAINS` explicitly defined as a non-ranked substring predicate.
 
@@ -1352,7 +1591,9 @@ executor. Daemon adapters stop owning search algorithms.
 - Move pagination/cursor binding into the query/retrieval subsystem and bind
   tokens to request, plan/access path, data snapshot, catalog versions, ordering,
   principal, authorization revision, security-population identity, and
-  continuation state. Tokens are never proof of continuing authorization.
+  continuation state. Natural-language continuation uses the bounded retained
+  Phase 5 execution state and never invokes the provider again. Tokens are never
+  proof of continuing authorization and contain no query text or raw vector.
 - Keep daemon adapters responsible only for authentication, transaction/domain
   resolution, routing, protobuf mapping, and status mapping.
 - Enforce the accepted defaults/hard ceilings: GQL 256 KiB/1 MiB; script
@@ -1392,8 +1633,10 @@ executor. Daemon adapters stop owning search algorithms.
   plan in a read-write transaction as non-executable without rejecting pure
   planning.
 - Cursor rejects wrong request, plan, data snapshot, catalog version, principal,
-  authorization revision, security population, or stale read view. Existing
-  pure-graph read-write cursors also reject transaction/overlay changes.
+  authorization revision, security population, or stale read view. Retained
+  natural-language cursor state is memory-bounded, expires with its snapshot and
+  never causes another provider attempt. Existing pure-graph read-write cursors
+  also reject transaction/overlay changes.
 - Empty and non-empty read-write transactions reject lexical, vector, semantic,
   hybrid, profile, caller-vector and GQL retrieval before any index/provider/
   budget access; retrieval-bearing mutations stage no mutation. Commit followed
@@ -1416,6 +1659,13 @@ executor. Daemon adapters stop owning search algorithms.
 - Architecture test prevents query core imports of daemon/generated packages.
 - Structured retrieval, direct GQL and profile execution map to the same
   authorized managed-inference or typed-vector no-provider operators.
+- Console query controllers send typed scalar/text/vector parameters, preserve
+  opaque revisions and structured failures, render explain/limits/evidence, and
+  never persist query text/vector values. Compatibility mismatch hides all new
+  query actions and fails closed.
+- Lab runs grammar, typed-parameter, read-write rejection, resource-limit,
+  cursor, cache-invalidation and removal-of-`SEMANTIC_SIMILAR` scenarios through
+  both SDKs against exact contract revisions.
 
 ### Migration/reset
 
@@ -1424,10 +1674,10 @@ one physical plan.
 
 ### Operational checkpoint
 
-Typed lexical and vector retrieval, legacy search translation, and query/GQL
-retrieval use one planner/executor. Retrieval executes only in read-only or
-implicit read snapshots initially; pure graph operations retain their existing
-bounded read-write overlay.
+Typed lexical and vector retrieval, legacy search translation, Console query/GQL
+workflows and Lab scenarios use one planner/executor. Retrieval executes only in
+read-only or implicit read snapshots initially; pure graph operations retain
+their existing bounded read-write overlay.
 
 ## Phase 10 — Search Profiles, graph-assisted retrieval, and hybrid fusion
 
@@ -1443,7 +1693,8 @@ result projection, evidence, and weighted RRF.
 - Add typed parameters, inference/query-vector bindings, versioned inference
   profiles, discovery paths, graph constraints/expansion, projection,
   refinement, fusion, policies, provider budgets, and execution/coverage
-  budgets.
+  budgets. Add the composed/hybrid variant to `ExecuteRetrieval` only in this
+  phase, when the corresponding planner and executor are functional.
 - Add `ExecuteSearchProfile` and `ExplainSearchProfile` using the same unified
   retrieval response/evidence and typed explain-precondition contracts as
   `ExecuteRetrieval` and `ExplainRetrieval`.
@@ -1490,6 +1741,12 @@ result projection, evidence, and weighted RRF.
 - GQL, typed request, and profile forms compile to equivalent plans for shared
   cases.
 - Go/Rust live-daemon profile execution.
+- Console profile editors/execution views cover version pinning, typed
+  parameters, explain, fusion/projection/provenance, path degradation and
+  capability scopes while keeping natural-language input and generated vectors
+  out of persistence and diagnostics.
+- Lab profile scenarios cover managed-query embedding, budget/failure accounting,
+  deterministic hybrid evidence and the pinned rare-event/multilingual datasets.
 
 ### Migration/reset
 
@@ -1499,7 +1756,8 @@ planner. Persisted profile definitions are new catalog data.
 ### Operational checkpoint
 
 The replacement retrieval surface is feature-complete for lexical, vector,
-custom hybrid, graph refinement, and reusable profiles.
+custom hybrid, graph refinement, and reusable profiles through both SDKs,
+Console and Lab acceptance scenarios.
 
 ## Phase 11 — Managed inference, generation cutover, and replacement qualification
 
@@ -1510,7 +1768,18 @@ embedding publication path authoritative for both Mycel-managed and external
 generation. Qualify the complete replacement while old RPC symbols still exist
 only to enable an immediate safe removal in Phase 12.
 
-### Work
+### `mycel-api` and generated bindings
+
+- Extend the existing `AdminRetrievalMaintenanceService` with managed generation,
+  backfill and reconciliation start/retry/status operations using the same
+  get/list/watch/cancel operation model established in Phase 5.
+- Add `AdminRetrievalStorageService` inspect, digest-bound plan, confirmation-
+  gated apply and get/list/watch/cancel operation contracts for authoritative,
+  rebuildable-derived and ambiguous-legacy storage actions.
+- Regenerate daemon/Go/Rust bindings before implementing or exposing the new
+  methods.
+
+### Daemon
 
 - Route stale/missing discovery, authorized source reads, publication, and
   invalidation subscriptions through `DerivedDataService` and
@@ -1538,15 +1807,26 @@ only to enable an immediate safe removal in Phase 12.
 - Translate old semantic RPCs to the replacement execution owner where semantics
   are unambiguous; otherwise return an explicit replacement-required error. Do
   not release the transitional state as a compatibility promise.
-- Expose replacement managed generation/backfill/reconciliation status, start,
-  watch, cancel, and retry operations before removing old semantic maintenance
-  APIs.
+- Implement and register replacement managed generation/backfill/reconciliation
+  status, start, watch, cancel, and retry operations before removing old semantic
+  maintenance APIs.
+- Implement and register `AdminRetrievalStorageService` before cleanup: inspect
+  is read-only; plans classify the complete inventory and consequences; apply
+  requires the exact current digest, confirmation and all backup/quiescence/non-
+  regenerable-data safeguards for authoritative actions. Unknown roots remain
+  readiness blockers.
 - Add architecture/runtime assertions that provider connectors are reachable
   only through the authorized inference subsystem and never from deterministic
   Raft apply, graph commit, index build, compaction, or raw storage packages.
 - Qualify backup/restore, rolling restart, failover, managed maintenance,
   external publication, natural-language query embedding, typed-vector bypass,
   and both SDKs using only replacement APIs.
+
+### SDKs
+
+- Add managed generation/backfill/reconciliation start, retry, watch and cancel
+  helpers plus retrieval-storage inspect/plan/apply/operation helpers generated
+  from the Phase 11 contract; remove no legacy helper yet.
 
 ### Tests
 
@@ -1559,6 +1839,9 @@ only to enable an immediate safe removal in Phase 12.
   rate limited, timed out, or failing.
 - Invalidation subscription and managed-work restart, checkpoint, retention gap,
   reconciliation, and rebuild.
+- Retrieval-storage classification, redaction, stale plan digest, confirmation,
+  quiescence, backup/export and non-regenerable-data acknowledgement tests; no
+  action silently deletes authoritative or ambiguous state.
 - Atomic attempt admission/budget reservation and a durable provider-start fence
   precede every provider access; duplicate attempt identities return prior state
   without another provider effect; retries use new charged attempt identities;
@@ -1575,6 +1858,13 @@ only to enable an immediate safe removal in Phase 12.
 - Three-node external scenario: schema -> source write -> stale discovery ->
   external publication -> index catch-up -> query -> leader change -> update ->
   republish -> backup/restore.
+- Console tests cover common-operation reconnect/cancel and sanitized terminal
+  errors for generation, reconciliation, retirement, rebuild and storage work;
+  inspect is read-only, while plan/apply requires capability, exact digest and
+  explicit consequence confirmation with no secret/raw-vector disclosure.
+- Lab owns managed/external three-node, interrupted-operation, destructive
+  Compose/k3d migration/reset and backup/restore scenarios with retained redacted
+  evidence.
 
 ### Migration/reset
 
@@ -1586,8 +1876,10 @@ resources and sanitized usage/attempt evidence according to retention policy.
 
 ### Operational checkpoint
 
-All required managed and external functionality passes through replacement APIs.
-No released client needs an old semantic endpoint for the target architecture.
+All required managed and external functionality passes through replacement APIs
+and is operable through the exact-contract Console. Mycel Lab destructive and
+long-running scenarios pass. No released client needs an old semantic endpoint
+for the target architecture.
 
 ## Phase 12 — Remove obsolete APIs, components, and persisted formats
 
@@ -1653,6 +1945,28 @@ required.
 - Update READMEs, examples, compatibility metadata, changelogs, and minimum
   daemon/API commit declarations.
 
+### Console removals
+
+- Delete legacy Tauri semantic/search/maintenance commands, TypeScript semantic/
+  lexical models, Semantic Rules/Vector Stores/Direct Semantic Search routes and
+  old `semantic.*` capability/role assumptions after replacement features pass.
+- Keep replacement code feature-owned under `src/features`; do not move new
+  catalog/retrieval/storage behavior into `src/services/adminService.ts`.
+- Update `.release/mycel-compatibility.json`, its validator, navigation and
+  feature registry to the exact replacement Rust SDK/API/daemon contract. Fail
+  closed on a runtime mismatch and remove the old v0.26 compatibility line.
+- Preserve only target structured errors, opaque revisions, typed GQL parameters,
+  operation models and sensitive-input protections. Do not commit generated
+  bindings, `node_modules`, `dist` or `src-tauri/target`.
+
+### Mycel Lab removals
+
+- Delete legacy semantic suite code, templates, fixtures and SDK calls after each
+  replacement scenario ID has current evidence.
+- Update Go SDK pins, Compose/k3d images, provider emulator configuration,
+  expected metrics and report provenance to the replacement contract. Reject
+  floating/latest image or SDK identities for qualification runs.
+
 ### Migration/reset
 
 The supported pre-production cutover is:
@@ -1671,8 +1985,8 @@ The supported pre-production cutover is:
    archive.
 
 A full development reset through the existing `make reset` path remains allowed.
-Register `AdminRetrievalStorageService` and its CLI with read-only
-`InspectRetrievalStorage`, digest-bound `PlanRetrievalStorageAction`,
+Use the already registered `AdminRetrievalStorageService` and its CLI with read-
+only `InspectRetrievalStorage`, digest-bound `PlanRetrievalStorageAction`,
 confirmation-gated `ApplyRetrievalStorageAction`, and get/list/watch/cancel
 operation methods. Classify every item as authoritative, rebuildable derived, or
 ambiguous legacy state. Rebuildable artifacts are fenced/quarantined and rebuilt
@@ -1696,12 +2010,16 @@ pre-cutover backup restore; there is no down-conversion to old semantic records.
   targeted authoritative retrieval reset, graph-preserving upgrade, and restored
   backup scenarios.
 - New APIs and SDKs pass with old services absent from reflection/service lists.
+- Console source/navigation/capability scans find no old semantic/lexical route,
+  command or type ownership; compatibility validation rejects the old line.
+- Lab source/config scans find no old service/RPC/resource symbols and a fresh
+  replacement scenario run, not archived legacy evidence, is required.
 
 ### Operational checkpoint
 
 The daemon starts and serves only the target retrieval architecture. Graph,
-catalog, embedding, lexical, vector, profile, query, backup, and cluster
-operations remain functional.
+catalog, embedding, lexical, vector, profile, query, backup, cluster, Console and
+Lab acceptance operations remain functional.
 
 ## Phase 13 — Distributed hardening, benchmarks, and release evidence
 
@@ -1718,8 +2036,10 @@ new architecture.
   generation state, storage-maintenance budgets, inference authorization/
   denials, provider budgets/latency/rate limits, query embedding, fallback, and
   errors.
-- Add admin maintenance operations for rebuild, validate, compact, cancel, and
-  inspect, separating replicated logical operations from node-local progress.
+- Harden and qualify the already registered retrieval-maintenance rebuild,
+  validate, compact, inspect, managed-generation, reconciliation and cancellation
+  operations, preserving the distinction between replicated logical intent and
+  node-local progress.
 - Add backup manifest evidence for authoritative vector pools and rebuildable
   lexical/vector generation artifacts.
 - Add integrity validation and conservative repair/rebuild procedures.
@@ -1733,6 +2053,12 @@ new architecture.
   checksum, seed, resource/catalog versions, environment and cache state.
 - Document operator upgrade, reset, rebuild, readiness, backup/restore, and
   rollback procedures.
+- In `mycel-console`, add Playwright configuration, sanitized target-shaped
+  fixtures, accessibility checks and live-contract smoke orchestration without
+  introducing Console-only semantics.
+- In `mycel-lab`, add exact-revision Compose/k3d configurations and a release
+  evidence manifest linking daemon/API/Go SDK/Rust SDK/Console revisions,
+  images, datasets, scenario IDs, runner profiles and redacted artifacts.
 
 ### Tests and qualification
 
@@ -1763,29 +2089,41 @@ new architecture.
   latency changes below 2 ms) or >15% memory/storage increase. Distributed runs
   also require no acknowledged-data loss, authorization leak or readiness/
   coverage violation. Report external-provider latency separately.
+- Run Console Rust/Tauri live-daemon integration, React/controller tests and
+  Playwright browser flows with exact compatibility/capability gating,
+  accessibility and artifact-redaction assertions.
+- Run Mycel Lab's replacement Compose/k3d reliability, destructive recovery and
+  benchmark suites from clean provisioning and validate the evidence manifest;
+  no archived legacy semantic run may satisfy a target scenario.
 
-### Playwright applicability
+### Playwright qualification
 
-None of the four repositories contains a browser application or JavaScript test
-harness, so adding Playwright here would not exercise a real product boundary.
-Backend end-to-end coverage uses live-daemon Go/Rust SDK tests and Mycel Lab
-Compose/k3d scenarios. When Mycel Console adopts the replacement APIs, its own
-repository must add Playwright coverage for catalog and inference-profile
-lifecycle, managed/external generation status, natural-language and typed-vector
-search, Search Profiles, readiness/fallback, validation errors, and reset/
-rebuild operator flows.
+`mycel-console` owns Playwright because it is the browser UI boundary. Cover
+compatibility mismatch, effective-capability navigation/actions, catalog and
+schema version lifecycle, write-only credentials, embedding-set publication,
+exact/ANN/lexical/GQL/profile retrieval, revision/evidence/error rendering,
+operation reconnect/cancel, and confirmation-gated storage plan/apply. Use the
+feature transport seam with target-shaped sanitized fixtures for deterministic
+browser cases; mocked transport alone is not release evidence. Critical flows
+also run through the real Rust/Tauri command mapping against a disposable live
+daemon/cluster, with at least a browser smoke lane backed by that live contract
+on supported runners. Screenshots, traces, videos and reports must not contain
+credentials, query/source text or raw vectors. Mycel Lab continues to own
+Compose/k3d disruption, destructive recovery and long-running backend scenarios
+rather than duplicating them in browser tests.
 
 ### Operational checkpoint
 
 Release evidence proves authoritative atomicity, exact-reference correctness,
 security exclusion, replica recovery, rebuildability of indexes, durability of
-vectors, SDK interoperability, and documented operational recovery.
+vectors, SDK interoperability, exact Console compatibility/operability, Mycel
+Lab scenario provenance, and documented operational recovery.
 
 ## Design-section traceability
 
 | Design section | Current paths and tests | Planned change | Phase |
 | --- | --- | --- | --- |
-| 1. Architecture and boundaries | `internal/daemon/app`, `internal/query`, `internal/search`, `internal/inference`, daemon API adapter tests | Enforce target dependency direction and thin adapters; retain controlled managed inference plus optional external generation | 0, 3, 5, 9, 11, 12 |
+| 1. Architecture and boundaries | `internal/daemon/app`, `internal/query`, `internal/search`, `internal/inference`; Console Tauri commands/features; Lab actors/suites | Enforce target dependency direction, thin daemon and Tauri adapters, controlled managed inference plus optional external generation, and Lab as acceptance rather than authority | 0, 3, 5, 9, 11-13 |
 | 2. Transaction and durability | `internal/graph/storage/txn.go`, `internal/graph/service/raft*.go`, Raft/snapshot tests | One authoritative transaction substrate/commit log, hidden family records, atomic journal visibility, watermark, MVCC and consistent snapshots | 1, 2 |
 | 3. Generic derived-data dependencies | Current semantic dirty work and schema indexing flags; semantic maintenance tests | Generic `DataRef`, provenance, reverse dependencies, transitive freshness and invalidation | 2, 4 |
 | 4. Embedding catalog and schema | `internal/embedding/catalog`, `internal/embedding/domain`, `internal/schema`, `internal/inference`; parser/compiler tests | One global type authority, durable usage claims, definition versions, stable field IDs, immutable inference/profile/budget versions, managed/external generation policy, schema defaults and plans | 3 |
@@ -1802,11 +2140,11 @@ vectors, SDK interoperability, and documented operational recovery.
 | 15. Lexical snapshot consistency | Projection checkpoints and lexical service tests | Coherent base + delta + suppressions + stats read view | 8 |
 | 16. Lexical query execution | Lexical service/index and query executor tests | Neutral lexical operators, DAAT then proven safe pruning, shared budgets | 8, 9 |
 | 17. Hybrid/Search Profiles | `internal/search/hybrid/fusion.go`, hybrid API tests | Versioned profiles, result projection, graph refinement, RRF and evidence | 10 |
-| 18. External API | Current semantic/search/inference protos, daemon adapter and SDK tests | Accepted v1 catalog/data/retrieval/profile/inference-control/maintenance/storage APIs, `DomainRevision`, per-path evidence, structured errors, natural-language and typed-vector paths, LROs and removal of old services | 3-12 |
-| 19. Benchmarking | Existing Go benchmarks and cluster harnesses | Accepted AMD64/ARM64/three-node runner profiles, fixed vector/IR/LDBC/hybrid manifests, exact/recall targets, warm/cold concurrency matrix and relative release-regression gates | 0, 6-8, 13 |
-| 20. Sequencing/open decisions | Existing projection and query implementation plans | This phased plan plus ADR gates | 0-13 |
+| 18. External API | Current semantic/search/inference protos, daemon/SDK tests, Console command/type/capability mappings | Accepted v1 catalog/data/retrieval/profile/inference-control/maintenance/storage APIs, compatibility response, capability registry, introspectable versions, common operations, `DomainRevision`, per-path evidence, structured errors, sensitive-input rules and removal of old services | 2-12 |
+| 19. Benchmarking | Existing Go benchmarks, Console Jest tests and Lab cluster harnesses | Accepted AMD64/ARM64/three-node runner profiles, fixed vector/IR/LDBC/hybrid manifests, exact/recall targets, Console Playwright/live-contract qualification, Lab provenance, warm/cold concurrency matrix and relative release-regression gates | 0, 6-8, 13 |
+| 20. Sequencing/open details | Existing projection and query implementation plans | This phased plan plus accepted architecture gates and explicit remaining implementation details | 0-13 |
 | 21. Correctness invariants | Raft, readiness, authorization, search and recovery tests | Invariant-specific acceptance gates in every phase | All |
-| 22. Agent workflow | Repository `AGENTS.md`, generation scripts, Makefiles | API-first PR train, generated-code rules, phase gates, reset and rollback evidence | All |
+| 22. Agent workflow | Repository guidance, generation scripts, Makefiles, Console compatibility validator and Lab workflow checks | Six-repository API-first PR train, generated-code rules, exact compatibility/provenance, phase gates, reset and rollback evidence | All |
 | 23. Revision contracts | Graph revisions/fences, access/session snapshots, idempotency tests | Entity/field/collection data revisions, separate current security revisions, minimum revisions, pinned snapshots, erasure semantics and commit-time validation | 1, 2, 5, 8, 9 |
 | 24. Dependency contracts | No generic package; current semantic dirty/reliability tests | Generic dependency DAG, freshness and publication races | 2, 4 |
 | 25. Embedding/API contracts | Semantic rules/records, inference resources and semantic API tests | Global type claims, definition/generation policy, versioned managed inference, authoritative attempts/budgets, set contracts and SDK lifecycle helpers | 3, 4, 5, 11 |
@@ -1816,7 +2154,7 @@ vectors, SDK interoperability, and documented operational recovery.
 | 29. Corpus statistics/ranking | Current BM25 implementation/tests | Revision-compatible incremental stats, BM25F, security gate | 7, 8 |
 | 30. Snapshot-complete read views | Current lexical/semantic consistency code | Shared data-snapshot/current-security read views with base + retained delta + bounded catch-up/fallback, historical retention and explicit coverage errors | 5, 8 |
 | 31. Query/hybrid execution | `internal/query/*`, `internal/search/hybrid/*` tests | Shared physical operators, accepted GQL `SEARCH`/typed parameters, bounded plan cache, concrete resource defaults/ceilings, Explain, profile compilation/evidence, pure-graph overlays and explicit read-write retrieval rejection | 9, 10 |
-| 32. Acceptance gates | Existing Make targets and cluster suites | Phase exit criteria, commands below, retained reports and removal checks | All |
+| 32. Acceptance gates | Existing Make targets, Console Jest/build/compatibility checks and Lab cluster suites | Six-repository phase exits, Playwright/live-daemon checks, exact Lab evidence manifests, retained reports and removal scans | All |
 
 ## Test strategy by layer
 
@@ -1830,7 +2168,10 @@ vectors, SDK interoperability, and documented operational recovery.
 - lexical analyzers/codecs/scorers/statistics;
 - GQL `SEARCH` grammar/typing, plan-cache keying/invalidation/LRU, planner rules,
   candidate sets, cursors, fusion, and every concrete resource budget;
-- SDK request builders and error mapping.
+- SDK request builders and error mapping;
+- Console feature models/controllers, opaque revision handling, capability gates,
+  structured errors, operation reducers and sensitive-input lifecycle;
+- Lab configuration/provenance validation and scenario state machines.
 
 ### Fuzz tests
 
@@ -1847,6 +2188,9 @@ vectors, SDK interoperability, and documented operational recovery.
 - graph/catalog/embedding atomic commit fault injection;
 - live gRPC adapters with authentication and routing;
 - generated Go and Rust clients against one daemon;
+- Console Rust/Tauri command mappings against a live daemon plus React transport
+  contract tests;
+- Lab exact-revision actors against clean Compose/k3d environments;
 - backup/restore and rebuild from authoritative data.
 
 ### Distributed tests
@@ -1874,9 +2218,11 @@ vectors, SDK interoperability, and documented operational recovery.
   publication, build indexes, query natural-language and typed-vector retrieval
   and profiles, update/ordinary-delete/security-erase sources, observe
   invalidation, regenerate/republish, fail over, and restore from backup;
-- use Mycel Lab for Compose/k3d destructive and long-running scenarios;
-- use Playwright only in an actual browser-client repository, not as a synthetic
-  dependency in these backend repositories.
+- use Mycel Lab for exact-provenance Compose/k3d destructive, disruption,
+  backup/restore, long-running and benchmark scenarios;
+- use Playwright in `mycel-console` for the browser boundary and require the
+  complementary Rust/Tauri live-daemon contract lane; mocked UI transport alone
+  is not release evidence.
 
 ## Validation commands
 
@@ -1891,7 +2237,10 @@ make test
 make breaking BREAKING_AGAINST=<approved-develop-baseline>
 ```
 
-Breaking output is expected only in Phase 12 and must be archived and reviewed.
+Breaking output is expected only for an explicitly approved cutover tranche—
+currently the Phase 9 QueryService/GQL parameter cutover and the Phase 12
+obsolete-symbol removals—and must be archived and reviewed against the approved
+`develop` baseline.
 
 ### `mycel`
 
@@ -1946,6 +2295,46 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo doc --workspace --no-deps
 ```
 
+### `mycel-console`
+
+```bash
+npm ci
+npm run validate:mycel-compatibility
+npm test -- --runInBand
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+After the Phase 13 Playwright harness lands:
+
+```bash
+npm run test:e2e
+npm run test:e2e:live
+```
+
+### `mycel-lab`
+
+```bash
+make test
+make build
+make check-docs
+make check-workflows
+```
+
+After the replacement suites land, phase/release gates also run their pinned
+scenario targets, for example:
+
+```bash
+make test-semantic-refactor-compose
+make test-semantic-refactor-k3d
+make benchmark-semantic-refactor
+make validate-semantic-refactor-evidence
+```
+
+These target names are delivered with the Phase 13 harness and must reject
+floating image/SDK identities or incomplete provenance.
+
 ## Rollback and recovery policy
 
 - **Additive API/catalog phases:** code rollback is allowed if no new
@@ -1969,6 +2358,13 @@ cargo doc --workspace --no-deps
 - **Ambiguous old-format startup:** refuse affected-domain readiness with stable
   `MIGRATION_REQUIRED` evidence and print the exact inspect/plan/apply or restore
   command.
+- **Console rollback:** only deploy a Console whose exact Rust SDK/API/feature
+  contract matches the target daemon. On mismatch, fail closed; never re-enable
+  removed UI actions through method probing or compatibility shims. Browser
+  persistence is not a recovery source for credentials, query text or vectors.
+- **Lab rollback:** pin the previous complete six-repository/image manifest and
+  rerun its scenarios. Do not combine artifacts from different manifests or use
+  an old semantic pass as evidence for a forward contract.
 
 ## Completion criteria
 
@@ -1997,7 +2393,20 @@ The refactor is complete only when:
   lexical serving code, and deprecated graph fields are removed while the
   generic inference subsystem remains supported;
 - both SDKs expose only the replacement surface and pass live-daemon tests;
+- Mycel Console pins the exact replacement Rust SDK/API/daemon contract, fails
+  closed on incompatibility, uses feature-owned typed adapters/controllers,
+  exposes effective-capability-gated catalog/retrieval/operation/storage flows,
+  preserves structured errors/opaque revisions/sensitive-input rules, contains
+  no legacy semantic UI ownership, and passes component, Tauri live-daemon and
+  Playwright qualification;
+- Mycel Lab pins exact daemon/API/SDK/Console/image/config identities, contains
+  no legacy semantic scenarios, passes replacement Compose/k3d destructive and
+  long-running acceptance, and publishes a complete redacted evidence manifest;
 - backup/restore, cluster recovery, security exclusion, rebuild, and benchmark
-  evidence are retained and documented; the accepted correctness, ANN recall,
-  controlled-runner p95 and release-regression gates pass or have an explicitly
-  approved measured exception.
+  evidence are retained and documented; exact/reference, snapshot-complete,
+  security-exclusion, readiness/coverage and acknowledged-data durability gates
+  pass without exception;
+- ANN recall, controlled-runner p95 and release-regression gates pass against the
+  accepted baseline. Changing a performance threshold requires an explicit,
+  measured amendment to the technical design baseline before release, never an
+  ad hoc per-run waiver.
