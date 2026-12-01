@@ -21,7 +21,13 @@ func isClusterBackendMethod(method string) bool {
 func clusterBackendUnaryAuthInterceptor(token string) grpc.UnaryServerInterceptor {
 	token = strings.TrimSpace(token)
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if token != "" && isClusterBackendMethod(info.FullMethod) && !clusterBackendTokenOK(ctx, token) {
+		m := info.FullMethod
+		// Readiness proof can trigger quorum traffic and is never enabled on
+		// the tokenless development backend.
+		if m == clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName && token == "" {
+			return nil, status.Error(codes.Unauthenticated, "cluster backend authentication required")
+		}
+		if token != "" && isClusterBackendMethod(m) && !clusterBackendTokenOK(ctx, token) {
 			return nil, status.Error(codes.Unauthenticated, "cluster backend authentication required")
 		}
 		return handler(ctx, req)

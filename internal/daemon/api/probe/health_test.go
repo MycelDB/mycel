@@ -1,0 +1,42 @@
+package probe
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/myceldb/mycel/internal/clustering/readiness"
+)
+
+func TestHealthProbeOnlyExposesSummary(t *testing.T) {
+	snapshot := readiness.Snapshot{
+		Status: readiness.StatusDegraded, Reason: readiness.ReasonNoLeader,
+		BlockingGroups: []readiness.Blocker{{GroupID: "private-group", KnownLeader: 42}},
+	}
+	handler := NewServer(func() readiness.Snapshot { return snapshot }).Handler
+	check := func(path string, code int, expected map[string]any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != code || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: code=%d, headers=%v", path, w.Code, w.Header())
+		}
+		var actual map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil {
+			t.Fatal(err)
+		}
+		if len(actual) != len(expected) {
+			t.Fatalf("%s: unexpected fields: %s", path, w.Body.Bytes())
+		}
+		for k, want := range expected {
+			if actual[k] != want {
+				t.Errorf("%s: field %q=%v, want %v", path, k, actual[k], want)
+			}
+		}
+	}
+	check("/health/live", http.StatusOK, map[string]any{"status": "live"})
+	check("/health/ready", http.StatusServiceUnavailable, map[string]any{"status": "degraded", "ready": false, "reason": readiness.ReasonNoLeader})
+	snapshot = readiness.Snapshot{Status: readiness.StatusReady, Ready: true}
+	check("/health/ready", http.StatusOK, map[string]any{"status": "ready", "ready": true})
+}
