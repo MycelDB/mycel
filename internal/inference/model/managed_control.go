@@ -245,6 +245,88 @@ type InferenceAuthorizationPolicy struct {
 	ExpireReason                string                      `json:"expire_reason,omitempty"`
 }
 
+type InferenceAttemptState string
+
+const (
+	InferenceAttemptAdmitted        InferenceAttemptState = "ADMITTED"
+	InferenceAttemptBudgetReserved  InferenceAttemptState = "BUDGET_RESERVED"
+	InferenceAttemptProviderStarted InferenceAttemptState = "PROVIDER_STARTED"
+	InferenceAttemptSucceeded       InferenceAttemptState = "SUCCEEDED"
+	InferenceAttemptFailed          InferenceAttemptState = "FAILED"
+	InferenceAttemptCancelled       InferenceAttemptState = "CANCELLED"
+	InferenceAttemptAmbiguous       InferenceAttemptState = "AMBIGUOUS"
+	InferenceAttemptDenied          InferenceAttemptState = "DENIED"
+)
+
+type InferenceAttempt struct {
+	ID                         string                 `json:"id"`
+	RequestID                  string                 `json:"request_id"`
+	DuplicateOfAttemptID       string                 `json:"duplicate_of_attempt_id,omitempty"`
+	ResourceScope              ResourceScope          `json:"resource_scope"`
+	WorkloadScope              InferenceWorkloadScope `json:"workload_scope"`
+	ActorPrincipalID           string                 `json:"actor_principal_id"`
+	OnBehalfOfPrincipalID      string                 `json:"on_behalf_of_principal_id,omitempty"`
+	Operation                  string                 `json:"operation"`
+	UsageMode                  WorkloadMode           `json:"usage_mode"`
+	State                      InferenceAttemptState  `json:"state"`
+	ProfileVersionID           string                 `json:"profile_version_id"`
+	EndpointVersionID          string                 `json:"endpoint_version_id,omitempty"`
+	ModelVersionID             string                 `json:"model_version_id,omitempty"`
+	CapabilityVersionID        string                 `json:"capability_version_id,omitempty"`
+	CredentialID               string                 `json:"credential_id,omitempty"`
+	CredentialSecretVersion    uint64                 `json:"credential_secret_version,omitempty"`
+	CredentialGrantID          string                 `json:"credential_grant_id,omitempty"`
+	AuthorizationPolicyID      string                 `json:"authorization_policy_id,omitempty"`
+	AuthorizationPolicyIDs     []string               `json:"authorization_policy_ids,omitempty"`
+	BudgetPolicyVersionID      string                 `json:"budget_policy_version_id,omitempty"`
+	BudgetReservationID        string                 `json:"budget_reservation_id,omitempty"`
+	Sequence                   uint64                 `json:"sequence"`
+	ProviderStartFenced        bool                   `json:"provider_start_fenced,omitempty"`
+	Retry                      bool                   `json:"retry,omitempty"`
+	RetryIndex                 int64                  `json:"retry_index,omitempty"`
+	BatchItems                 int64                  `json:"batch_items"`
+	ReservedInputTokens        int64                  `json:"reserved_input_tokens,omitempty"`
+	ReservedOutputTokens       int64                  `json:"reserved_output_tokens,omitempty"`
+	ReservedProviderMillis     int64                  `json:"reserved_provider_millis,omitempty"`
+	ReservedCostMicros         int64                  `json:"reserved_cost_micros,omitempty"`
+	ReservedUntil              time.Time              `json:"reserved_until,omitempty"`
+	UsageKnown                 bool                   `json:"usage_known,omitempty"`
+	OutcomeKnown               bool                   `json:"outcome_known,omitempty"`
+	ProviderDurationKnown      bool                   `json:"provider_duration_known,omitempty"`
+	InputTokens                int64                  `json:"input_tokens,omitempty"`
+	OutputTokens               int64                  `json:"output_tokens,omitempty"`
+	ProviderMillis             int64                  `json:"provider_millis,omitempty"`
+	ChargedCostMicros          int64                  `json:"charged_cost_micros,omitempty"`
+	ProviderRequestID          string                 `json:"provider_request_id,omitempty"`
+	ErrorReason                string                 `json:"error_reason,omitempty"`
+	SanitizedEvidence          map[string]string      `json:"sanitized_evidence,omitempty"`
+	AuthorizationRevisionToken string                 `json:"authorization_revision_token"`
+	CreateRevision             uint64                 `json:"create_revision"`
+	UpdateRevision             uint64                 `json:"update_revision"`
+	AdmittedTime               time.Time              `json:"admitted_time"`
+	ProviderStartTime          time.Time              `json:"provider_start_time,omitempty"`
+	CompletedTime              time.Time              `json:"completed_time,omitempty"`
+	UpdateTime                 time.Time              `json:"update_time"`
+}
+
+type InferenceAttemptEvent struct {
+	Sequence   uint64                `json:"sequence"`
+	AttemptID  string                `json:"attempt_id"`
+	State      InferenceAttemptState `json:"state"`
+	Attempt    InferenceAttempt      `json:"attempt"`
+	RecordedAt time.Time             `json:"recorded_at"`
+}
+
+type InferenceBudgetUsageStatus struct {
+	BudgetPolicyVersionID string                 `json:"budget_policy_version_id"`
+	WorkloadScope         InferenceWorkloadScope `json:"workload_scope"`
+	EffectiveLimits       BudgetLimitsContract   `json:"effective_limits"`
+	Usage                 BudgetUsage            `json:"usage"`
+	WindowStartTime       time.Time              `json:"window_start_time,omitempty"`
+	WindowEndTime         time.Time              `json:"window_end_time,omitempty"`
+	ObservedRevision      uint64                 `json:"observed_revision"`
+}
+
 type InferenceBudgetPolicyVersion struct {
 	ID                    string                              `json:"id"`
 	PolicyID              string                              `json:"policy_id"`

@@ -144,6 +144,7 @@ const (
 	capInferenceCredentialManage    = "inference.credential.manage"
 	capInferenceAuthorizationRead   = "inference.authorization.read"
 	capInferenceAuthorizationManage = "inference.authorization.manage"
+	capInferenceAttemptRead         = "inference.attempt.read"
 	capInferenceGrantManage         = "inference.grant.manage"
 	capInferencePolicyManage        = "inference.policy.manage"
 	capInferenceAuditRead           = "inference.audit.read"

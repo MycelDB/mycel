@@ -671,7 +671,7 @@ func inferenceCredentialReferenced(state inferenceControlState, credentialID str
 			return true
 		}
 	}
-	return false
+	return inferenceAttemptCredentialReferenced(state, credentialID)
 }
 
 func cloneInferenceCredential(item inference.InferenceCredential) inference.InferenceCredential {

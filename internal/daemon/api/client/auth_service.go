@@ -134,6 +134,7 @@ func (s *AuthService) GetServerCompatibility(ctx context.Context, _ *commonv1.Ge
 			"mycel.admin.v1.AdminInferenceBudgetService",
 			"mycel.admin.v1.AdminInferenceCredentialService",
 			"mycel.admin.v1.AdminInferenceAuthorizationService",
+			"mycel.admin.v1.AdminInferenceAttemptService",
 		},
 		GqlRetrievalExtensionVersion: "legacy-semantic-similar-v1",
 		PlannerResourcePolicyVersion: "planner-resource-policy-v1",

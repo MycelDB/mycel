@@ -314,7 +314,7 @@ func applyInferenceAuthorizationMutation(state *inferenceControlState, mutation 
 		state.PolicyCommandResults[mutation.CommandID] = cloneInferenceAuthorizationPolicy(item)
 		return true, nil
 	default:
-		return false, nil
+		return applyInferenceAttemptMutation(state, mutation, nextRevision)
 	}
 }
 
@@ -545,6 +545,14 @@ func inferenceAuthorizationReferencesVersion(state inferenceControlState, versio
 			return true
 		}
 	}
+	for _, attempt := range state.InferenceAttempts {
+		if isTerminalInferenceAttemptState(attempt.State) {
+			continue
+		}
+		if attempt.ProfileVersionID == versionID || attempt.EndpointVersionID == versionID || attempt.ModelVersionID == versionID || attempt.CapabilityVersionID == versionID || attempt.BudgetPolicyVersionID == versionID {
+			return true
+		}
+	}
 	return false
 }
 
@@ -770,5 +778,5 @@ func validateInferenceAuthorizationResourcesState(state inferenceControlState) e
 			return fmt.Errorf("invalid inference authorization policy command result %s", commandID)
 		}
 	}
-	return nil
+	return validateInferenceAttemptState(state)
 }

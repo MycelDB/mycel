@@ -9,8 +9,6 @@ import (
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -127,10 +125,19 @@ func (s *AdminInferenceService) ActivateInferenceBudgetPolicyVersion(ctx context
 }
 
 func (s *AdminInferenceService) GetInferenceBudgetUsage(ctx context.Context, req *adminv1.GetInferenceBudgetUsageRequest) (*adminv1.GetInferenceBudgetUsageResponse, error) {
-	if _, _, err := s.managedInferenceAuthority(ctx, req.GetScope(), capInferenceBudgetRead); err != nil {
+	authority, scope, err := s.managedInferenceAuthority(ctx, req.GetScope(), capInferenceBudgetRead)
+	if err != nil {
 		return nil, err
 	}
-	return nil, status.Error(codes.FailedPrecondition, "replacement inference budget usage accounting is not yet bound")
+	workload, err := inferenceWorkloadScopeFromProto(req.GetWorkloadScope())
+	if err != nil {
+		return nil, err
+	}
+	usage, err := authority.GetInferenceBudgetUsage(ctx, scope, req.GetInferenceBudgetPolicyVersionId(), workload)
+	if err != nil {
+		return nil, err
+	}
+	return &adminv1.GetInferenceBudgetUsageResponse{Usage: inferenceBudgetUsageStatusToProto(usage)}, nil
 }
 
 func inferenceBudgetPolicyToProto(item domaininference.InferenceBudgetPolicy) *adminv1.InferenceBudgetPolicy {
@@ -175,4 +182,8 @@ func budgetLimitsFromProto(value *commonv1.InferenceBudgetLimits) domaininferenc
 
 func budgetLimitsToProto(value domaininference.BudgetLimitsContract) *commonv1.InferenceBudgetLimits {
 	return &commonv1.InferenceBudgetLimits{MaximumRequests: value.MaximumRequests, MaximumAttempts: value.MaximumAttempts, MaximumRetryAttempts: value.MaximumRetryAttempts, MaximumConcurrentProviderCalls: value.MaximumConcurrentProviderCalls, BatchingMode: commonv1.InferenceBatchingMode(commonv1.InferenceBatchingMode_value["INFERENCE_BATCHING_MODE_"+value.BatchingMode]), MaximumBatchItems: value.MaximumBatchItems, MaximumInputTokensPerRequest: value.MaximumInputTokensPerRequest, MaximumOutputTokensPerRequest: value.MaximumOutputTokensPerRequest, MaximumInputTokens: value.MaximumInputTokens, MaximumOutputTokens: value.MaximumOutputTokens, MaximumProviderMillisPerRequest: value.MaximumProviderMillisPerRequest, MaximumProviderMillis: value.MaximumProviderMillis, MaximumEstimatedCostMicros: value.MaximumEstimatedCostMicros, Currency: value.Currency, PriceDefinitionVersionId: value.PriceDefinitionVersionID}
+}
+
+func inferenceBudgetUsageStatusToProto(value domaininference.InferenceBudgetUsageStatus) *adminv1.InferenceBudgetUsageStatus {
+	return &adminv1.InferenceBudgetUsageStatus{InferenceBudgetPolicyVersionId: value.BudgetPolicyVersionID, Scope: inferenceWorkloadScopeToProto(value.WorkloadScope), EffectiveLimits: budgetLimitsToProto(value.EffectiveLimits), Usage: &commonv1.InferenceBudgetUsage{Requests: value.Usage.Requests, Attempts: value.Usage.Attempts, RetryAttempts: value.Usage.RetryAttempts, BatchItems: value.Usage.BatchItems, ActiveProviderCalls: value.Usage.ActiveProviderCalls, InputTokens: value.Usage.InputTokens, OutputTokens: value.Usage.OutputTokens, ProviderMillis: value.Usage.ProviderMillis, EstimatedCostMicros: value.Usage.EstimatedCostMicros, AmbiguousAttempts: value.Usage.AmbiguousAttempts, AccountingOverflow: value.Usage.AccountingOverflow}, WindowStartTime: timestampOrNil(value.WindowStartTime), WindowEndTime: timestampOrNil(value.WindowEndTime), ObservedRevision: &commonv1.DomainRevision{ConsistencyDomainId: "system:inference-control-plane", Revision: value.ObservedRevision}}
 }

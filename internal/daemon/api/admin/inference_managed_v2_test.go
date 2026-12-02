@@ -17,6 +17,7 @@ import (
 	"github.com/myceldb/mycel/internal/encryption"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
+	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	"github.com/myceldb/mycel/internal/runtime/runtimetest"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -140,6 +141,73 @@ func TestReplacementInferenceAuthorizationAPILifecycle(t *testing.T) {
 	if err != nil || revoked.GetGrant().GetState() != commonv1.InferenceAuthorizationState_INFERENCE_AUTHORIZATION_STATE_REVOKED || revoked.GetGrant().GetRevision() != 2 {
 		t.Fatalf("revoked grant = %+v, %v", revoked, err)
 	}
+}
+
+func TestReplacementInferenceAttemptAndBudgetUsageAPI(t *testing.T) {
+	ctx := authenticatedContext()
+	service, _ := newEncryptedManagedInferenceAPI(t)
+	module := service.inference.(*inferenceservice.Module)
+	endpoint, err := service.CreateInferenceEndpoint(ctx, &adminv1.CreateInferenceEndpointRequest{Key: "attempt-api-endpoint", DisplayName: "Attempt API endpoint", IdempotencyKey: "attempt-api-endpoint", InitialVersion: &adminv1.InferenceEndpointVersion{ConnectorType: "openai-compatible", EndpointUrl: "https://inference.example.test/v1", NetworkClass: commonv1.InferenceNetworkClass_INFERENCE_NETWORK_CLASS_PUBLIC_INTERNET, PrivacyClass: commonv1.InferencePrivacyClass_INFERENCE_PRIVACY_CLASS_THIRD_PARTY, CredentialAuthTypes: []commonv1.InferenceCredentialAuthType{commonv1.InferenceCredentialAuthType_INFERENCE_CREDENTIAL_AUTH_TYPE_BEARER}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := service.CreateInferenceModel(ctx, &adminv1.CreateInferenceModelRequest{Key: "attempt-api-model", DisplayName: "Attempt API model", IdempotencyKey: "attempt-api-model", InitialVersion: &adminv1.InferenceModelVersion{Kind: commonv1.InferenceModelKind_INFERENCE_MODEL_KIND_GENERATIVE, ProviderModelName: "attempt-chat", PreprocessingContract: &commonv1.InferencePreprocessingContract{ContractId: "attempt-api", ContractVersion: 1, StructuralFingerprint: []byte("attempt-preprocessing")}, OutputContract: &commonv1.InferenceOutputContract{OutputSchemaId: "attempt-output", StructuralFingerprint: []byte("attempt-output")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capability, err := service.CreateInferenceCapability(ctx, &adminv1.CreateInferenceCapabilityRequest{Key: "attempt-api-capability", DisplayName: "Attempt API capability", IdempotencyKey: "attempt-api-capability", InitialVersion: &adminv1.InferenceCapabilityVersion{EndpointVersionId: endpoint.GetInitialVersion().GetInferenceCatalogVersionId(), ModelVersionId: model.GetInitialVersion().GetInferenceCatalogVersionId(), Operation: commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT, BatchingMode: commonv1.InferenceBatchingMode_INFERENCE_BATCHING_MODE_SINGLE, MaximumOutputTokens: 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := service.CreateInferenceCredential(ctx, &adminv1.CreateInferenceCredentialRequest{Key: "attempt-api-credential", DisplayName: "Attempt API credential", EndpointId: endpoint.GetInferenceEndpoint().GetInferenceEndpointId(), AuthType: commonv1.InferenceCredentialAuthType_INFERENCE_CREDENTIAL_AUTH_TYPE_BEARER, SecretValue: []byte("attempt-api-secret"), IdempotencyKey: "attempt-api-credential"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := service.CreateInferenceBudgetPolicy(ctx, &adminv1.CreateInferenceBudgetPolicyRequest{Key: "attempt-api-budget", DisplayName: "Attempt API budget", IdempotencyKey: "attempt-api-budget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	budgetVersion, err := service.CreateInferenceBudgetPolicyVersion(ctx, &adminv1.CreateInferenceBudgetPolicyVersionRequest{InferenceBudgetPolicyId: budget.GetInferenceBudgetPolicy().GetInferenceBudgetPolicyId(), Operations: []commonv1.InferenceOperation{commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT}, UsageModes: []commonv1.InferenceWorkloadMode{commonv1.InferenceWorkloadMode_INFERENCE_WORKLOAD_MODE_INTERACTIVE}, Limits: &commonv1.InferenceBudgetLimits{MaximumRequests: 5, MaximumAttempts: 10, MaximumRetryAttempts: 5, MaximumConcurrentProviderCalls: 2, BatchingMode: commonv1.InferenceBatchingMode_INFERENCE_BATCHING_MODE_SINGLE, MaximumBatchItems: 1, MaximumInputTokensPerRequest: 100, MaximumOutputTokensPerRequest: 50, MaximumInputTokens: 500, MaximumOutputTokens: 250, MaximumProviderMillisPerRequest: 5000, MaximumProviderMillis: 25000}, PolicyPrecondition: &commonv1.EtagPrecondition{Etag: budget.GetInferenceBudgetPolicy().GetEtag()}, IdempotencyKey: "attempt-api-budget-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := service.CreateInferenceProfile(ctx, &adminv1.CreateInferenceProfileRequest{Key: "attempt-api-profile", DisplayName: "Attempt API profile", IdempotencyKey: "attempt-api-profile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileVersion, err := service.CreateInferenceProfileVersion(ctx, &adminv1.CreateInferenceProfileVersionRequest{InferenceProfileId: profile.GetInferenceProfile().GetInferenceProfileId(), Operation: commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT, UsageModes: []commonv1.InferenceWorkloadMode{commonv1.InferenceWorkloadMode_INFERENCE_WORKLOAD_MODE_INTERACTIVE}, ModelVersionId: model.GetInitialVersion().GetInferenceCatalogVersionId(), PreprocessingContract: model.GetInitialVersion().GetModel().GetPreprocessingContract(), OutputContract: model.GetInitialVersion().GetModel().GetOutputContract(), RoutePolicy: &commonv1.InferenceRoutePolicy{MaximumAttempts: 2, OrderedTargets: []*commonv1.InferenceRouteTarget{{EndpointVersionId: endpoint.GetInitialVersion().GetInferenceCatalogVersionId(), ModelVersionId: model.GetInitialVersion().GetInferenceCatalogVersionId(), CapabilityVersionId: capability.GetInitialVersion().GetInferenceCatalogVersionId(), CredentialId: credential.GetCredential().GetInferenceCredentialId(), Priority: 1, FailoverEligible: true}}}, BudgetPolicyVersionId: budgetVersion.GetInferenceBudgetPolicyVersion().GetInferenceBudgetPolicyVersionId(), ProfilePrecondition: &commonv1.EtagPrecondition{Etag: profile.GetInferenceProfile().GetEtag()}, IdempotencyKey: "attempt-api-profile-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorID := uuid.NewString()
+	grant, err := service.CreateInferenceCredentialGrant(ctx, &adminv1.CreateInferenceCredentialGrantRequest{InferenceCredentialId: credential.GetCredential().GetInferenceCredentialId(), Operations: []commonv1.InferenceOperation{commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT}, UsageModes: []commonv1.InferenceWorkloadMode{commonv1.InferenceWorkloadMode_INFERENCE_WORKLOAD_MODE_INTERACTIVE}, InferenceProfileVersionIds: []string{profileVersion.GetInferenceProfileVersion().GetInferenceProfileVersionId()}, CapabilityVersionIds: []string{capability.GetInitialVersion().GetInferenceCatalogVersionId()}, ActorPrincipalIds: []string{actorID}, IdempotencyKey: "attempt-api-grant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateInferenceAuthorizationPolicy(ctx, &adminv1.CreateInferenceAuthorizationPolicyRequest{Operations: []commonv1.InferenceOperation{commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT}, UsageModes: []commonv1.InferenceWorkloadMode{commonv1.InferenceWorkloadMode_INFERENCE_WORKLOAD_MODE_INTERACTIVE}, InferenceProfileVersionIds: []string{profileVersion.GetInferenceProfileVersion().GetInferenceProfileVersionId()}, CapabilityVersionIds: []string{capability.GetInitialVersion().GetInferenceCatalogVersionId()}, Action: commonv1.InferencePolicyAction_INFERENCE_POLICY_ACTION_ALLOW, IdempotencyKey: "attempt-api-policy"}); err != nil {
+		t.Fatal(err)
+	}
+	workload := &commonv1.InferenceWorkloadScope{PrincipalId: actorID, RunId: uuid.NewString()}
+	attempt, _, err := module.AdmitInferenceAttempt(ctx, inferenceservice.AdmitInferenceAttemptInput{AttemptID: uuid.NewString(), RequestID: uuid.NewString(), WorkloadScope: domainInferenceWorkloadScope(workload), ActorPrincipalID: actorID, Operation: "chat", UsageMode: "INTERACTIVE", ProfileVersionID: profileVersion.GetInferenceProfileVersion().GetInferenceProfileVersionId(), BatchItems: 1, ReservedInputTokens: 20, ReservedOutputTokens: 10, ReservedProviderMillis: 1000})
+	if err != nil || attempt.CredentialGrantID != grant.GetGrant().GetInferenceCredentialGrantId() {
+		t.Fatalf("admitted attempt = %+v, %v", attempt, err)
+	}
+	got, err := service.GetInferenceAttempt(ctx, &adminv1.GetInferenceAttemptRequest{InferenceAttemptId: attempt.ID})
+	if err != nil || got.GetAttempt().GetState() != commonv1.InferenceAttemptState_INFERENCE_ATTEMPT_STATE_BUDGET_RESERVED || len(got.GetAttempt().GetAuthorizationRevision()) != 32 {
+		t.Fatalf("get attempt = %+v, %v", got, err)
+	}
+	listed, err := service.ListInferenceAttempts(ctx, &adminv1.ListInferenceAttemptsRequest{RequestId: attempt.RequestID, State: []commonv1.InferenceAttemptState{commonv1.InferenceAttemptState_INFERENCE_ATTEMPT_STATE_BUDGET_RESERVED}})
+	if err != nil || len(listed.GetAttempts()) != 1 {
+		t.Fatalf("list attempts = %+v, %v", listed, err)
+	}
+	usage, err := service.GetInferenceBudgetUsage(ctx, &adminv1.GetInferenceBudgetUsageRequest{InferenceBudgetPolicyVersionId: budgetVersion.GetInferenceBudgetPolicyVersion().GetInferenceBudgetPolicyVersionId(), WorkloadScope: workload})
+	if err != nil || usage.GetUsage().GetUsage().GetAttempts() != 1 || usage.GetUsage().GetUsage().GetActiveProviderCalls() != 1 || usage.GetUsage().GetObservedRevision().GetRevision() == 0 {
+		t.Fatalf("budget usage = %+v, %v", usage, err)
+	}
+}
+
+func domainInferenceWorkloadScope(value *commonv1.InferenceWorkloadScope) domaininference.InferenceWorkloadScope {
+	return domaininference.InferenceWorkloadScope{PrincipalID: value.GetPrincipalId(), DefinitionVersionID: value.GetDefinitionVersionId(), ProcedureID: value.GetProcedureId(), AutomationID: value.GetAutomationId(), InvocationID: value.GetInvocationId(), RunID: value.GetRunId()}
 }
 
 func TestReplacementInferenceCredentialMetadataOnlyLifecycle(t *testing.T) {

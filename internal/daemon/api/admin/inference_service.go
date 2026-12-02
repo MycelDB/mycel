@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"time"
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
@@ -48,6 +49,7 @@ type ManagedInferenceAuthority interface {
 	GetInferenceBudgetPolicyVersion(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceBudgetPolicyVersion, error)
 	ListInferenceBudgetPolicyVersions(context.Context, domaininference.ResourceScope, string) ([]domaininference.InferenceBudgetPolicyVersion, error)
 	ActivateInferenceBudgetPolicyVersion(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceBudgetPolicy, domaininference.InferenceBudgetPolicyVersion, error)
+	GetInferenceBudgetUsage(context.Context, domaininference.ResourceScope, string, domaininference.InferenceWorkloadScope) (domaininference.InferenceBudgetUsageStatus, error)
 	InferenceControlPlaneRevision(context.Context) (uint64, error)
 }
 
@@ -69,6 +71,14 @@ type InferenceAuthorizationAuthority interface {
 	GetInferenceAuthorizationPolicy(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceAuthorizationPolicy, error)
 	ListInferenceAuthorizationPolicies(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceAuthorizationPolicy, error)
 	ExpireInferenceAuthorizationPolicy(context.Context, domaininference.ResourceScope, string, string, string, string) (domaininference.InferenceAuthorizationPolicy, error)
+}
+
+type InferenceAttemptAuthority interface {
+	GetInferenceAttempt(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceAttempt, error)
+	ListInferenceAttempts(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceAttempt, error)
+	ListInferenceAttemptEvents(context.Context, domaininference.ResourceScope, uint64) ([]domaininference.InferenceAttemptEvent, error)
+	NewInferenceAttemptWatchCursor(domaininference.ResourceScope, uint64, time.Time) (daemoninference.InferenceAttemptWatchCursor, error)
+	ValidateInferenceAttemptWatchCursor(domaininference.ResourceScope, daemoninference.InferenceAttemptWatchCursor, time.Time) error
 }
 
 type InferenceDomainResolver interface {
@@ -110,6 +120,7 @@ type AdminInferenceService struct {
 	adminv1.UnimplementedAdminInferenceBudgetServiceServer
 	adminv1.UnimplementedAdminInferenceCredentialServiceServer
 	adminv1.UnimplementedAdminInferenceAuthorizationServiceServer
+	adminv1.UnimplementedAdminInferenceAttemptServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessProfileServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessCredentialServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessGrantServiceServer

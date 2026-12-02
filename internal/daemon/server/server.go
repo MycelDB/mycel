@@ -195,6 +195,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	adminv1.RegisterAdminInferenceBudgetServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceCredentialServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceAuthorizationServiceServer(grpcServer, adminInference)
+	adminv1.RegisterAdminInferenceAttemptServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessProfileServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessCredentialServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessGrantServiceServer(grpcServer, adminInference)

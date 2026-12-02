@@ -1,0 +1,190 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/inference/connectors"
+	inference "github.com/myceldb/mycel/internal/inference/model"
+)
+
+type ExecuteInferenceAttemptInput struct {
+	ResourceScope inference.ResourceScope
+	AttemptID     string
+	Input         string
+	Prompt        string
+	Messages      []inference.Message
+	ImageInputs   []inference.ImageInput
+}
+
+type ExecuteInferenceAttemptResult struct {
+	Attempt           inference.InferenceAttempt
+	ProviderRequestID string
+	Text              string
+	JSON              map[string]any
+	Embedding         []float64
+	Usage             inference.Usage
+}
+
+func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInferenceAttemptInput) (ExecuteInferenceAttemptResult, error) {
+	pending, err := m.GetInferenceAttempt(ctx, input.ResourceScope, input.AttemptID)
+	if err != nil {
+		return ExecuteInferenceAttemptResult{}, err
+	}
+	switch inference.Operation(pending.Operation) {
+	case inference.OperationEmbeddings, inference.OperationChat, inference.OperationSummarize, inference.OperationClassify, inference.OperationImageAnalysis:
+	default:
+		return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), pending, "connector_error", fmt.Errorf("unsupported inference operation %q", pending.Operation))
+	}
+	started, err := m.StartInferenceProviderAttempt(ctx, input.ResourceScope, input.AttemptID)
+	if err != nil {
+		if started.Attempt.ProviderStartFenced && !errors.Is(err, ErrInferenceAttemptAlreadyStarted) {
+			_, _ = m.CompleteInferenceAttempt(context.WithoutCancel(ctx), CompleteInferenceAttemptInput{AttemptID: input.AttemptID, State: inference.InferenceAttemptFailed, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, ErrorReason: "secret_resolution_failed"})
+		}
+		return ExecuteInferenceAttemptResult{Attempt: started.Attempt}, err
+	}
+	secret := started.Secret
+	defer zeroCredentialBytes(secret)
+	attempt := started.Attempt
+	m.controlMu.RLock()
+	endpointVersion, endpointOK := m.controlState.CatalogVersions[attempt.EndpointVersionID]
+	modelVersion, modelOK := m.controlState.CatalogVersions[attempt.ModelVersionID]
+	capabilityVersion, capabilityOK := m.controlState.CatalogVersions[attempt.CapabilityVersionID]
+	credentialMetadata, credentialOK := m.controlState.Credentials[attempt.CredentialID]
+	m.controlMu.RUnlock()
+	if !endpointOK || !modelOK || !capabilityOK || endpointVersion.Endpoint == nil || modelVersion.Model == nil || capabilityVersion.Capability == nil {
+		return m.failInferenceAttemptBeforeProvider(ctx, attempt, "connector_error", errors.New("inference route contracts are unavailable"))
+	}
+	connectorType := inference.ConnectorType(endpointVersion.Endpoint.ConnectorType)
+	connector := m.connector(connectorType)
+	if connector == nil {
+		return m.failInferenceAttemptBeforeProvider(ctx, attempt, "connector_error", fmt.Errorf("connector %q is not registered", connectorType))
+	}
+	endpointID, _ := uuid.Parse(endpointVersion.ID)
+	modelID, _ := uuid.Parse(modelVersion.ID)
+	capabilityID, _ := uuid.Parse(capabilityVersion.ID)
+	endpoint := inference.Endpoint{ID: endpointID, ConnectorType: connectorType, BaseURL: endpointVersion.Endpoint.EndpointURL, NetworkClass: inference.NetworkClass(strings.ToLower(endpointVersion.Endpoint.NetworkClass)), PrivacyClass: inference.PrivacyClass(strings.ToLower(endpointVersion.Endpoint.PrivacyClass)), Enabled: true}
+	model := inference.Model{ID: modelID, Kind: inference.ModelKind(strings.ToLower(modelVersion.Model.Kind)), ProviderModelName: modelVersion.Model.ProviderModelName, MaxOutputTokens: int(modelVersion.Model.MaximumOutputTokens), EmbeddingDims: 0, Enabled: true}
+	capability := inference.Capability{ID: capabilityID, EndpointID: endpointID, ModelID: modelID, Operation: inference.Operation(capabilityVersion.Capability.Operation), SupportsJSONMode: capabilityVersion.Capability.SupportsJSONMode, SupportsToolCalls: capabilityVersion.Capability.SupportsToolCalls, BatchingMode: inference.BatchingMode(strings.ToLower(capabilityVersion.Capability.BatchingMode)), MaxBatchItems: int(capabilityVersion.Capability.MaximumBatchItems), MaxInputTokens: int(capabilityVersion.Capability.MaximumInputTokens), MaxOutputTokens: int(capabilityVersion.Capability.MaximumOutputTokens), Enabled: true}
+	credential := inference.Credential{EndpointID: endpointID, AuthType: inference.CredentialAuthNone, Status: inference.CredentialStatusActive}
+	if attempt.CredentialID != "" {
+		if !credentialOK {
+			return m.failInferenceAttemptBeforeProvider(ctx, attempt, "secret_resolution_failed", errors.New("inference credential metadata is unavailable"))
+		}
+		credentialID, _ := uuid.Parse(credentialMetadata.ID)
+		credential.ID = credentialID
+		credential.AuthType = credentialMetadata.AuthType
+	}
+	providerCtx := ctx
+	cancel := func() {}
+	if !attempt.ReservedUntil.IsZero() {
+		providerCtx, cancel = context.WithDeadline(ctx, attempt.ReservedUntil)
+	}
+	defer cancel()
+	if err := providerCtx.Err(); err != nil {
+		return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), attempt, "provider_deadline_exhausted", err)
+	}
+	providerStarted := time.Now().UTC()
+	var response connectorResponse
+	switch inference.Operation(attempt.Operation) {
+	case inference.OperationEmbeddings:
+		result, invokeErr := connector.Embed(providerCtx, connectors.EmbeddingRequest{Endpoint: endpoint, Model: model, Capability: capability, Credential: credential, Secret: string(secret), Input: input.Input})
+		if invokeErr == nil {
+			invokeErr = validateEmbeddingResponse(result.Vector, model.EmbeddingDims)
+		}
+		response = connectorResponse{ProviderRequestID: result.ProviderRequestID, Embedding: result.Vector, Usage: result.Usage}
+		err = invokeErr
+	case inference.OperationChat, inference.OperationSummarize, inference.OperationClassify, inference.OperationImageAnalysis:
+		messages := managedExecutionMessages(input)
+		result, invokeErr := connector.Chat(providerCtx, connectors.ChatRequest{Endpoint: endpoint, Model: model, Capability: capability, Credential: credential, Secret: string(secret), Messages: messages, Parameters: inference.Parameters{MaxOutputTokens: int(attempt.ReservedOutputTokens)}})
+		response = connectorResponse{ProviderRequestID: result.ProviderRequestID, Text: result.Text, JSON: result.JSON, Usage: result.Usage}
+		err = invokeErr
+	default:
+		err = fmt.Errorf("unsupported inference operation %q", attempt.Operation)
+	}
+	providerCompleted := time.Now().UTC()
+	completion := managedInferenceAttemptCompletion(attempt, connectorType, response, err, providerStarted, providerCompleted)
+	completed, completionErr := m.CompleteInferenceAttempt(context.WithoutCancel(ctx), completion)
+	out := ExecuteInferenceAttemptResult{Attempt: completed, ProviderRequestID: response.ProviderRequestID, Text: response.Text, JSON: response.JSON, Embedding: response.Embedding, Usage: response.Usage}
+	if completionErr != nil {
+		if err != nil {
+			return out, errors.Join(err, completionErr)
+		}
+		return out, completionErr
+	}
+	return out, err
+}
+
+func (m *Module) failInferenceAttemptBeforeProvider(ctx context.Context, attempt inference.InferenceAttempt, reason string, cause error) (ExecuteInferenceAttemptResult, error) {
+	completed, completionErr := m.CompleteInferenceAttempt(ctx, CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: inference.InferenceAttemptFailed, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, ErrorReason: reason})
+	out := ExecuteInferenceAttemptResult{Attempt: completed}
+	if completionErr != nil {
+		return out, errors.Join(cause, completionErr)
+	}
+	return out, cause
+}
+
+func managedInferenceAttemptCompletion(attempt inference.InferenceAttempt, connectorType inference.ConnectorType, response connectorResponse, providerErr error, started, completed time.Time) CompleteInferenceAttemptInput {
+	state := inference.InferenceAttemptSucceeded
+	reason := "succeeded"
+	outcomeKnown := true
+	if providerErr != nil {
+		state = inference.InferenceAttemptFailed
+		reason = budgetOutcome(providerErr)
+		var connectorErr connectors.ConnectorError
+		outcomeKnown = errors.As(providerErr, &connectorErr) && connectorErr.StatusCode > 0
+		if !outcomeKnown {
+			state = inference.InferenceAttemptAmbiguous
+			reason = "provider_outcome_ambiguous"
+		}
+	}
+	usageKnown := budgetUsageKnown(response.Usage, connectorType, inference.Operation(attempt.Operation)) && outcomeKnown
+	providerMillis := completed.Sub(started).Milliseconds()
+	if providerMillis <= 0 {
+		providerMillis = 1
+	}
+	tokenSource := strings.ToLower(strings.TrimSpace(response.Usage.TokenCountSource))
+	if connectorType == inference.ConnectorFake && tokenSource == "estimated" {
+		tokenSource = "deterministic"
+	} else if tokenSource != "provider_reported" {
+		tokenSource = "unavailable"
+	}
+	return CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: state, UsageKnown: usageKnown, OutcomeKnown: outcomeKnown, ProviderDurationKnown: outcomeKnown, InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens, ProviderMillis: providerMillis, ProviderRequestID: response.ProviderRequestID, ErrorReason: reason, TokenCountSource: tokenSource}
+}
+
+func managedExecutionMessages(input ExecuteInferenceAttemptInput) []inference.Message {
+	req := struct {
+		Messages    []inference.Message
+		ImageInputs []inference.ImageInput
+		Prompt      string
+		Input       string
+	}{Messages: input.Messages, ImageInputs: input.ImageInputs, Prompt: input.Prompt, Input: input.Input}
+	messages := make([]inference.Message, 0, len(req.Messages)+2)
+	if len(req.Messages) > 0 {
+		for _, message := range req.Messages {
+			cloned := message
+			cloned.Parts = cloneMessageParts(message.Parts)
+			messages = append(messages, cloned)
+		}
+		return appendImagesToUserMessage(messages, req.ImageInputs)
+	}
+	if strings.TrimSpace(req.Prompt) != "" {
+		messages = append(messages, inference.Message{Role: "system", Content: req.Prompt})
+	}
+	if strings.TrimSpace(req.Input) != "" || len(req.ImageInputs) > 0 {
+		message := inference.Message{Role: "user", Content: req.Input}
+		if len(req.ImageInputs) > 0 {
+			message.Content = ""
+			if strings.TrimSpace(req.Input) != "" {
+				message.Parts = append(message.Parts, inference.MessagePart{Type: "text", Text: req.Input})
+			}
+			message.Parts = append(message.Parts, imageMessageParts(req.ImageInputs)...)
+		}
+		messages = append(messages, message)
+	}
+	return messages
+}

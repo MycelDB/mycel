@@ -63,9 +63,13 @@ profile-version, budget-policy-version, and write-only credential resources with
 exact dependency fingerprints, deterministic routing, global embedding-type claims,
 encrypted immutable secret versions, opaque authorization revisions, revocation and
 erasure, revisioned credential grants and authorization policies with exact scoped
-selectors and retirement fences, encrypted local projection persistence, replay,
-restart, and snapshot coverage. Atomic admission, accounting, provider-start
-fencing, duplicate suppression, and sanitized attempt authority remain in progress. Future destructive or
-release-qualification runs remain separately
+selectors and retirement fences, atomic admission and budget reservation,
+provider-start authorization fences before secret access, duplicate-attempt
+suppression, conservative ambiguous charging, append-only sanitized attempt evidence,
+budget-usage projection, encrypted local projection persistence, replay, restart,
+and snapshot coverage. Price-catalog integration and broader distributed/operational
+attempt evidence remain in progress.
+
+Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated
 artifact roots.
