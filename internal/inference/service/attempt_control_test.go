@@ -26,6 +26,7 @@ type managedAttemptFixture struct {
 	budget     inference.InferenceBudgetPolicyVersion
 	grant      inference.InferenceCredentialGrant
 	policy     inference.InferenceAuthorizationPolicy
+	price      inference.InferenceCatalogVersion
 }
 
 func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContract) managedAttemptFixture {
@@ -44,6 +45,14 @@ func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContrac
 	_, capability, err := module.CreateInferenceCatalogResource(ctx, CreateInferenceCatalogResourceInput{Kind: inference.CatalogResourceCapability, Scope: scope, Key: "attempt-capability", DisplayName: "Attempt capability", IdempotencyKey: "attempt-capability", InitialVersion: inference.InferenceCatalogVersion{Capability: &inference.CapabilityVersionContract{EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, Operation: string(inference.OperationChat), BatchingMode: "SINGLE", MaximumOutputTokens: 512}}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var price inference.InferenceCatalogVersion
+	if limits.PriceDefinitionVersionID == "test-authoritative-price" {
+		_, price, err = module.CreateInferenceCatalogResource(ctx, CreateInferenceCatalogResourceInput{Kind: inference.CatalogResourcePriceDefinition, Scope: scope, Key: "attempt-price", DisplayName: "Attempt price", IdempotencyKey: "attempt-price", InitialVersion: inference.InferenceCatalogVersion{PriceDefinition: &inference.PriceDefinitionVersionContract{Currency: "USD", CapabilityVersionIDs: []string{capability.ID}, FixedRequestMicros: 3, BatchItemMicros: 2, InputMicrosPerMillionTokens: 1_000_000, OutputMicrosPerMillionTokens: 2_000_000}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		limits.PriceDefinitionVersionID = price.ID
 	}
 	credential, err := module.CreateInferenceCredential(ctx, CreateInferenceCredentialInput{Scope: scope, Key: "attempt-credential", DisplayName: "Attempt credential", EndpointID: endpointRoot.ID, AuthType: inference.CredentialAuthBearer, SecretValue: []byte("attempt-provider-secret"), IdempotencyKey: "attempt-credential"})
 	if err != nil {
@@ -74,7 +83,7 @@ func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContrac
 	if err != nil {
 		t.Fatal(err)
 	}
-	return managedAttemptFixture{module: module, scope: scope, actorID: actorID, credential: credential, profile: profile, budget: budget, grant: grant, policy: policy}
+	return managedAttemptFixture{module: module, scope: scope, actorID: actorID, credential: credential, profile: profile, budget: budget, grant: grant, policy: policy, price: price}
 }
 
 func defaultManagedAttemptLimits() inference.BudgetLimitsContract {
@@ -258,6 +267,59 @@ func TestInferenceAttemptCostBudgetFailsClosedWithoutPriceAuthority(t *testing.T
 	_, calls := fake.Calls()
 	if calls != 0 {
 		t.Fatalf("provider calls for denied cost attempt = %d, want 0", calls)
+	}
+}
+
+func TestInferenceAttemptAuthoritativePricingReservesChargesAndFencesRetirement(t *testing.T) {
+	ctx := context.Background()
+	limits := defaultManagedAttemptLimits()
+	limits.Currency = "USD"
+	limits.PriceDefinitionVersionID = "test-authoritative-price"
+	limits.MaximumEstimatedCostMicros = 60
+	limits.MaximumBatchItems = 100
+	fixture := newManagedAttemptFixture(t, limits)
+	if fixture.price.ID == "" || len(fixture.budget.ResolvedDependencies) != 1 || fixture.budget.ResolvedDependencies[0].Identity.VersionID != fixture.price.ID {
+		t.Fatalf("price dependency was not resolved: price=%+v budget=%+v", fixture.price, fixture.budget)
+	}
+
+	priceRoot, err := fixture.module.GetInferenceCatalogResource(ctx, fixture.scope, inference.CatalogResourcePriceDefinition, fixture.price.ResourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := fixture.module.CreateInferenceCatalogVersion(ctx, CreateInferenceCatalogVersionInput{Kind: inference.CatalogResourcePriceDefinition, ResourceID: priceRoot.ID, Scope: fixture.scope, ExpectedETag: priceRoot.ETag, IdempotencyKey: "attempt-price-v2", PriceDefinition: &inference.PriceDefinitionVersionContract{Currency: "USD", CapabilityVersionIDs: append([]string(nil), fixture.price.PriceDefinition.CapabilityVersionIDs...), FixedRequestMicros: 4, BatchItemMicros: 2, InputMicrosPerMillionTokens: 1_000_000, OutputMicrosPerMillionTokens: 2_000_000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.module.ActivateInferenceCatalogVersion(ctx, fixture.scope, replacement.ID, replacement.ETag, "activate-attempt-price-v2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.module.RetireInferenceCatalogVersion(ctx, fixture.scope, fixture.price.ID, fixture.price.ETag, "retire-referenced-price"); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "budget policy") {
+		t.Fatalf("referenced price retirement code = %v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
+	}
+
+	input := managedAttemptInput(fixture, uuid.NewString(), uuid.NewString(), 1000)
+	attempt, _, err := fixture.module.AdmitInferenceAttempt(ctx, input)
+	if err != nil || attempt.PriceDefinitionVersionID != fixture.price.ID || attempt.ReservedCostMicros != 45 || attempt.ChargedCostMicros != 45 {
+		t.Fatalf("priced admission = %+v, %v", attempt, err)
+	}
+	started, err := fixture.module.StartInferenceProviderAttempt(ctx, fixture.scope, attempt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroCredentialBytes(started.Secret)
+	completed, err := fixture.module.CompleteInferenceAttempt(ctx, CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: inference.InferenceAttemptSucceeded, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, InputTokens: 12, OutputTokens: 4, ProviderMillis: 10})
+	if err != nil || completed.ChargedCostMicros != 25 || completed.ReservedCostMicros != 45 {
+		t.Fatalf("priced completion = %+v, %v", completed, err)
+	}
+	usage, err := fixture.module.GetInferenceBudgetUsage(ctx, fixture.scope, fixture.budget.ID, input.WorkloadScope)
+	if err != nil || usage.Usage.EstimatedCostMicros != 25 {
+		t.Fatalf("priced usage = %+v, %v", usage, err)
+	}
+	second := managedAttemptInput(fixture, uuid.NewString(), uuid.NewString(), 1000)
+	second.WorkloadScope = input.WorkloadScope
+	denied, _, err := fixture.module.AdmitInferenceAttempt(ctx, second)
+	if !errors.Is(err, ErrInferenceAttemptDenied) || denied.ErrorReason != "cost_limit_exhausted" || denied.PriceDefinitionVersionID != fixture.price.ID || denied.ReservedCostMicros != 45 {
+		t.Fatalf("priced cost denial = %+v, %v", denied, err)
 	}
 }
 

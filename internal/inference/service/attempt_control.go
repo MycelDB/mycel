@@ -447,6 +447,20 @@ func applyInferenceAttemptMutation(state *inferenceControlState, mutation infere
 		if item.State == inference.InferenceAttemptBudgetReserved && (completion.State == inference.InferenceAttemptAmbiguous || completion.State == inference.InferenceAttemptSucceeded || completion.ProviderRequestID != "") {
 			return true, status.Error(codes.InvalidArgument, "an attempt without a provider-start fence cannot succeed, be ambiguous or record a provider request")
 		}
+		if item.PriceDefinitionVersionID != "" && item.ProviderStartFenced && completion.UsageKnown && completion.OutcomeKnown {
+			price, ok := state.CatalogVersions[item.PriceDefinitionVersionID]
+			if !ok || price.PriceDefinition == nil || !stringListContainsExact(price.PriceDefinition.CapabilityVersionIDs, item.CapabilityVersionID) {
+				return true, status.Error(codes.FailedPrecondition, "inference attempt price definition is unavailable")
+			}
+			charged, overflow := calculateInferencePrice(*price.PriceDefinition, item.BatchItems, completion.InputTokens, completion.OutputTokens)
+			if overflow {
+				charged = int64(^uint64(0) >> 1)
+			}
+			if completion.ChargedCostMicros != 0 && completion.ChargedCostMicros != charged {
+				return true, status.Error(codes.InvalidArgument, "inference attempt charged cost does not match authoritative pricing")
+			}
+			completion.ChargedCostMicros = charged
+		}
 		applyInferenceAttemptCompletion(&item, completion, mutation.At)
 		item.UpdateRevision, item.UpdateTime = nextRevision, mutation.At
 		appendInferenceAttemptEvent(state, &item, mutation.At)
@@ -550,6 +564,9 @@ func decideInferenceAttemptAdmission(state inferenceControlState, admission infe
 	if admission.PreflightDenialReason != "" {
 		return attempt, admission.PreflightDenialReason
 	}
+	if denial := priceInferenceAttemptReservation(state, budget, admission, &attempt); denial != "" {
+		return attempt, denial
+	}
 	if denial := reserveInferenceAttemptBudget(state, budget, admission, &attempt, at); denial != "" {
 		return attempt, denial
 	}
@@ -590,6 +607,55 @@ func recheckInferenceAttemptAuthorization(state inferenceControlState, attempt i
 	return ""
 }
 
+func priceInferenceAttemptReservation(state inferenceControlState, budget inference.InferenceBudgetPolicyVersion, admission inferenceAttemptAdmission, attempt *inference.InferenceAttempt) string {
+	priceID := strings.TrimSpace(budget.Limits.PriceDefinitionVersionID)
+	if priceID == "" {
+		if budget.Limits.MaximumEstimatedCostMicros > 0 {
+			return "price_definition_unavailable"
+		}
+		return ""
+	}
+	price, ok := state.CatalogVersions[priceID]
+	if !ok || price.Kind != inference.CatalogResourcePriceDefinition || price.Scope != budget.Scope || price.PriceDefinition == nil || price.Lifecycle != catalogmodel.LifecycleActive || price.Readiness != catalogmodel.ReadinessReady || price.PriceDefinition.Currency != budget.Limits.Currency || !stringListContainsExact(price.PriceDefinition.CapabilityVersionIDs, attempt.CapabilityVersionID) {
+		return "price_definition_unavailable"
+	}
+	cost, overflow := calculateInferencePrice(*price.PriceDefinition, admission.BatchItems, admission.ReservedInputTokens, admission.ReservedOutputTokens)
+	if overflow {
+		return "cost_overflow"
+	}
+	if admission.ReservedCostMicros != 0 && admission.ReservedCostMicros != cost {
+		return "invalid_reservation"
+	}
+	attempt.PriceDefinitionVersionID = price.ID
+	attempt.ReservedCostMicros = cost
+	attempt.ChargedCostMicros = cost
+	return ""
+}
+
+func calculateInferencePrice(price inference.PriceDefinitionVersionContract, batchItems, inputTokens, outputTokens int64) (int64, bool) {
+	if batchItems < 0 || inputTokens < 0 || outputTokens < 0 {
+		return 0, true
+	}
+	maxInt := int64(^uint64(0) >> 1)
+	if price.BatchItemMicros > 0 && batchItems > maxInt/price.BatchItemMicros {
+		return maxInt, true
+	}
+	cost := price.FixedRequestMicros + batchItems*price.BatchItemMicros
+	if cost < price.FixedRequestMicros {
+		return maxInt, true
+	}
+	inputCost, err := ceilMulPerMillion(inputTokens, price.InputMicrosPerMillionTokens)
+	if err != nil || cost > maxInt-inputCost {
+		return maxInt, true
+	}
+	cost += inputCost
+	outputCost, err := ceilMulPerMillion(outputTokens, price.OutputMicrosPerMillionTokens)
+	if err != nil || cost > maxInt-outputCost {
+		return maxInt, true
+	}
+	return cost + outputCost, false
+}
+
 func reserveInferenceAttemptBudget(state inferenceControlState, budget inference.InferenceBudgetPolicyVersion, admission inferenceAttemptAdmission, attempt *inference.InferenceAttempt, at time.Time) string {
 	if !stringSliceContains(budget.Operations, admission.Operation) || !workloadModeContains(budget.UsageModes, admission.UsageMode) {
 		return "budget_policy_incompatible"
@@ -598,7 +664,7 @@ func reserveInferenceAttemptBudget(state inferenceControlState, budget inference
 	if admission.BatchItems <= 0 || (limits.BatchingMode == "SINGLE" && admission.BatchItems != 1) || (limits.MaximumBatchItems > 0 && admission.BatchItems > limits.MaximumBatchItems) {
 		return "batch_limit_exceeded"
 	}
-	if admission.ReservedInputTokens < 0 || admission.ReservedOutputTokens < 0 || admission.ReservedProviderMillis <= 0 || admission.ReservedProviderMillis > maxInferenceProviderMillis || admission.ReservedCostMicros < 0 {
+	if admission.ReservedInputTokens < 0 || admission.ReservedOutputTokens < 0 || admission.ReservedProviderMillis <= 0 || admission.ReservedProviderMillis > maxInferenceProviderMillis || attempt.ReservedCostMicros < 0 {
 		return "invalid_reservation"
 	}
 	if limitExceeded(0, admission.ReservedInputTokens, limits.MaximumInputTokensPerRequest) {
@@ -609,9 +675,6 @@ func reserveInferenceAttemptBudget(state inferenceControlState, budget inference
 	}
 	if limitExceeded(0, admission.ReservedProviderMillis, limits.MaximumProviderMillisPerRequest) {
 		return "provider_time_per_request_exceeded"
-	}
-	if limits.MaximumEstimatedCostMicros > 0 {
-		return "price_definition_unavailable"
 	}
 	usage, _, _ := inferenceAttemptBudgetUsage(state, budget.ID, admission.WorkloadScope)
 	newRequest := true
@@ -645,7 +708,7 @@ func reserveInferenceAttemptBudget(state inferenceControlState, budget inference
 	if limitExceeded(usage.ProviderMillis, admission.ReservedProviderMillis, limits.MaximumProviderMillis) {
 		return "provider_time_limit_exhausted"
 	}
-	if limitExceeded(usage.EstimatedCostMicros, admission.ReservedCostMicros, limits.MaximumEstimatedCostMicros) {
+	if limitExceeded(usage.EstimatedCostMicros, attempt.ReservedCostMicros, limits.MaximumEstimatedCostMicros) {
 		return "cost_limit_exhausted"
 	}
 	return ""
@@ -1128,6 +1191,26 @@ func validateInferenceAttemptState(state inferenceControlState) error {
 		}
 		if inferenceControlHash(latest[id]) != inferenceControlHash(item) {
 			return fmt.Errorf("inference attempt %s does not match its latest event", id)
+		}
+		if item.PriceDefinitionVersionID != "" {
+			price, ok := state.CatalogVersions[item.PriceDefinitionVersionID]
+			budget, budgetOK := state.BudgetPolicyVersions[item.BudgetPolicyVersionID]
+			if !ok || !budgetOK || price.Kind != inference.CatalogResourcePriceDefinition || price.PriceDefinition == nil || budget.Limits.PriceDefinitionVersionID != price.ID || !stringListContainsExact(price.PriceDefinition.CapabilityVersionIDs, item.CapabilityVersionID) {
+				return fmt.Errorf("inference attempt %s has invalid price definition evidence", id)
+			}
+			reserved, overflow := calculateInferencePrice(*price.PriceDefinition, item.BatchItems, item.ReservedInputTokens, item.ReservedOutputTokens)
+			if overflow || reserved != item.ReservedCostMicros {
+				return fmt.Errorf("inference attempt %s has invalid reserved cost", id)
+			}
+			if item.ProviderStartFenced && item.UsageKnown {
+				charged, chargedOverflow := calculateInferencePrice(*price.PriceDefinition, item.BatchItems, item.InputTokens, item.OutputTokens)
+				if chargedOverflow {
+					charged = int64(^uint64(0) >> 1)
+				}
+				if charged != item.ChargedCostMicros {
+					return fmt.Errorf("inference attempt %s has invalid charged cost", id)
+				}
+			}
 		}
 		if item.State == inference.InferenceAttemptProviderStarted && (!item.ProviderStartFenced || item.ProviderStartTime.IsZero()) {
 			return fmt.Errorf("inference attempt %s has invalid provider-start evidence", id)

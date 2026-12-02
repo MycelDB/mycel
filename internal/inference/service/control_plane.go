@@ -29,7 +29,7 @@ import (
 
 const (
 	recordTypeInferenceControlPlane wal.RecordType = "inference.control-plane.v1"
-	inferenceControlStateVersion                   = 5
+	inferenceControlStateVersion                   = 6
 )
 
 var (
@@ -137,15 +137,16 @@ type CreateInferenceCatalogResourceInput struct {
 }
 
 type CreateInferenceCatalogVersionInput struct {
-	ID             string
-	Kind           inference.CatalogResourceKind
-	ResourceID     string
-	Scope          inference.ResourceScope
-	Endpoint       *inference.EndpointVersionContract
-	Model          *inference.ModelVersionContract
-	Capability     *inference.CapabilityVersionContract
-	ExpectedETag   string
-	IdempotencyKey string
+	ID              string
+	Kind            inference.CatalogResourceKind
+	ResourceID      string
+	Scope           inference.ResourceScope
+	Endpoint        *inference.EndpointVersionContract
+	Model           *inference.ModelVersionContract
+	Capability      *inference.CapabilityVersionContract
+	PriceDefinition *inference.PriceDefinitionVersionContract
+	ExpectedETag    string
+	IdempotencyKey  string
 }
 
 func newInferenceControlState() inferenceControlState {
@@ -220,7 +221,7 @@ func (m *Module) CreateInferenceCatalogVersion(ctx context.Context, input Create
 		}
 		input.ID = uuid.NewSHA1(inferenceCatalogVersionNamespace, []byte(input.ResourceID+"\x00"+seed)).String()
 	}
-	version := inference.InferenceCatalogVersion{ID: input.ID, Kind: input.Kind, ResourceID: input.ResourceID, Scope: input.Scope, Endpoint: input.Endpoint, Model: input.Model, Capability: input.Capability, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady, CreateTime: time.Now().UTC(), UpdateTime: time.Now().UTC()}
+	version := inference.InferenceCatalogVersion{ID: input.ID, Kind: input.Kind, ResourceID: input.ResourceID, Scope: input.Scope, Endpoint: input.Endpoint, Model: input.Model, Capability: input.Capability, PriceDefinition: input.PriceDefinition, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady, CreateTime: time.Now().UTC(), UpdateTime: time.Now().UTC()}
 	if err := m.prepareInferenceCatalogVersion(ctx, &version); err != nil {
 		return inference.InferenceCatalogVersion{}, err
 	}
@@ -335,6 +336,13 @@ func (m *Module) prepareInferenceCatalogVersion(ctx context.Context, item *infer
 	if item == nil {
 		return status.Error(codes.InvalidArgument, "inference catalog version is required")
 	}
+	if item.PriceDefinition != nil {
+		item.PriceDefinition.Currency = strings.ToUpper(strings.TrimSpace(item.PriceDefinition.Currency))
+		for index := range item.PriceDefinition.CapabilityVersionIDs {
+			item.PriceDefinition.CapabilityVersionIDs[index] = strings.TrimSpace(item.PriceDefinition.CapabilityVersionIDs[index])
+		}
+		sort.Strings(item.PriceDefinition.CapabilityVersionIDs)
+	}
 	if err := validateInferenceCatalogVersionShape(*item); err != nil {
 		return err
 	}
@@ -356,6 +364,16 @@ func (m *Module) prepareInferenceCatalogVersion(ctx context.Context, item *infer
 		item.ResolvedDependencies = []catalogmodel.ResolvedDependency{
 			{Identity: catalogmodel.ResourceIdentity{ResourceType: "inference_endpoint_version", ResourceID: endpoint.ResourceID, VersionID: endpoint.ID, SpaceID: endpoint.Scope.SpaceID, DomainID: endpoint.Scope.DomainID}, StructuralFingerprint: endpoint.StructuralFingerprint, DependencyKind: "endpoint_version"},
 			{Identity: catalogmodel.ResourceIdentity{ResourceType: "inference_model_version", ResourceID: model.ResourceID, VersionID: model.ID, SpaceID: model.Scope.SpaceID, DomainID: model.Scope.DomainID}, StructuralFingerprint: model.StructuralFingerprint, DependencyKind: "model_version"},
+		}
+	}
+	if item.PriceDefinition != nil {
+		item.ResolvedDependencies = item.ResolvedDependencies[:0]
+		for _, capabilityID := range item.PriceDefinition.CapabilityVersionIDs {
+			capability, err := m.GetInferenceCatalogVersion(ctx, item.Scope, capabilityID)
+			if err != nil || capability.Kind != inference.CatalogResourceCapability || capability.Lifecycle != catalogmodel.LifecycleActive || capability.Readiness != catalogmodel.ReadinessReady {
+				return status.Error(codes.FailedPrecondition, "price definition capability version is unavailable")
+			}
+			item.ResolvedDependencies = append(item.ResolvedDependencies, catalogmodel.ResolvedDependency{Identity: catalogmodel.ResourceIdentity{ResourceType: "inference_capability_version", ResourceID: capability.ResourceID, VersionID: capability.ID, SpaceID: capability.Scope.SpaceID, DomainID: capability.Scope.DomainID}, StructuralFingerprint: capability.StructuralFingerprint, DependencyKind: "priced_capability_version"})
 		}
 	}
 	item.StructuralFingerprint = inferenceCatalogVersionFingerprint(*item)
@@ -557,6 +575,16 @@ func applyInferenceControlMutationToState(state *inferenceControlState, mutation
 				}
 			}
 		}
+		for _, dependent := range state.BudgetPolicyVersions {
+			if dependent.Lifecycle == catalogmodel.LifecycleRetired || dependent.Lifecycle == catalogmodel.LifecycleDeleted {
+				continue
+			}
+			for _, dependency := range dependent.ResolvedDependencies {
+				if dependency.Identity.VersionID == version.ID {
+					return status.Error(codes.FailedPrecondition, "inference catalog version is still referenced by an inference budget policy")
+				}
+			}
+		}
 		if inferenceAuthorizationReferencesVersion(*state, version.ID) {
 			return status.Error(codes.FailedPrecondition, "inference catalog version is still referenced by inference authorization")
 		}
@@ -599,6 +627,19 @@ func validateCapabilityModelCompatibility(capability inference.CapabilityVersion
 }
 
 func validateInferenceControlDependencies(state *inferenceControlState, item inference.InferenceCatalogVersion) error {
+	if item.PriceDefinition != nil {
+		fingerprints := map[string]string{}
+		for _, dependency := range item.ResolvedDependencies {
+			fingerprints[dependency.Identity.VersionID] = dependency.StructuralFingerprint
+		}
+		for _, capabilityID := range item.PriceDefinition.CapabilityVersionIDs {
+			capability, ok := state.CatalogVersions[capabilityID]
+			if !ok || capability.Kind != inference.CatalogResourceCapability || capability.Scope != item.Scope || capability.Lifecycle != catalogmodel.LifecycleActive || capability.Readiness != catalogmodel.ReadinessReady || fingerprints[capability.ID] != capability.StructuralFingerprint {
+				return status.Error(codes.FailedPrecondition, "price definition capability dependency changed")
+			}
+		}
+		return nil
+	}
 	if item.Capability == nil {
 		return nil
 	}
@@ -628,7 +669,7 @@ func validateInferenceCatalogResource(item inference.InferenceCatalogResource) e
 		return err
 	}
 	switch item.Kind {
-	case inference.CatalogResourceEndpoint, inference.CatalogResourceModel, inference.CatalogResourceCapability:
+	case inference.CatalogResourceEndpoint, inference.CatalogResourceModel, inference.CatalogResourceCapability, inference.CatalogResourcePriceDefinition:
 	default:
 		return status.Error(codes.InvalidArgument, "inference catalog resource kind is required")
 	}
@@ -656,6 +697,9 @@ func validateInferenceCatalogVersionShape(item inference.InferenceCatalogVersion
 		contracts++
 	}
 	if item.Capability != nil {
+		contracts++
+	}
+	if item.PriceDefinition != nil {
 		contracts++
 	}
 	if contracts != 1 {
@@ -755,6 +799,26 @@ func validateInferenceCatalogVersionShape(item inference.InferenceCatalogVersion
 			if definition.Sensitive {
 				return status.Error(codes.InvalidArgument, "sensitive capability parameters cannot have persisted defaults")
 			}
+		}
+	case inference.CatalogResourcePriceDefinition:
+		if item.PriceDefinition == nil || len(item.PriceDefinition.Currency) != 3 || len(item.PriceDefinition.CapabilityVersionIDs) == 0 {
+			return status.Error(codes.InvalidArgument, "price definition currency and capability versions are required")
+		}
+		if item.PriceDefinition.Currency != strings.ToUpper(strings.TrimSpace(item.PriceDefinition.Currency)) {
+			return status.Error(codes.InvalidArgument, "price definition currency must be an uppercase three-letter code")
+		}
+		if item.PriceDefinition.FixedRequestMicros < 0 || item.PriceDefinition.BatchItemMicros < 0 || item.PriceDefinition.InputMicrosPerMillionTokens < 0 || item.PriceDefinition.OutputMicrosPerMillionTokens < 0 {
+			return status.Error(codes.InvalidArgument, "price definition rates cannot be negative")
+		}
+		if item.PriceDefinition.FixedRequestMicros == 0 && item.PriceDefinition.BatchItemMicros == 0 && item.PriceDefinition.InputMicrosPerMillionTokens == 0 && item.PriceDefinition.OutputMicrosPerMillionTokens == 0 {
+			return status.Error(codes.InvalidArgument, "price definition requires at least one non-zero rate")
+		}
+		seen := map[string]bool{}
+		for _, capabilityID := range item.PriceDefinition.CapabilityVersionIDs {
+			if _, err := uuid.Parse(capabilityID); err != nil || seen[capabilityID] {
+				return status.Error(codes.InvalidArgument, "price definition capability versions must be unique UUIDs")
+			}
+			seen[capabilityID] = true
 		}
 	default:
 		return status.Error(codes.InvalidArgument, "inference catalog resource kind is required")
@@ -908,7 +972,7 @@ func validateInferenceControlState(state inferenceControlState) error {
 }
 
 func normalizeInferenceControlState(state *inferenceControlState) {
-	if state.Version == 1 || state.Version == 2 || state.Version == 3 || state.Version == 4 {
+	if state.Version == 1 || state.Version == 2 || state.Version == 3 || state.Version == 4 || state.Version == 5 {
 		state.Version = inferenceControlStateVersion
 	}
 	if state.Resources == nil {
@@ -993,15 +1057,25 @@ func cloneInferenceCatalogVersion(item inference.InferenceCatalogVersion) infere
 }
 
 func inferenceCatalogVersionFingerprint(item inference.InferenceCatalogVersion) string {
+	if item.PriceDefinition == nil {
+		// Preserve the format used by control-plane state versions 1 through 5.
+		return inferenceControlHash(struct {
+			Kind         inference.CatalogResourceKind
+			ResourceID   string
+			Scope        inference.ResourceScope
+			Endpoint     *inference.EndpointVersionContract
+			Model        *inference.ModelVersionContract
+			Capability   *inference.CapabilityVersionContract
+			Dependencies []catalogmodel.ResolvedDependency
+		}{item.Kind, item.ResourceID, item.Scope, item.Endpoint, item.Model, item.Capability, item.ResolvedDependencies})
+	}
 	return inferenceControlHash(struct {
-		Kind         inference.CatalogResourceKind
-		ResourceID   string
-		Scope        inference.ResourceScope
-		Endpoint     *inference.EndpointVersionContract
-		Model        *inference.ModelVersionContract
-		Capability   *inference.CapabilityVersionContract
-		Dependencies []catalogmodel.ResolvedDependency
-	}{item.Kind, item.ResourceID, item.Scope, item.Endpoint, item.Model, item.Capability, item.ResolvedDependencies})
+		Kind            inference.CatalogResourceKind
+		ResourceID      string
+		Scope           inference.ResourceScope
+		PriceDefinition *inference.PriceDefinitionVersionContract
+		Dependencies    []catalogmodel.ResolvedDependency
+	}{item.Kind, item.ResourceID, item.Scope, item.PriceDefinition, item.ResolvedDependencies})
 }
 
 func inferenceCatalogVersionETag(item inference.InferenceCatalogVersion) string {

@@ -198,6 +198,58 @@ func (s *AdminInferenceService) ListInferenceCapabilities(ctx context.Context, r
 	return response, nil
 }
 
+func (s *AdminInferenceService) CreateInferencePriceDefinition(ctx context.Context, req *adminv1.CreateInferencePriceDefinitionRequest) (*adminv1.CreateInferencePriceDefinitionResponse, error) {
+	authority, scope, err := s.inferenceCatalogAuthority(ctx, req.GetScope(), capInferenceCatalogManage)
+	if err != nil {
+		return nil, err
+	}
+	contract, err := inferencePriceDefinitionContractFromProto(req.GetInitialVersion())
+	if err != nil {
+		return nil, err
+	}
+	resource, version, err := authority.CreateInferenceCatalogResource(ctx, daemoninference.CreateInferenceCatalogResourceInput{ID: req.GetInferencePriceDefinitionId(), Kind: domaininference.CatalogResourcePriceDefinition, Scope: scope, Key: req.GetKey(), DisplayName: req.GetDisplayName(), Description: req.GetDescription(), Labels: req.GetLabels(), IdempotencyKey: req.GetIdempotencyKey(), InitialVersion: domaininference.InferenceCatalogVersion{PriceDefinition: &contract}})
+	if err != nil {
+		return nil, err
+	}
+	return &adminv1.CreateInferencePriceDefinitionResponse{InferencePriceDefinition: inferencePriceDefinitionToProto(resource), InitialVersion: inferenceCatalogVersionToProto(version)}, nil
+}
+
+func (s *AdminInferenceService) GetInferencePriceDefinition(ctx context.Context, req *adminv1.GetInferencePriceDefinitionRequest) (*adminv1.GetInferencePriceDefinitionResponse, error) {
+	authority, scope, err := s.inferenceCatalogAuthority(ctx, req.GetScope(), capInferenceCatalogRead)
+	if err != nil {
+		return nil, err
+	}
+	resource, err := authority.GetInferenceCatalogResource(ctx, scope, domaininference.CatalogResourcePriceDefinition, req.GetInferencePriceDefinitionId())
+	if err != nil {
+		return nil, err
+	}
+	version, err := authority.GetInferenceCatalogVersion(ctx, scope, resource.ActiveVersionID)
+	if err != nil {
+		return nil, err
+	}
+	return &adminv1.GetInferencePriceDefinitionResponse{InferencePriceDefinition: inferencePriceDefinitionToProto(resource), ActiveVersion: inferenceCatalogVersionToProto(version)}, nil
+}
+
+func (s *AdminInferenceService) ListInferencePriceDefinitions(ctx context.Context, req *adminv1.ListInferencePriceDefinitionsRequest) (*adminv1.ListInferencePriceDefinitionsResponse, error) {
+	authority, scope, err := s.inferenceCatalogAuthority(ctx, req.GetScope(), capInferenceCatalogRead)
+	if err != nil {
+		return nil, err
+	}
+	items, err := authority.ListInferenceCatalogResources(ctx, scope, domaininference.CatalogResourcePriceDefinition)
+	if err != nil {
+		return nil, err
+	}
+	page, next, err := paginateAdminInference(items, int(req.GetPageSize()), req.GetPageToken())
+	if err != nil {
+		return nil, err
+	}
+	response := &adminv1.ListInferencePriceDefinitionsResponse{NextPageToken: next}
+	for _, item := range page {
+		response.InferencePriceDefinitions = append(response.InferencePriceDefinitions, inferencePriceDefinitionToProto(item))
+	}
+	return response, nil
+}
+
 func (s *AdminInferenceService) CreateInferenceCatalogVersion(ctx context.Context, req *adminv1.CreateInferenceCatalogVersionRequest) (*adminv1.CreateInferenceCatalogVersionResponse, error) {
 	authority, scope, err := s.inferenceCatalogAuthority(ctx, req.GetScope(), capInferenceCatalogManage)
 	if err != nil {
@@ -224,6 +276,12 @@ func (s *AdminInferenceService) CreateInferenceCatalogVersion(ctx context.Contex
 			return nil, mapErr
 		}
 		input.Capability = &contract
+	case domaininference.CatalogResourcePriceDefinition:
+		contract, mapErr := inferencePriceDefinitionContractFromProto(req.GetPriceDefinition())
+		if mapErr != nil {
+			return nil, mapErr
+		}
+		input.PriceDefinition = &contract
 	default:
 		return nil, status.Error(codes.InvalidArgument, "resource_kind is required")
 	}
@@ -397,6 +455,13 @@ func inferenceCapabilityContractFromProto(value *adminv1.InferenceCapabilityVers
 	return domaininference.CapabilityVersionContract{EndpointVersionID: value.GetEndpointVersionId(), ModelVersionID: value.GetModelVersionId(), Operation: operationFromProto(value.GetOperation()), SupportsJSONMode: value.GetSupportsJsonMode(), SupportsToolCalls: value.GetSupportsToolCalls(), BatchingMode: batchingModeFromProto(value.GetBatchingMode()), MaximumBatchItems: value.GetMaximumBatchItems(), MaximumInputTokens: value.GetMaximumInputTokens(), MaximumOutputTokens: value.GetMaximumOutputTokens(), ParameterDefinitions: parameterDefinitionsFromProto(value.GetParameterDefinitions()), DefaultParameters: parameters}, nil
 }
 
+func inferencePriceDefinitionContractFromProto(value *adminv1.InferencePriceDefinitionVersion) (domaininference.PriceDefinitionVersionContract, error) {
+	if value == nil {
+		return domaininference.PriceDefinitionVersionContract{}, status.Error(codes.InvalidArgument, "price definition version contract is required")
+	}
+	return domaininference.PriceDefinitionVersionContract{Currency: value.GetCurrency(), CapabilityVersionIDs: append([]string(nil), value.GetCapabilityVersionIds()...), FixedRequestMicros: value.GetFixedRequestMicros(), BatchItemMicros: value.GetBatchItemMicros(), InputMicrosPerMillionTokens: value.GetInputMicrosPerMillionTokens(), OutputMicrosPerMillionTokens: value.GetOutputMicrosPerMillionTokens()}, nil
+}
+
 func inferenceEndpointToProto(item domaininference.InferenceCatalogResource) *adminv1.InferenceEndpoint {
 	return &adminv1.InferenceEndpoint{InferenceEndpointId: item.ID, Scope: inferenceScopeToProto(item.Scope), Key: item.Key, DisplayName: item.DisplayName, Description: item.Description, ActiveVersionId: item.ActiveVersionID, Etag: digestBytes(item.ETag), Labels: copyCatalogStringMap(item.Labels), CreateTime: timestamppb.New(item.CreateTime), UpdateTime: timestamppb.New(item.UpdateTime)}
 }
@@ -407,6 +472,10 @@ func inferenceModelToProto(item domaininference.InferenceCatalogResource) *admin
 
 func inferenceCapabilityToProto(item domaininference.InferenceCatalogResource) *adminv1.InferenceCapability {
 	return &adminv1.InferenceCapability{InferenceCapabilityId: item.ID, Scope: inferenceScopeToProto(item.Scope), Key: item.Key, DisplayName: item.DisplayName, Description: item.Description, ActiveVersionId: item.ActiveVersionID, Etag: digestBytes(item.ETag), Labels: copyCatalogStringMap(item.Labels), CreateTime: timestamppb.New(item.CreateTime), UpdateTime: timestamppb.New(item.UpdateTime)}
+}
+
+func inferencePriceDefinitionToProto(item domaininference.InferenceCatalogResource) *adminv1.InferencePriceDefinition {
+	return &adminv1.InferencePriceDefinition{InferencePriceDefinitionId: item.ID, Scope: inferenceScopeToProto(item.Scope), Key: item.Key, DisplayName: item.DisplayName, Description: item.Description, ActiveVersionId: item.ActiveVersionID, Etag: digestBytes(item.ETag), Labels: copyCatalogStringMap(item.Labels), CreateTime: timestamppb.New(item.CreateTime), UpdateTime: timestamppb.New(item.UpdateTime)}
 }
 
 func inferenceCatalogVersionToProto(item domaininference.InferenceCatalogVersion) *adminv1.InferenceCatalogVersion {
@@ -429,6 +498,9 @@ func inferenceCatalogVersionToProto(item domaininference.InferenceCatalogVersion
 	} else if item.Capability != nil {
 		mapped := &adminv1.InferenceCapabilityVersion{EndpointVersionId: item.Capability.EndpointVersionID, ModelVersionId: item.Capability.ModelVersionID, Operation: operationToProto(item.Capability.Operation), SupportsJsonMode: item.Capability.SupportsJSONMode, SupportsToolCalls: item.Capability.SupportsToolCalls, BatchingMode: batchingModeToProto(item.Capability.BatchingMode), MaximumBatchItems: item.Capability.MaximumBatchItems, MaximumInputTokens: item.Capability.MaximumInputTokens, MaximumOutputTokens: item.Capability.MaximumOutputTokens, ParameterDefinitions: parameterDefinitionsToProto(item.Capability.ParameterDefinitions), DefaultParameters: catalogParametersToProto(item.Capability.DefaultParameters)}
 		out.Contract = &adminv1.InferenceCatalogVersion_Capability{Capability: mapped}
+	} else if item.PriceDefinition != nil {
+		mapped := &adminv1.InferencePriceDefinitionVersion{Currency: item.PriceDefinition.Currency, CapabilityVersionIds: append([]string(nil), item.PriceDefinition.CapabilityVersionIDs...), FixedRequestMicros: item.PriceDefinition.FixedRequestMicros, BatchItemMicros: item.PriceDefinition.BatchItemMicros, InputMicrosPerMillionTokens: item.PriceDefinition.InputMicrosPerMillionTokens, OutputMicrosPerMillionTokens: item.PriceDefinition.OutputMicrosPerMillionTokens}
+		out.Contract = &adminv1.InferenceCatalogVersion_PriceDefinition{PriceDefinition: mapped}
 	}
 	return out
 }
@@ -445,6 +517,8 @@ func catalogResourceKindFromProto(value adminv1.InferenceCatalogResourceKind) do
 		return domaininference.CatalogResourceModel
 	case adminv1.InferenceCatalogResourceKind_INFERENCE_CATALOG_RESOURCE_KIND_CAPABILITY:
 		return domaininference.CatalogResourceCapability
+	case adminv1.InferenceCatalogResourceKind_INFERENCE_CATALOG_RESOURCE_KIND_PRICE_DEFINITION:
+		return domaininference.CatalogResourcePriceDefinition
 	default:
 		return ""
 	}
@@ -458,6 +532,8 @@ func catalogResourceKindToProto(value domaininference.CatalogResourceKind) admin
 		return adminv1.InferenceCatalogResourceKind_INFERENCE_CATALOG_RESOURCE_KIND_MODEL
 	case domaininference.CatalogResourceCapability:
 		return adminv1.InferenceCatalogResourceKind_INFERENCE_CATALOG_RESOURCE_KIND_CAPABILITY
+	case domaininference.CatalogResourcePriceDefinition:
+		return adminv1.InferenceCatalogResourceKind_INFERENCE_CATALOG_RESOURCE_KIND_PRICE_DEFINITION
 	default:
 		return adminv1.InferenceCatalogResourceKind_INFERENCE_CATALOG_RESOURCE_KIND_UNSPECIFIED
 	}

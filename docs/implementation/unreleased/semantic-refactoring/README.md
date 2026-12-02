@@ -59,21 +59,26 @@ permanent tombstones, and persisted retirement operations that remain waiting
 across restart/snapshot until partition acknowledgements reconcile them. Domain
 catalogs and revision-bound schema apply remain in progress. The replacement
 inference authority now includes system-Raft-replicated endpoint/model/capability,
-profile-version, budget-policy-version, and write-only credential resources with
+immutable capability-bound price-definition versions, profile-version,
+budget-policy-version, and write-only credential resources with
 exact dependency fingerprints, deterministic routing, global embedding-type claims,
 encrypted immutable secret versions, opaque authorization revisions, revocation and
 erasure, revisioned credential grants and authorization policies with exact scoped
 selectors and retirement fences, atomic admission and budget reservation,
 provider-start authorization fences before secret access, duplicate-attempt
-suppression, conservative ambiguous charging, append-only sanitized attempt evidence,
+suppression, authoritative integer-micro cost reservation and reconciliation,
+conservative ambiguous charging, append-only sanitized attempt evidence,
 budget-usage projection, encrypted local projection persistence, replay, restart,
-and snapshot coverage. Go and Rust SDK helpers preserve opaque attempt evidence,
+and snapshot coverage. Inference control state version 6 migrates earlier formats
+while preserving their existing catalog and budget fingerprints. Go and Rust SDK helpers preserve opaque attempt evidence,
 the Console exposes a sanitized authoritative-attempt surface, and Mycel Lab pins
 a non-destructive Phase 3 attempt contract fixture. Transitional runtime invocation
 and semantic embedding adapters now detect exact managed profile-version references,
 reserve through the authoritative attempt state machine, fence provider access, and
-retain legacy policy/usage projections only as compatibility evidence. Price-catalog
-integration and broader distributed/operational attempt evidence remain in progress.
+retain legacy policy/usage projections only as compatibility evidence. Missing price
+authority still fails closed, while cost-limited budgets that pin an exact active
+price-definition version now reserve and charge through authoritative attempt state.
+Broader distributed and operational attempt evidence remains in progress.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated

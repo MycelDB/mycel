@@ -174,7 +174,7 @@ func TestInferenceControlPlaneEncryptedPersistence(t *testing.T) {
 }
 
 func TestInferenceControlPlaneOlderStateMigratesWithoutDataLoss(t *testing.T) {
-	for _, version := range []int{1, 2} {
+	for _, version := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
 			ctx := context.Background()
 			dataDir := t.TempDir()

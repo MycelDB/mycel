@@ -51,6 +51,21 @@ func TestReplacementInferenceCatalogEndpointModelCapabilityLifecycle(t *testing.
 	if err != nil || got.GetActiveVersion().GetCapability().GetOperation() != commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT {
 		t.Fatalf("got capability = %+v, %v", got, err)
 	}
+	price, err := service.CreateInferencePriceDefinition(ctx, &adminv1.CreateInferencePriceDefinitionRequest{Key: "chat-price", DisplayName: "Chat price", IdempotencyKey: "chat-price", InitialVersion: &adminv1.InferencePriceDefinitionVersion{Currency: "usd", CapabilityVersionIds: []string{capability.GetInitialVersion().GetInferenceCatalogVersionId()}, FixedRequestMicros: 2, InputMicrosPerMillionTokens: 1000, OutputMicrosPerMillionTokens: 2000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if price.GetInitialVersion().GetPriceDefinition().GetCurrency() != "USD" || len(price.GetInitialVersion().GetResolvedDependencies()) != 1 {
+		t.Fatalf("price definition response = %+v", price)
+	}
+	priced, err := service.GetInferencePriceDefinition(ctx, &adminv1.GetInferencePriceDefinitionRequest{InferencePriceDefinitionId: price.GetInferencePriceDefinition().GetInferencePriceDefinitionId()})
+	if err != nil || priced.GetActiveVersion().GetPriceDefinition().GetFixedRequestMicros() != 2 {
+		t.Fatalf("got price definition = %+v, %v", priced, err)
+	}
+	prices, err := service.ListInferencePriceDefinitions(ctx, &adminv1.ListInferencePriceDefinitionsRequest{})
+	if err != nil || len(prices.GetInferencePriceDefinitions()) != 1 {
+		t.Fatalf("listed price definitions = %+v, %v", prices, err)
+	}
 }
 
 func TestReplacementInferenceCatalogIdempotentCreate(t *testing.T) {

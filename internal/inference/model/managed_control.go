@@ -280,6 +280,7 @@ type InferenceAttempt struct {
 	AuthorizationPolicyIDs     []string               `json:"authorization_policy_ids,omitempty"`
 	BudgetPolicyVersionID      string                 `json:"budget_policy_version_id,omitempty"`
 	BudgetReservationID        string                 `json:"budget_reservation_id,omitempty"`
+	PriceDefinitionVersionID   string                 `json:"price_definition_version_id,omitempty"`
 	Sequence                   uint64                 `json:"sequence"`
 	ProviderStartFenced        bool                   `json:"provider_start_fenced,omitempty"`
 	Retry                      bool                   `json:"retry,omitempty"`

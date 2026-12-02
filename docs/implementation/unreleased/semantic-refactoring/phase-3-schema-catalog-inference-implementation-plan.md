@@ -122,13 +122,16 @@ Packages:
 
 Make `internal/inference` the sole authoritative provider control plane:
 
-- stable endpoint/model/capability/profile/budget-policy resources and immutable versions;
+- stable endpoint/model/capability/price-definition/profile/budget-policy resources and immutable versions;
 - exact embedding type/model/preprocessing/output-contract compatibility;
 - deterministic configured route priority and failover policy;
 - global type claims for directly type-bound profile versions;
 - encrypted secret versions, write-only secret mutation inputs and metadata-only reads;
 - revisioned credential grants and authorization policies with current revocation;
-- atomic attempt admission and budget reservation before provider access;
+- immutable price-definition versions bound to exact capability versions, integer currency-micro rates and upward token-rate rounding;
+- atomic attempt admission, authoritative estimated-cost calculation and budget reservation before provider access;
+- known terminal usage recomputed through the pinned price version while unknown or ambiguous usage retains the conservative reservation;
+- active budget references and nonterminal accounting fence price-version retirement;
 - durable provider-start fence, duplicate-attempt suppression and conservative charging of ambiguous post-start outcomes;
 - append-only sanitized attempt evidence without prompts, source text, secret material, provider bodies or raw vectors;
 - replay/snapshot-stable authorization, budget and attempt state.

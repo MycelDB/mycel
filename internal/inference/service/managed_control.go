@@ -291,7 +291,13 @@ func (m *Module) CreateInferenceBudgetPolicyVersion(ctx context.Context, input C
 	}
 	now := time.Now().UTC()
 	item := inference.InferenceBudgetPolicyVersion{ID: input.ID, PolicyID: input.PolicyID, Scope: input.Scope, Operations: append([]string(nil), input.Operations...), UsageModes: append([]inference.WorkloadMode(nil), input.UsageModes...), Limits: input.Limits, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady, CreateTime: now, UpdateTime: now}
-	if err := prepareInferenceBudgetVersion(&item); err != nil {
+	m.controlMu.RLock()
+	state, err := cloneInferenceControlState(m.controlState)
+	m.controlMu.RUnlock()
+	if err != nil {
+		return inference.InferenceBudgetPolicyVersion{}, err
+	}
+	if err := prepareInferenceBudgetVersion(&state, &item); err != nil {
 		return inference.InferenceBudgetPolicyVersion{}, err
 	}
 	if err := m.submitInferenceControlMutation(ctx, inferenceControlMutation{Version: 1, Kind: controlCreateBudgetVersion, CommandID: inferenceControlCommandID(controlCreateBudgetVersion, input.IdempotencyKey), At: now, BudgetPolicyVersion: &item, ExpectedETag: strings.TrimSpace(input.ExpectedETag)}); err != nil {
@@ -505,7 +511,7 @@ func applyManagedInferenceControlMutation(state *inferenceControlState, mutation
 		if _, ok := state.BudgetPolicyVersions[item.ID]; ok {
 			return true, status.Error(codes.AlreadyExists, "inference budget policy version already exists")
 		}
-		if err := prepareInferenceBudgetVersion(&item); err != nil {
+		if err := prepareInferenceBudgetVersion(state, &item); err != nil {
 			return true, err
 		}
 		for _, existing := range state.BudgetPolicyVersions {
@@ -530,6 +536,10 @@ func applyManagedInferenceControlMutation(state *inferenceControlState, mutation
 		}
 		if item.Lifecycle != catalogmodel.LifecycleActive || item.Readiness != catalogmodel.ReadinessReady {
 			return true, status.Error(codes.FailedPrecondition, "only ready active inference budget policy versions may be activated")
+		}
+		candidate := cloneInferenceBudgetPolicyVersion(item)
+		if err := prepareInferenceBudgetVersion(state, &candidate); err != nil || candidate.StructuralFingerprint != item.StructuralFingerprint {
+			return true, status.Error(codes.FailedPrecondition, "inference budget policy dependencies changed")
 		}
 		parent := state.BudgetPolicies[item.PolicyID]
 		parent.ActiveVersionID, parent.UpdateRevision, parent.UpdateTime = item.ID, nextRevision, mutation.At
@@ -744,7 +754,7 @@ func validateInferenceProfileDependencies(state *inferenceControlState, item inf
 	return nil
 }
 
-func prepareInferenceBudgetVersion(item *inference.InferenceBudgetPolicyVersion) error {
+func prepareInferenceBudgetVersion(state *inferenceControlState, item *inference.InferenceBudgetPolicyVersion) error {
 	if item == nil {
 		return status.Error(codes.InvalidArgument, "budget policy version is required")
 	}
@@ -796,8 +806,19 @@ func prepareInferenceBudgetVersion(item *inference.InferenceBudgetPolicyVersion)
 	if limits.MaximumEstimatedCostMicros > 0 && len(limits.Currency) != 3 {
 		return status.Error(codes.InvalidArgument, "cost budgets require a three-letter currency")
 	}
-	if strings.TrimSpace(limits.PriceDefinitionVersionID) != "" {
-		return status.Error(codes.FailedPrecondition, "budget price definitions require an authoritative price-definition catalog")
+	item.ResolvedDependencies = nil
+	if limits.PriceDefinitionVersionID != "" {
+		if state == nil {
+			return status.Error(codes.FailedPrecondition, "authoritative price-definition state is unavailable")
+		}
+		price, ok := state.CatalogVersions[limits.PriceDefinitionVersionID]
+		if !ok || price.Kind != inference.CatalogResourcePriceDefinition || price.Scope != item.Scope || price.PriceDefinition == nil || price.Lifecycle != catalogmodel.LifecycleActive || price.Readiness != catalogmodel.ReadinessReady {
+			return status.Error(codes.FailedPrecondition, "budget price definition version is unavailable")
+		}
+		if limits.Currency == "" || limits.Currency != price.PriceDefinition.Currency {
+			return status.Error(codes.FailedPrecondition, "budget currency does not match the price definition version")
+		}
+		item.ResolvedDependencies = []catalogmodel.ResolvedDependency{{Identity: catalogmodel.ResourceIdentity{ResourceType: "inference_price_definition_version", ResourceID: price.ResourceID, VersionID: price.ID, SpaceID: price.Scope.SpaceID, DomainID: price.Scope.DomainID}, StructuralFingerprint: price.StructuralFingerprint, DependencyKind: "price_definition_version"}}
 	}
 	item.StructuralFingerprint = inferenceBudgetVersionFingerprint(*item)
 	item.ETag = inferenceBudgetVersionETag(*item)
@@ -996,12 +1017,22 @@ func inferenceBudgetPolicyETag(item inference.InferenceBudgetPolicy) string {
 	}{item.ID, item.ActiveVersionID, item.Key, item.DisplayName, item.Description, item.Scope, item.Labels, item.UpdateRevision, item.UpdateTime})
 }
 func inferenceBudgetVersionFingerprint(item inference.InferenceBudgetPolicyVersion) string {
+	if len(item.ResolvedDependencies) == 0 {
+		// Preserve fingerprints written by control-plane state versions 1 through 5.
+		return inferenceControlHash(struct {
+			PolicyID   string
+			Operations []string
+			Modes      []inference.WorkloadMode
+			Limits     inference.BudgetLimitsContract
+		}{item.PolicyID, item.Operations, item.UsageModes, item.Limits})
+	}
 	return inferenceControlHash(struct {
-		PolicyID   string
-		Operations []string
-		Modes      []inference.WorkloadMode
-		Limits     inference.BudgetLimitsContract
-	}{item.PolicyID, item.Operations, item.UsageModes, item.Limits})
+		PolicyID     string
+		Operations   []string
+		Modes        []inference.WorkloadMode
+		Limits       inference.BudgetLimitsContract
+		Dependencies []catalogmodel.ResolvedDependency
+	}{item.PolicyID, item.Operations, item.UsageModes, item.Limits, item.ResolvedDependencies})
 }
 func inferenceBudgetVersionETag(item inference.InferenceBudgetPolicyVersion) string {
 	return inferenceControlHash(struct {
@@ -1078,7 +1109,7 @@ func validateManagedInferenceState(state inferenceControlState) error {
 			return fmt.Errorf("inference budget policy version %s has unknown or cross-scope parent", id)
 		}
 		candidate := cloneInferenceBudgetPolicyVersion(item)
-		if err := prepareInferenceBudgetVersion(&candidate); err != nil {
+		if err := prepareInferenceBudgetVersion(&state, &candidate); err != nil {
 			return fmt.Errorf("inference budget policy version %s is invalid: %w", id, err)
 		}
 	}

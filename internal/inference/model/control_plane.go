@@ -9,9 +9,10 @@ import (
 type CatalogResourceKind string
 
 const (
-	CatalogResourceEndpoint   CatalogResourceKind = "ENDPOINT"
-	CatalogResourceModel      CatalogResourceKind = "MODEL"
-	CatalogResourceCapability CatalogResourceKind = "CAPABILITY"
+	CatalogResourceEndpoint        CatalogResourceKind = "ENDPOINT"
+	CatalogResourceModel           CatalogResourceKind = "MODEL"
+	CatalogResourceCapability      CatalogResourceKind = "CAPABILITY"
+	CatalogResourcePriceDefinition CatalogResourceKind = "PRICE_DEFINITION"
 )
 
 type ResourceScope struct {
@@ -85,6 +86,15 @@ type CapabilityVersionContract struct {
 	DefaultParameters    map[string]catalogmodel.ParameterValue `json:"default_parameters,omitempty"`
 }
 
+type PriceDefinitionVersionContract struct {
+	Currency                     string   `json:"currency"`
+	CapabilityVersionIDs         []string `json:"capability_version_ids"`
+	FixedRequestMicros           int64    `json:"fixed_request_micros,omitempty"`
+	BatchItemMicros              int64    `json:"batch_item_micros,omitempty"`
+	InputMicrosPerMillionTokens  int64    `json:"input_micros_per_million_tokens,omitempty"`
+	OutputMicrosPerMillionTokens int64    `json:"output_micros_per_million_tokens,omitempty"`
+}
+
 type InferenceCatalogResource struct {
 	ID              string              `json:"id"`
 	Kind            CatalogResourceKind `json:"kind"`
@@ -110,6 +120,7 @@ type InferenceCatalogVersion struct {
 	Endpoint              *EndpointVersionContract            `json:"endpoint,omitempty"`
 	Model                 *ModelVersionContract               `json:"model,omitempty"`
 	Capability            *CapabilityVersionContract          `json:"capability,omitempty"`
+	PriceDefinition       *PriceDefinitionVersionContract     `json:"price_definition,omitempty"`
 	ResolvedDependencies  []catalogmodel.ResolvedDependency   `json:"resolved_dependencies,omitempty"`
 	StructuralFingerprint string                              `json:"structural_fingerprint"`
 	Lifecycle             catalogmodel.Lifecycle              `json:"lifecycle"`
