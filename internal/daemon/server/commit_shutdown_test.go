@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/consensus"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
@@ -58,6 +60,23 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 	serverCtx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 	cfg := testServerConfig(t, ctx)
+	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+		NodeID: 1, PeerNodeIDs: []consensus.NodeID{1}, PartitionCount: 1,
+		Transport: consensus.RoutedTransport{}, DeferPartitionGroups: true,
+		StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine { return &consensus.MemoryStateMachine{} }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer groups.Stop()
+	cfg.RaftGroups = groups
+	system, _ := groups.Group(consensus.SystemGroupID)
+	if err := system.Campaign(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := consensus.WaitUntil(ctx, time.Millisecond, func() bool { system.Tick(); return system.Leader() == 1 }); err != nil {
+		t.Fatal(err)
+	}
 	entered, delivered := make(chan struct{}), make(chan struct{})
 	cfg.GraphManager = &commitAwaitingRaft{Manager: cfg.GraphManager, entered: entered, delivered: delivered}
 	cfg.ClusteringServer = shutdownRaftBackend{delivered: delivered}
@@ -125,6 +144,10 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 			t.Fatal("commit admission stayed open during shutdown")
 		}
 	}
+	// Quorum reads must stay available to the commit as well as peer RPCs.
+	if _, err := system.LinearizableRead(ctx); err != nil {
+		t.Fatalf("quorum read interrupted during commit drain: %v", err)
+	}
 	peerCtx := metadata.AppendToOutgoingContext(ctx, clusterBackendTokenHeader, cfg.ClusterBackendAuthToken)
 	if _, err := clusterpb.NewClusterBackendServiceClient(conn).DeliverRaftMessages(peerCtx, &clusterpb.DeliverRaftMessagesRequest{}); err != nil {
 		t.Fatalf("Raft RPC interrupted during commit drain: %v", err)
@@ -145,5 +168,8 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("server did not stop")
+	}
+	if _, err := system.LinearizableRead(ctx); !errors.Is(err, consensus.ErrReadBarrierShutdown) {
+		t.Fatalf("gRPC server stopped without closing quorum reads: %v", err)
 	}
 }

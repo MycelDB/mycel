@@ -97,13 +97,18 @@ type memoryCluster struct {
 
 func newMemoryCluster(t *testing.T) *memoryCluster {
 	t.Helper()
+	return newMemoryClusterWithReadShutdown(t, nil)
+}
+
+func newMemoryClusterWithReadShutdown(t *testing.T, readBarrierShutdown <-chan struct{}) *memoryCluster {
+	t.Helper()
 	ctx := context.Background()
 	transport := newMemoryTransport()
 	cluster := &memoryCluster{transport: transport, groups: map[NodeID]*Group{}, sms: map[NodeID]*MemoryStateMachine{}, stopTick: make(chan struct{})}
 	peers := []NodeID{1, 2, 3}
 	for _, id := range peers {
 		sm := &MemoryStateMachine{}
-		g, err := StartGroup(ctx, GroupOptions{ID: "test", NodeID: id, Peers: peers, PartitionCount: 64, StateMachine: sm, Transport: transport, ElectionTick: 5, HeartbeatTick: 1})
+		g, err := StartGroup(ctx, GroupOptions{ID: "test", NodeID: id, Peers: peers, PartitionCount: 64, StateMachine: sm, Transport: transport, ElectionTick: 5, HeartbeatTick: 1, readBarrierShutdown: readBarrierShutdown})
 		if err != nil {
 			t.Fatalf("StartGroup(%d) error = %v", id, err)
 		}
@@ -514,6 +519,69 @@ func TestGroupWaitAppliedWaitsForStateMachineApplyCompletion(t *testing.T) {
 	}
 	if err := g.WaitApplied(waitCtx, apply.RaftIndex); err != nil {
 		t.Fatalf("WaitApplied() after apply release error=%v", err)
+	}
+}
+
+func TestShutdownReleasesPendingReadBarriersWithoutStoppingRaft(t *testing.T) {
+	shutdown := make(chan struct{})
+	cluster := newMemoryClusterWithReadShutdown(t, shutdown)
+	defer cluster.close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := WaitUntil(ctx, 5*time.Millisecond, func() bool { return cluster.leader() != nil }); err != nil {
+		t.Fatal(err)
+	}
+	leader := cluster.leader()
+	if _, err := leader.LinearizableRead(ctx); err != nil {
+		t.Fatalf("read before shutdown = %v", err)
+	}
+	cluster.transport.mu.Lock()
+	cluster.transport.drop[leader.nodeID] = true // No peer can answer the next ReadIndex.
+	cluster.transport.mu.Unlock()
+	result := make(chan error, 1)
+	go func() {
+		_, err := leader.LinearizableRead(t.Context())
+		result <- err
+	}()
+	if err := WaitUntil(ctx, time.Millisecond, func() bool {
+		leader.mu.Lock()
+		defer leader.mu.Unlock()
+		return len(leader.readWaiters) == 1
+	}); err != nil {
+		t.Fatalf("read did not reach its quorum wait: %v", err)
+	}
+	close(shutdown)
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrReadBarrierShutdown) {
+			t.Fatalf("in-flight read returned %v, want shutdown error", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("read barrier remained blocked after shutdown")
+	}
+	if _, err := leader.LinearizableRead(ctx); !errors.Is(err, ErrReadBarrierShutdown) {
+		t.Fatalf("new read returned %v, want shutdown error", err)
+	}
+	leader.mu.Lock()
+	waiters := len(leader.readWaiters)
+	leader.mu.Unlock()
+	if waiters != 0 || !leader.ReadinessState().Unusable {
+		t.Fatalf("shutdown left %d waiters, or advertised read readiness", waiters)
+	}
+
+	cluster.transport.mu.Lock()
+	delete(cluster.transport.drop, leader.nodeID)
+	cluster.transport.mu.Unlock()
+	cmd := NewCommand(CommandScopeSystem, wal.RecordType("system.test"), []byte(`{"ok":true}`), "apply-after-read-shutdown")
+	applied, err := leader.Propose(ctx, cmd)
+	if err != nil {
+		t.Fatalf("read shutdown interrupted Raft apply: %v", err)
+	}
+	if err := leader.WaitApplied(ctx, applied.Index); err != nil {
+		t.Fatalf("ordinary apply waiter refused after read shutdown: %v", err)
+	}
+	if err := leader.waitApplied(ctx, applied.Index+1, true); !errors.Is(err, ErrReadBarrierShutdown) {
+		t.Fatalf("read barrier waiting on local apply returned %v, want shutdown error", err)
 	}
 }
 

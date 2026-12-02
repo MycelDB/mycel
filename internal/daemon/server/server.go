@@ -88,6 +88,7 @@ const gracefulCommitDrainWait = 3 * time.Second
 type Server struct {
 	grpcServer     *grpc.Server
 	transactions   *clientapi.TransactionService
+	raftGroups     *consensus.MultiGroup
 	listener       net.Listener
 	logger         *slog.Logger
 	readiness      *readiness.Monitor
@@ -312,7 +313,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
-	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, listener: listener, logger: cfg.Logger, readiness: monitor}
+	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor}
 	if cfg.HealthAddr != "" {
 		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
 			return nil, err
@@ -475,6 +476,12 @@ func (s *Server) GracefulStop() {
 				s.logger.Warn("commit drain deadline reached; continuing gRPC shutdown")
 			}
 		}
+	}
+	if s.raftGroups != nil {
+		// BeginTransaction and strong reads can still be waiting on ReadIndex.
+		// Fail those barriers closed before gRPC stops accepting the peer RPCs
+		// that would answer them. Do not stop Raft apply here.
+		s.raftGroups.StopReadBarriers()
 	}
 	s.grpcServer.GracefulStop()
 }
