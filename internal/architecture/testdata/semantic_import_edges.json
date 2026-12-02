@@ -49,6 +49,12 @@
     {
       "from": "internal/daemon/api/admin",
       "fromZone": "daemon-api",
+      "to": "internal/search/lexical/analyzer/catalog",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
       "to": "internal/search/lexical/index",
       "toZone": "lexical"
     },

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,10 +43,13 @@ type SchemaManager struct {
 	raftGroups         *consensus.MultiGroup
 	raftPartitionCount uint32
 	gate               *quiesce.Gate
+	catalogMu          sync.Mutex
+	planMu             sync.Mutex
+	planCache          *schemaPlanCache
 }
 
 func NewManager(store storage.Store) *SchemaManager {
-	m := &SchemaManager{store: store, now: func() time.Time { return time.Now().UTC() }, cache: newValidationCache()}
+	m := &SchemaManager{store: store, now: func() time.Time { return time.Now().UTC() }, cache: newValidationCache(), planCache: newSchemaPlanCache(defaultSchemaPlanCacheEntries, defaultSchemaPlanCacheBytes)}
 	return m
 }
 
@@ -90,6 +94,10 @@ func (m *SchemaManager) PutDomainSchemaGWL(ctx context.Context, domainID graph.D
 }
 
 func (m *SchemaManager) PutDomainSchema(ctx context.Context, value schema.DomainSchema) error {
+	return m.putDomainSchema(ctx, value, true)
+}
+
+func (m *SchemaManager) putDomainSchema(ctx context.Context, value schema.DomainSchema, preserveCatalog bool) error {
 	release, err := m.enterMutation(ctx)
 	if err != nil {
 		return err
@@ -97,10 +105,19 @@ func (m *SchemaManager) PutDomainSchema(ctx context.Context, value schema.Domain
 	defer release()
 	value = value.Normalize()
 	var previous *schema.DomainSchema
+	expectedCatalogRevision := uint64(0)
 	if current, getErr := m.store.GetDomainSchema(ctx, value.DomainID); getErr == nil {
 		previous = &current
+		expectedCatalogRevision = current.Catalog.Revision
+		if preserveCatalog {
+			value.Catalog = current.Catalog
+			value.Catalog.Revision = expectedCatalogRevision + 1
+		}
 	} else if !errors.Is(getErr, schema.ErrNotFound) {
 		return getErr
+	}
+	if preserveCatalog && previous == nil {
+		value.Catalog.Revision = 1
 	}
 	value, err = schemacompile.AssignStableIDs(value, previous)
 	if err != nil {
@@ -121,7 +138,7 @@ func (m *SchemaManager) PutDomainSchema(ctx context.Context, value schema.Domain
 	if err != nil {
 		return err
 	}
-	return m.commitDomainSchema(ctx, compiled.Schema)
+	return m.commitDomainSchemaExpected(ctx, compiled.Schema, &expectedCatalogRevision)
 }
 
 func (m *SchemaManager) DeleteDomainSchema(ctx context.Context, domainID graph.DomainID) error {
@@ -130,6 +147,17 @@ func (m *SchemaManager) DeleteDomainSchema(ctx context.Context, domainID graph.D
 		return err
 	}
 	defer release()
+	current, getErr := m.store.GetDomainSchema(ctx, domainID)
+	if getErr == nil && !current.Catalog.Empty() {
+		now := m.now()
+		preserved := schema.DomainSchema{ID: uuid.New(), DomainID: domainID, Mode: schema.SchemaModePermissive, Catalog: current.Catalog, CreatedAt: now, UpdatedAt: now}
+		expectedCatalogRevision := current.Catalog.Revision
+		preserved.Catalog.Revision = expectedCatalogRevision + 1
+		return m.commitDomainSchemaExpected(ctx, preserved, &expectedCatalogRevision)
+	}
+	if getErr != nil && !errors.Is(getErr, schema.ErrNotFound) {
+		return getErr
+	}
 	return m.commitDeleteDomainSchema(ctx, domainID)
 }
 

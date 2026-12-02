@@ -3,16 +3,53 @@ package admin
 import (
 	"context"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
+	graph "github.com/myceldb/mycel/internal/graph/model"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
+	schemaservice "github.com/myceldb/mycel/internal/schema/service"
+	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 )
 
 const adminInferenceMaxPageSize = 500
 
+type InferenceDomainResolver interface {
+	GetDomain(context.Context, string) (graph.Domain, error)
+}
+
+type DomainCatalogManager interface {
+	CreateEmbeddingDefinition(context.Context, schemaservice.CreateEmbeddingDefinitionInput) (definition.Definition, error)
+	GetEmbeddingDefinition(context.Context, schemaservice.DomainCatalogScope, definition.ID) (definition.Definition, error)
+	ListEmbeddingDefinitions(context.Context, schemaservice.DomainCatalogScope, bool) ([]definition.Definition, error)
+	CreateEmbeddingDefinitionVersion(context.Context, schemaservice.CreateEmbeddingDefinitionVersionInput) (definition.Version, error)
+	GetEmbeddingDefinitionVersion(context.Context, schemaservice.DomainCatalogScope, definition.VersionID) (definition.Version, error)
+	ListEmbeddingDefinitionVersions(context.Context, schemaservice.DomainCatalogScope, definition.ID) ([]definition.Version, error)
+	ActivateEmbeddingDefinitionVersion(context.Context, schemaservice.DomainCatalogScope, definition.VersionID, string, string) (definition.Definition, definition.Version, error)
+	SetEmbeddingDefinitionVersionLifecycle(context.Context, schemaservice.DomainCatalogScope, definition.VersionID, catalogmodel.Lifecycle, string, string) (definition.Version, error)
+	DeleteEmbeddingDefinition(context.Context, schemaservice.DomainCatalogScope, definition.ID, string, string) (definition.Definition, []catalogmodel.LocalClaimTombstone, error)
+	RecordAbandonedEmbeddingDefinitionClaim(context.Context, schemaservice.DomainCatalogScope, catalogmodel.LocalClaimTombstone, string) error
+	ListEmbeddingDefinitionUsage(context.Context, schemaservice.DomainCatalogScope, definition.ID, definition.VersionID) ([]catalogmodel.UsageReference, error)
+	CatalogOwnerPartitionID(graph.DomainID) string
+	CreateAnalyzer(context.Context, schemaservice.CreateAnalyzerInput) (analyzercatalog.Analyzer, error)
+	GetAnalyzer(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.ID) (analyzercatalog.Analyzer, error)
+	ListAnalyzers(context.Context, schemaservice.DomainCatalogScope, bool) ([]analyzercatalog.Analyzer, error)
+	CreateAnalyzerVersion(context.Context, schemaservice.CreateAnalyzerVersionInput) (analyzercatalog.Version, error)
+	GetAnalyzerVersion(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.VersionID) (analyzercatalog.Version, error)
+	ListAnalyzerVersions(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.ID) ([]analyzercatalog.Version, error)
+	ActivateAnalyzerVersion(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.VersionID, string, string) (analyzercatalog.Analyzer, analyzercatalog.Version, error)
+	SetAnalyzerVersionLifecycle(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.VersionID, catalogmodel.Lifecycle, string, string) (analyzercatalog.Version, error)
+	DeleteAnalyzer(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.ID, string, string) (analyzercatalog.Analyzer, error)
+	ListAnalyzerUsage(context.Context, schemaservice.DomainCatalogScope, analyzercatalog.ID, analyzercatalog.VersionID) ([]catalogmodel.UsageReference, error)
+	SeedAnalyzerBuiltins(context.Context, schemaservice.DomainCatalogScope) error
+}
+
 type AdminInferenceService struct {
 	adminv1.UnimplementedAdminEmbeddingTypeServiceServer
+	adminv1.UnimplementedAdminEmbeddingDefinitionServiceServer
+	adminv1.UnimplementedAdminAnalyzerServiceServer
 	adminv1.UnimplementedAdminInferenceCatalogServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessProfileServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessCredentialServiceServer
@@ -22,6 +59,8 @@ type AdminInferenceService struct {
 	semantic             daemonsemantic.Manager
 	inference            daemoninference.Manager
 	embeddingTypeCatalog *catalogservice.Module
+	domainCatalog        DomainCatalogManager
+	domainResolver       InferenceDomainResolver
 	authorizer           OperatorAuthorizer
 }
 
@@ -31,6 +70,16 @@ func NewAdminInferenceService(semantic daemonsemantic.Manager, inference daemoni
 
 func (s *AdminInferenceService) WithEmbeddingTypeCatalog(catalog *catalogservice.Module) *AdminInferenceService {
 	s.embeddingTypeCatalog = catalog
+	return s
+}
+
+func (s *AdminInferenceService) WithDomainCatalog(catalog DomainCatalogManager) *AdminInferenceService {
+	s.domainCatalog = catalog
+	return s
+}
+
+func (s *AdminInferenceService) WithDomainResolver(resolver InferenceDomainResolver) *AdminInferenceService {
+	s.domainResolver = resolver
 	return s
 }
 

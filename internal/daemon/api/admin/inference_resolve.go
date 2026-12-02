@@ -158,14 +158,23 @@ func (s *AdminInferenceService) requireInferenceCapability(ctx context.Context, 
 		if err := scoped.Authorize(ctx, principal.PrincipalID, capability, scope); err != nil {
 			return daemonauth.Principal{}, err
 		}
-		return principal, nil
+	} else {
+		ok, err := s.authorizer.HasCapability(ctx, principal.PrincipalID, capability)
+		if err != nil {
+			return daemonauth.Principal{}, status.Errorf(codes.Internal, "authorize operator: %v", err)
+		}
+		if !ok {
+			return daemonauth.Principal{}, status.Error(codes.PermissionDenied, "operator lacks required inference capability")
+		}
 	}
-	ok, err := s.authorizer.HasCapability(ctx, principal.PrincipalID, capability)
-	if err != nil {
-		return daemonauth.Principal{}, status.Errorf(codes.Internal, "authorize operator: %v", err)
-	}
-	if !ok {
-		return daemonauth.Principal{}, status.Error(codes.PermissionDenied, "operator lacks required inference capability")
+	if scope.Type == "domain" && s.domainResolver != nil {
+		domain, err := s.domainResolver.GetDomain(ctx, scope.DomainID)
+		if err != nil {
+			return daemonauth.Principal{}, status.Error(codes.FailedPrecondition, "domain scope could not be verified")
+		}
+		if scope.SpaceID == "" || domain.SpaceID.String() != scope.SpaceID {
+			return daemonauth.Principal{}, status.Error(codes.FailedPrecondition, "domain does not belong to the requested space")
+		}
 	}
 	return principal, nil
 }

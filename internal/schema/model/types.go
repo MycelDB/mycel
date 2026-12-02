@@ -5,7 +5,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 )
 
 // SchemaID identifies a domain schema version.
@@ -53,10 +56,72 @@ type DomainSchema struct {
 	EdgeTypes  []EdgeType
 	Indexes    []IndexDefinition
 	Policies   SchemaPolicies
+	Catalog    DomainCatalog
 	SourceGWL  string
 	SourceHash string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+type DomainCatalog struct {
+	Revision                    uint64
+	EmbeddingDefinitions        map[definition.ID]definition.Definition
+	EmbeddingDefinitionVersions map[definition.VersionID]definition.Version
+	Analyzers                   map[analyzercatalog.ID]analyzercatalog.Analyzer
+	AnalyzerVersions            map[analyzercatalog.VersionID]analyzercatalog.Version
+	Usage                       []catalogmodel.UsageReference
+	ReverseDependencies         map[string][]catalogmodel.ResourceIdentity
+	AffectedIndexes             map[string][]catalogmodel.ResourceIdentity
+	AppliedSchemaPlans          map[string]AppliedSchemaPlan
+	ClaimTombstones             map[string]catalogmodel.LocalClaimTombstone
+	Idempotency                 map[string]string
+}
+
+func (c DomainCatalog) Empty() bool {
+	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.ClaimTombstones) == 0 && len(c.Idempotency) == 0
+}
+
+func (c DomainCatalog) Normalize() DomainCatalog {
+	if c.EmbeddingDefinitions == nil {
+		c.EmbeddingDefinitions = map[definition.ID]definition.Definition{}
+	}
+	if c.EmbeddingDefinitionVersions == nil {
+		c.EmbeddingDefinitionVersions = map[definition.VersionID]definition.Version{}
+	}
+	if c.Analyzers == nil {
+		c.Analyzers = map[analyzercatalog.ID]analyzercatalog.Analyzer{}
+	}
+	if c.AnalyzerVersions == nil {
+		c.AnalyzerVersions = map[analyzercatalog.VersionID]analyzercatalog.Version{}
+	}
+	if c.ReverseDependencies == nil {
+		c.ReverseDependencies = map[string][]catalogmodel.ResourceIdentity{}
+	}
+	if c.AffectedIndexes == nil {
+		c.AffectedIndexes = map[string][]catalogmodel.ResourceIdentity{}
+	}
+	if c.AppliedSchemaPlans == nil {
+		c.AppliedSchemaPlans = map[string]AppliedSchemaPlan{}
+	}
+	if c.ClaimTombstones == nil {
+		c.ClaimTombstones = map[string]catalogmodel.LocalClaimTombstone{}
+	}
+	if c.Idempotency == nil {
+		c.Idempotency = map[string]string{}
+	}
+	return c
+}
+
+type AppliedSchemaPlan struct {
+	PlanID                  string
+	BaseRevision            uint64
+	AppliedRevision         uint64
+	PlanFingerprint         string
+	ActiveSchemaFingerprint string
+	IdempotencyDigest       string
+	CreatedResources        []catalogmodel.ResourceIdentity
+	ResolvedDependencies    []catalogmodel.ResolvedDependency
+	ApplyTime               time.Time
 }
 
 type NodeType struct {
@@ -169,6 +234,7 @@ type UIHints struct {
 
 // Normalize fills defaults and trims type/label/field names.
 func (s DomainSchema) Normalize() DomainSchema {
+	s.Catalog = s.Catalog.Normalize()
 	if s.Mode == "" {
 		s.Mode = SchemaModePermissive
 	}

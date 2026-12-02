@@ -38,7 +38,15 @@ func (s RaftStateMachine) ApplyCommand(ctx context.Context, apply consensus.Appl
 	if s.Manager == nil {
 		return nil
 	}
-	return s.Manager.applySchemaRaftCommand(ctx, apply, cmd, s.PartitionCount)
+	if err := s.Manager.applySchemaRaftCommand(ctx, apply, cmd, s.PartitionCount); err != nil {
+		switch status.Code(err) {
+		case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
+			return consensus.NewCommandRejection(err)
+		default:
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, partitionCount uint32) {

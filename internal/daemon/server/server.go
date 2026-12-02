@@ -183,8 +183,13 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.ActivityManager != nil {
 		adminv1.RegisterAdminActivityServiceServer(grpcServer, adminapi.NewAdminActivityService(cfg.ActivityManager, cfg.PrincipalManager))
 	}
-	adminInference := adminapi.NewAdminInferenceService(cfg.SemanticManager, cfg.InferenceManager, cfg.PrincipalManager).WithEmbeddingTypeCatalog(cfg.CatalogManager)
+	adminInference := adminapi.NewAdminInferenceService(cfg.SemanticManager, cfg.InferenceManager, cfg.PrincipalManager).WithEmbeddingTypeCatalog(cfg.CatalogManager).WithDomainResolver(cfg.SpaceManager)
+	if domainCatalog, ok := cfg.SchemaManager.(adminapi.DomainCatalogManager); ok {
+		adminInference.WithDomainCatalog(domainCatalog)
+	}
 	adminv1.RegisterAdminEmbeddingTypeServiceServer(grpcServer, adminInference)
+	adminv1.RegisterAdminEmbeddingDefinitionServiceServer(grpcServer, adminInference)
+	adminv1.RegisterAdminAnalyzerServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceCatalogServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessProfileServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessCredentialServiceServer(grpcServer, adminInference)
@@ -202,7 +207,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	adminv1.RegisterAdminSemanticMaintenanceServiceServer(grpcServer, adminapi.NewAdminSemanticMaintenanceService(cfg.SemanticManager, cfg.PrincipalManager, cfg.InferenceManager).WithCursorKey(semanticBudgetCursorKey))
 	adminv1.RegisterAdminSemanticMigrationServiceServer(grpcServer, adminapi.NewAdminSemanticMigrationService(cfg.SemanticManager, cfg.SpaceManager, cfg.PrincipalManager))
 	if cfg.SchemaManager != nil {
-		adminv1.RegisterAdminSchemaServiceServer(grpcServer, adminapi.NewAdminSchemaService(cfg.SchemaManager))
+		adminv1.RegisterAdminSchemaServiceServer(grpcServer, adminapi.NewAdminSchemaService(cfg.SchemaManager).WithAuthorizer(cfg.PrincipalManager).WithDomainResolver(cfg.SpaceManager))
 	}
 	var procedureInferenceCursorKey []byte
 	if cfg.AutomationManager != nil {
