@@ -62,9 +62,10 @@ inference authority now includes system-Raft-replicated endpoint/model/capabilit
 profile-version, budget-policy-version, and write-only credential resources with
 exact dependency fingerprints, deterministic routing, global embedding-type claims,
 encrypted immutable secret versions, opaque authorization revisions, revocation and
-erasure, encrypted local projection persistence, replay, restart, and snapshot
-coverage. Credential grants, authorization policies, admission, accounting, and
-sanitized attempt authority remain in progress. Future destructive or
+erasure, revisioned credential grants and authorization policies with exact scoped
+selectors and retirement fences, encrypted local projection persistence, replay,
+restart, and snapshot coverage. Atomic admission, accounting, provider-start
+fencing, duplicate suppression, and sanitized attempt authority remain in progress. Future destructive or
 release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated
 artifact roots.

@@ -29,7 +29,7 @@ import (
 
 const (
 	recordTypeInferenceControlPlane wal.RecordType = "inference.control-plane.v1"
-	inferenceControlStateVersion                   = 3
+	inferenceControlStateVersion                   = 4
 )
 
 var (
@@ -55,6 +55,10 @@ type inferenceControlState struct {
 	SpaceAuthorizationRevisions map[string]uint64                                     `json:"space_authorization_revisions"`
 	SpaceAuthorizationTokens    map[string]string                                     `json:"space_authorization_tokens"`
 	CredentialCommandResults    map[string]inference.InferenceCredential              `json:"credential_command_results"`
+	CredentialGrants            map[string]inference.InferenceCredentialGrant         `json:"credential_grants"`
+	AuthorizationPolicies       map[string]inference.InferenceAuthorizationPolicy     `json:"authorization_policies"`
+	GrantCommandResults         map[string]inference.InferenceCredentialGrant         `json:"grant_command_results"`
+	PolicyCommandResults        map[string]inference.InferenceAuthorizationPolicy     `json:"policy_command_results"`
 	AppliedCommands             map[string]string                                     `json:"applied_commands"`
 }
 
@@ -78,6 +82,10 @@ const (
 	controlRotateCredential           inferenceControlMutationKind = "rotate_credential"
 	controlSetCredentialStatus        inferenceControlMutationKind = "set_credential_status"
 	controlDeleteCredential           inferenceControlMutationKind = "delete_credential"
+	controlCreateCredentialGrant      inferenceControlMutationKind = "create_credential_grant"
+	controlRevokeCredentialGrant      inferenceControlMutationKind = "revoke_credential_grant"
+	controlCreateAuthorizationPolicy  inferenceControlMutationKind = "create_authorization_policy"
+	controlExpireAuthorizationPolicy  inferenceControlMutationKind = "expire_authorization_policy"
 )
 
 type inferenceControlMutation struct {
@@ -101,6 +109,8 @@ type inferenceControlMutation struct {
 	TargetCredentialStatus inference.ManagedCredentialStatus           `json:"target_credential_status,omitempty"`
 	Reason                 string                                      `json:"reason,omitempty"`
 	AuthorizationToken     string                                      `json:"authorization_token,omitempty"`
+	CredentialGrant        *inference.InferenceCredentialGrant         `json:"credential_grant,omitempty"`
+	AuthorizationPolicy    *inference.InferenceAuthorizationPolicy     `json:"authorization_policy,omitempty"`
 }
 
 type CreateInferenceCatalogResourceInput struct {
@@ -128,7 +138,7 @@ type CreateInferenceCatalogVersionInput struct {
 }
 
 func newInferenceControlState() inferenceControlState {
-	return inferenceControlState{Version: inferenceControlStateVersion, Resources: map[string]inference.InferenceCatalogResource{}, CatalogVersions: map[string]inference.InferenceCatalogVersion{}, Profiles: map[string]inference.InferenceProfile{}, ProfileVersions: map[string]inference.InferenceProfileVersion{}, BudgetPolicies: map[string]inference.InferenceBudgetPolicy{}, BudgetPolicyVersions: map[string]inference.InferenceBudgetPolicyVersion{}, ClaimTombstones: map[string]catalogmodel.LocalClaimTombstone{}, Credentials: map[string]inference.InferenceCredential{}, CredentialSecretVersions: map[string]inference.InferenceCredentialSecretVersion{}, SpaceAuthorizationRevisions: map[string]uint64{}, SpaceAuthorizationTokens: map[string]string{}, CredentialCommandResults: map[string]inference.InferenceCredential{}, AppliedCommands: map[string]string{}}
+	return inferenceControlState{Version: inferenceControlStateVersion, Resources: map[string]inference.InferenceCatalogResource{}, CatalogVersions: map[string]inference.InferenceCatalogVersion{}, Profiles: map[string]inference.InferenceProfile{}, ProfileVersions: map[string]inference.InferenceProfileVersion{}, BudgetPolicies: map[string]inference.InferenceBudgetPolicy{}, BudgetPolicyVersions: map[string]inference.InferenceBudgetPolicyVersion{}, ClaimTombstones: map[string]catalogmodel.LocalClaimTombstone{}, Credentials: map[string]inference.InferenceCredential{}, CredentialSecretVersions: map[string]inference.InferenceCredentialSecretVersion{}, SpaceAuthorizationRevisions: map[string]uint64{}, SpaceAuthorizationTokens: map[string]string{}, CredentialCommandResults: map[string]inference.InferenceCredential{}, CredentialGrants: map[string]inference.InferenceCredentialGrant{}, AuthorizationPolicies: map[string]inference.InferenceAuthorizationPolicy{}, GrantCommandResults: map[string]inference.InferenceCredentialGrant{}, PolicyCommandResults: map[string]inference.InferenceAuthorizationPolicy{}, AppliedCommands: map[string]string{}}
 }
 
 func (m *Module) initInferenceControlPlane(ctx context.Context, dataDir string, enc *encryption.Service) error {
@@ -536,6 +546,9 @@ func applyInferenceControlMutationToState(state *inferenceControlState, mutation
 				}
 			}
 		}
+		if inferenceAuthorizationReferencesVersion(*state, version.ID) {
+			return status.Error(codes.FailedPrecondition, "inference catalog version is still referenced by inference authorization")
+		}
 		version.Lifecycle = catalogmodel.LifecycleRetired
 		version.UpdateTime = mutation.At
 		version.UpdateRevision = nextRevision
@@ -884,7 +897,7 @@ func validateInferenceControlState(state inferenceControlState) error {
 }
 
 func normalizeInferenceControlState(state *inferenceControlState) {
-	if state.Version == 1 || state.Version == 2 {
+	if state.Version == 1 || state.Version == 2 || state.Version == 3 {
 		state.Version = inferenceControlStateVersion
 	}
 	if state.Resources == nil {
@@ -922,6 +935,18 @@ func normalizeInferenceControlState(state *inferenceControlState) {
 	}
 	if state.CredentialCommandResults == nil {
 		state.CredentialCommandResults = map[string]inference.InferenceCredential{}
+	}
+	if state.CredentialGrants == nil {
+		state.CredentialGrants = map[string]inference.InferenceCredentialGrant{}
+	}
+	if state.AuthorizationPolicies == nil {
+		state.AuthorizationPolicies = map[string]inference.InferenceAuthorizationPolicy{}
+	}
+	if state.GrantCommandResults == nil {
+		state.GrantCommandResults = map[string]inference.InferenceCredentialGrant{}
+	}
+	if state.PolicyCommandResults == nil {
+		state.PolicyCommandResults = map[string]inference.InferenceAuthorizationPolicy{}
 	}
 	if state.AppliedCommands == nil {
 		state.AppliedCommands = map[string]string{}
@@ -1062,6 +1087,22 @@ func inferenceControlDigest(value any) string {
 		item.AuthorizationToken = ""
 		item.CreateTime = time.Time{}
 		mutation.CredentialSecret = &item
+	}
+	if mutation.CredentialGrant != nil {
+		item := cloneInferenceCredentialGrant(*mutation.CredentialGrant)
+		item.Revision, item.CreateRevision, item.UpdateRevision = 0, 0, 0
+		item.ETag, item.AuthorizationRevisionToken = "", ""
+		item.GlobalAuthorizationRevision, item.SpaceAuthorizationRevision = 0, 0
+		item.CreateTime, item.UpdateTime, item.RevokeTime = time.Time{}, time.Time{}, time.Time{}
+		mutation.CredentialGrant = &item
+	}
+	if mutation.AuthorizationPolicy != nil {
+		item := cloneInferenceAuthorizationPolicy(*mutation.AuthorizationPolicy)
+		item.Revision, item.CreateRevision, item.UpdateRevision = 0, 0, 0
+		item.ETag, item.AuthorizationRevisionToken = "", ""
+		item.GlobalAuthorizationRevision, item.SpaceAuthorizationRevision = 0, 0
+		item.CreateTime, item.UpdateTime = time.Time{}, time.Time{}
+		mutation.AuthorizationPolicy = &item
 	}
 	return inferenceControlHash(mutation)
 }

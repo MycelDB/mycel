@@ -421,7 +421,7 @@ func applyManagedInferenceControlMutation(state *inferenceControlState, mutation
 		if err := validateLifecycleTransition(item.Lifecycle, mutation.TargetLifecycle); err != nil {
 			return true, err
 		}
-		if mutation.TargetLifecycle == catalogmodel.LifecycleRetired && hasManagedUsage(state.Usage, "inference_profile_version", item.ProfileID, item.ID) {
+		if mutation.TargetLifecycle == catalogmodel.LifecycleRetired && (hasManagedUsage(state.Usage, "inference_profile_version", item.ProfileID, item.ID) || inferenceAuthorizationReferencesVersion(*state, item.ID)) {
 			return true, status.Error(codes.FailedPrecondition, "inference profile version is still in use")
 		}
 		if mutation.TargetLifecycle == catalogmodel.LifecycleRetired {

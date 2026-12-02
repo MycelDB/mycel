@@ -60,6 +60,17 @@ type InferenceCredentialAuthority interface {
 	DeleteInferenceCredential(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceCredential, error)
 }
 
+type InferenceAuthorizationAuthority interface {
+	CreateInferenceCredentialGrant(context.Context, daemoninference.CreateInferenceCredentialGrantInput) (domaininference.InferenceCredentialGrant, error)
+	GetInferenceCredentialGrant(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceCredentialGrant, error)
+	ListInferenceCredentialGrants(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceCredentialGrant, error)
+	RevokeInferenceCredentialGrant(context.Context, domaininference.ResourceScope, string, string, string, string) (domaininference.InferenceCredentialGrant, error)
+	CreateInferenceAuthorizationPolicy(context.Context, daemoninference.CreateInferenceAuthorizationPolicyInput) (domaininference.InferenceAuthorizationPolicy, error)
+	GetInferenceAuthorizationPolicy(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceAuthorizationPolicy, error)
+	ListInferenceAuthorizationPolicies(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceAuthorizationPolicy, error)
+	ExpireInferenceAuthorizationPolicy(context.Context, domaininference.ResourceScope, string, string, string, string) (domaininference.InferenceAuthorizationPolicy, error)
+}
+
 type InferenceDomainResolver interface {
 	GetDomain(context.Context, string) (graph.Domain, error)
 }
@@ -98,6 +109,7 @@ type AdminInferenceService struct {
 	adminv1.UnimplementedAdminInferenceProfileServiceServer
 	adminv1.UnimplementedAdminInferenceBudgetServiceServer
 	adminv1.UnimplementedAdminInferenceCredentialServiceServer
+	adminv1.UnimplementedAdminInferenceAuthorizationServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessProfileServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessCredentialServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessGrantServiceServer

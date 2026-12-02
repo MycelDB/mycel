@@ -134,17 +134,19 @@ func (s *AdminInferenceService) resolveCredentialID(ctx context.Context, ref str
 }
 
 const (
-	capInferenceCatalogRead      = "inference.catalog.read"
-	capInferenceCatalogManage    = "inference.catalog.manage"
-	capInferenceProfileRead      = "inference.profile.read"
-	capInferenceProfileManage    = "inference.profile.manage"
-	capInferenceBudgetRead       = "inference.budget.read"
-	capInferenceBudgetManage     = "inference.budget.manage"
-	capInferenceCredentialRead   = "inference.credential.read"
-	capInferenceCredentialManage = "inference.credential.manage"
-	capInferenceGrantManage      = "inference.grant.manage"
-	capAccessPolicyManage        = "inference.policy.manage"
-	capInferenceAuditRead        = "inference.audit.read"
+	capInferenceCatalogRead         = "inference.catalog.read"
+	capInferenceCatalogManage       = "inference.catalog.manage"
+	capInferenceProfileRead         = "inference.profile.read"
+	capInferenceProfileManage       = "inference.profile.manage"
+	capInferenceBudgetRead          = "inference.budget.read"
+	capInferenceBudgetManage        = "inference.budget.manage"
+	capInferenceCredentialRead      = "inference.credential.read"
+	capInferenceCredentialManage    = "inference.credential.manage"
+	capInferenceAuthorizationRead   = "inference.authorization.read"
+	capInferenceAuthorizationManage = "inference.authorization.manage"
+	capInferenceGrantManage         = "inference.grant.manage"
+	capInferencePolicyManage        = "inference.policy.manage"
+	capInferenceAuditRead           = "inference.audit.read"
 )
 
 type ScopedOperatorAuthorizer interface {

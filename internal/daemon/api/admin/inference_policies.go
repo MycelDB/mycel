@@ -17,7 +17,7 @@ import (
 // Inference policy RPC handlers for AdminInferenceService.
 
 func (s *AdminInferenceService) CreateAccessPolicy(ctx context.Context, req *adminv1.AdminIntelligenceAccessPolicyServiceCreateAccessPolicyRequest) (*adminv1.AdminIntelligenceAccessPolicyServiceCreateAccessPolicyResponse, error) {
-	principal, err := s.requireInferenceCapability(ctx, capAccessPolicyManage, inferenceScope(req.GetSpaceId(), ""))
+	principal, err := s.requireInferenceCapability(ctx, capInferencePolicyManage, inferenceScope(req.GetSpaceId(), ""))
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (s *AdminInferenceService) CreateAccessPolicy(ctx context.Context, req *adm
 }
 
 func (s *AdminInferenceService) ListAccessPolicies(ctx context.Context, req *adminv1.AdminIntelligenceAccessPolicyServiceListAccessPoliciesRequest) (*adminv1.AdminIntelligenceAccessPolicyServiceListAccessPoliciesResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capAccessPolicyManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferencePolicyManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
 		return nil, err
 	}
 	spaceID, err := parseSemanticUUID[domainspace.SpaceID](req.GetSpaceId(), "space_id")
@@ -91,7 +91,7 @@ func (s *AdminInferenceService) ListAccessPolicies(ctx context.Context, req *adm
 }
 
 func (s *AdminInferenceService) ExpireAccessPolicy(ctx context.Context, req *adminv1.AdminIntelligenceAccessPolicyServiceExpireAccessPolicyRequest) (*adminv1.AdminIntelligenceAccessPolicyServiceExpireAccessPolicyResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capAccessPolicyManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferencePolicyManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
 		return nil, err
 	}
 	spaceID, err := parseSemanticUUID[domainspace.SpaceID](req.GetSpaceId(), "space_id")
@@ -133,7 +133,7 @@ func (s *AdminInferenceService) ExpireAccessPolicy(ctx context.Context, req *adm
 }
 
 func (s *AdminInferenceService) DeleteAccessPolicy(ctx context.Context, req *adminv1.AdminIntelligenceAccessPolicyServiceDeleteAccessPolicyRequest) (*adminv1.AdminIntelligenceAccessPolicyServiceDeleteAccessPolicyResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capAccessPolicyManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferencePolicyManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
 		return nil, err
 	}
 	spaceID, err := parseSemanticUUID[domainspace.SpaceID](req.GetSpaceId(), "space_id")

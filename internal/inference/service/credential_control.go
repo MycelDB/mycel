@@ -378,7 +378,7 @@ func applyInferenceCredentialMutation(state *inferenceControlState, mutation inf
 		state.CredentialCommandResults[mutation.CommandID] = cloneInferenceCredential(item)
 		return true, nil
 	default:
-		return false, nil
+		return applyInferenceAuthorizationMutation(state, mutation, nextRevision)
 	}
 }
 
@@ -545,7 +545,7 @@ func validateInferenceCredentialState(state inferenceControlState) error {
 			return fmt.Errorf("invalid inference credential command result %s", commandID)
 		}
 	}
-	return nil
+	return validateInferenceAuthorizationResourcesState(state)
 }
 
 func validateInferenceCredentialSecrets(ctx context.Context, state inferenceControlState, enc *encryption.Service) error {
@@ -574,19 +574,25 @@ func validateInferenceCredentialSecrets(ctx context.Context, state inferenceCont
 }
 
 func advanceInferenceAuthorizationRevision(state *inferenceControlState, item *inference.InferenceCredential, token string) {
+	global, space := advanceInferenceAuthorizationState(state, item.Scope, token)
+	item.GlobalAuthorizationRevision = global
+	item.SpaceAuthorizationRevision = space
+	item.AuthorizationRevisionToken = token
+}
+
+func advanceInferenceAuthorizationState(state *inferenceControlState, scope inference.ResourceScope, token string) (uint64, uint64) {
 	if !validOpaqueInferenceAuthorizationToken(token) {
-		return
+		return 0, 0
 	}
 	state.AuthorizationRevision++
 	state.AuthorizationRevisionToken = token
-	item.GlobalAuthorizationRevision = state.AuthorizationRevision
-	item.SpaceAuthorizationRevision = 0
-	if item.Scope.SpaceID != "" {
-		state.SpaceAuthorizationRevisions[item.Scope.SpaceID]++
-		state.SpaceAuthorizationTokens[item.Scope.SpaceID] = token
-		item.SpaceAuthorizationRevision = state.SpaceAuthorizationRevisions[item.Scope.SpaceID]
+	spaceRevision := uint64(0)
+	if scope.SpaceID != "" {
+		state.SpaceAuthorizationRevisions[scope.SpaceID]++
+		state.SpaceAuthorizationTokens[scope.SpaceID] = token
+		spaceRevision = state.SpaceAuthorizationRevisions[scope.SpaceID]
 	}
-	item.AuthorizationRevisionToken = token
+	return state.AuthorizationRevision, spaceRevision
 }
 
 func newOpaqueInferenceAuthorizationToken() (string, error) {
@@ -658,6 +664,11 @@ func inferenceCredentialReferenced(state inferenceControlState, credentialID str
 			if target.CredentialID == credentialID {
 				return true
 			}
+		}
+	}
+	for _, grant := range state.CredentialGrants {
+		if grant.CredentialID == credentialID && grant.State == inference.InferenceAuthorizationActive {
+			return true
 		}
 	}
 	return false

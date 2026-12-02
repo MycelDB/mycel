@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/encryption"
@@ -17,6 +19,7 @@ import (
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	"github.com/myceldb/mycel/internal/runtime/runtimetest"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func newManagedInferenceServiceWithTypeCatalog(t *testing.T) (*AdminInferenceService, *catalogservice.Module) {
@@ -96,6 +99,46 @@ func TestReplacementInferenceProfileAndBudgetAPILifecycle(t *testing.T) {
 	listed, err := service.ListInferenceProfiles(ctx, &adminv1.ListInferenceProfilesRequest{})
 	if err != nil || len(listed.GetInferenceProfiles()) != 1 {
 		t.Fatalf("listed profiles = %+v, %v", listed, err)
+	}
+}
+
+func TestReplacementInferenceAuthorizationAPILifecycle(t *testing.T) {
+	ctx := authenticatedContext()
+	service, _ := newManagedInferenceServiceWithTypeCatalog(t)
+	endpoint, err := service.CreateInferenceEndpoint(ctx, &adminv1.CreateInferenceEndpointRequest{Key: "authorization-api-endpoint", DisplayName: "Authorization API endpoint", IdempotencyKey: "authorization-api-endpoint", InitialVersion: &adminv1.InferenceEndpointVersion{ConnectorType: "openai-compatible", EndpointUrl: "https://inference.example.test/v1", NetworkClass: commonv1.InferenceNetworkClass_INFERENCE_NETWORK_CLASS_PUBLIC_INTERNET, PrivacyClass: commonv1.InferencePrivacyClass_INFERENCE_PRIVACY_CLASS_THIRD_PARTY, CredentialAuthTypes: []commonv1.InferenceCredentialAuthType{commonv1.InferenceCredentialAuthType_INFERENCE_CREDENTIAL_AUTH_TYPE_NONE}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := service.CreateInferenceCredential(ctx, &adminv1.CreateInferenceCredentialRequest{Key: "authorization-api-credential", DisplayName: "Authorization API credential", EndpointId: endpoint.GetInferenceEndpoint().GetInferenceEndpointId(), AuthType: commonv1.InferenceCredentialAuthType_INFERENCE_CREDENTIAL_AUTH_TYPE_NONE, IdempotencyKey: "authorization-api-credential"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorID := uuid.NewString()
+	grant, err := service.CreateInferenceCredentialGrant(ctx, &adminv1.CreateInferenceCredentialGrantRequest{InferenceCredentialId: credential.GetCredential().GetInferenceCredentialId(), Operations: []commonv1.InferenceOperation{commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT}, UsageModes: []commonv1.InferenceWorkloadMode{commonv1.InferenceWorkloadMode_INFERENCE_WORKLOAD_MODE_INTERACTIVE}, ActorPrincipalIds: []string{actorID}, ExpireTime: timestamppb.New(time.Now().UTC().Add(time.Hour)), IdempotencyKey: "authorization-api-grant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.GetGrant().GetRevision() != 1 || grant.GetGrant().GetState() != commonv1.InferenceAuthorizationState_INFERENCE_AUTHORIZATION_STATE_ACTIVE || len(grant.GetGrant().GetAuthorizationRevision()) != 32 || len(grant.GetGrant().GetEtag()) != 32 {
+		t.Fatalf("grant = %+v", grant.GetGrant())
+	}
+	listedGrants, err := service.ListInferenceCredentialGrants(ctx, &adminv1.ListInferenceCredentialGrantsRequest{InferenceCredentialId: credential.GetCredential().GetInferenceCredentialId(), State: []commonv1.InferenceAuthorizationState{commonv1.InferenceAuthorizationState_INFERENCE_AUTHORIZATION_STATE_ACTIVE}})
+	if err != nil || len(listedGrants.GetGrants()) != 1 {
+		t.Fatalf("listed grants = %+v, %v", listedGrants, err)
+	}
+	policy, err := service.CreateInferenceAuthorizationPolicy(ctx, &adminv1.CreateInferenceAuthorizationPolicyRequest{NoInference: true, Action: commonv1.InferencePolicyAction_INFERENCE_POLICY_ACTION_DENY, Priority: 100, IdempotencyKey: "authorization-api-policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.GetPolicy().GetNoInference() || policy.GetPolicy().GetState() != commonv1.InferenceAuthorizationState_INFERENCE_AUTHORIZATION_STATE_ACTIVE {
+		t.Fatalf("policy = %+v", policy.GetPolicy())
+	}
+	expired, err := service.ExpireInferenceAuthorizationPolicy(ctx, &adminv1.ExpireInferenceAuthorizationPolicyRequest{InferenceAuthorizationPolicyId: policy.GetPolicy().GetInferenceAuthorizationPolicyId(), Reason: "policy retired", Precondition: &commonv1.EtagPrecondition{Etag: policy.GetPolicy().GetEtag()}, IdempotencyKey: "expire-authorization-api-policy"})
+	if err != nil || expired.GetPolicy().GetState() != commonv1.InferenceAuthorizationState_INFERENCE_AUTHORIZATION_STATE_EXPIRED || expired.GetPolicy().GetRevision() != 2 {
+		t.Fatalf("expired policy = %+v, %v", expired, err)
+	}
+	revoked, err := service.RevokeInferenceCredentialGrant(ctx, &adminv1.RevokeInferenceCredentialGrantRequest{InferenceCredentialGrantId: grant.GetGrant().GetInferenceCredentialGrantId(), Reason: "grant retired", Precondition: &commonv1.EtagPrecondition{Etag: grant.GetGrant().GetEtag()}, IdempotencyKey: "revoke-authorization-api-grant"})
+	if err != nil || revoked.GetGrant().GetState() != commonv1.InferenceAuthorizationState_INFERENCE_AUTHORIZATION_STATE_REVOKED || revoked.GetGrant().GetRevision() != 2 {
+		t.Fatalf("revoked grant = %+v, %v", revoked, err)
 	}
 }
 

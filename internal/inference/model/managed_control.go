@@ -160,6 +160,91 @@ type InferenceCredentialSecretVersion struct {
 	CreateTime         time.Time `json:"create_time"`
 }
 
+type InferenceAuthorizationState string
+
+const (
+	InferenceAuthorizationActive  InferenceAuthorizationState = "ACTIVE"
+	InferenceAuthorizationExpired InferenceAuthorizationState = "EXPIRED"
+	InferenceAuthorizationRevoked InferenceAuthorizationState = "REVOKED"
+)
+
+type InferencePolicyAction string
+
+const (
+	InferencePolicyAllow    InferencePolicyAction = "ALLOW"
+	InferencePolicyRestrict InferencePolicyAction = "RESTRICT"
+	InferencePolicyDeny     InferencePolicyAction = "DENY"
+)
+
+type InferenceWorkloadScope struct {
+	ResourceScope       ResourceScope `json:"resource_scope"`
+	PrincipalID         string        `json:"principal_id,omitempty"`
+	DefinitionVersionID string        `json:"definition_version_id,omitempty"`
+	ProcedureID         string        `json:"procedure_id,omitempty"`
+	AutomationID        string        `json:"automation_id,omitempty"`
+	InvocationID        string        `json:"invocation_id,omitempty"`
+	RunID               string        `json:"run_id,omitempty"`
+}
+
+type InferenceCredentialGrant struct {
+	ID                          string                      `json:"id"`
+	Revision                    uint64                      `json:"revision"`
+	ResourceScope               ResourceScope               `json:"resource_scope"`
+	CredentialID                string                      `json:"credential_id"`
+	WorkloadScope               InferenceWorkloadScope      `json:"workload_scope"`
+	Operations                  []string                    `json:"operations"`
+	UsageModes                  []WorkloadMode              `json:"usage_modes"`
+	ProfileVersionIDs           []string                    `json:"profile_version_ids,omitempty"`
+	CapabilityVersionIDs        []string                    `json:"capability_version_ids,omitempty"`
+	ActorPrincipalIDs           []string                    `json:"actor_principal_ids"`
+	OnBehalfOfPrincipalIDs      []string                    `json:"on_behalf_of_principal_ids,omitempty"`
+	Priority                    int32                       `json:"priority,omitempty"`
+	State                       InferenceAuthorizationState `json:"state"`
+	ETag                        string                      `json:"etag"`
+	AuthorizationRevisionToken  string                      `json:"authorization_revision_token"`
+	GlobalAuthorizationRevision uint64                      `json:"global_authorization_revision"`
+	SpaceAuthorizationRevision  uint64                      `json:"space_authorization_revision,omitempty"`
+	CreateRevision              uint64                      `json:"create_revision"`
+	UpdateRevision              uint64                      `json:"update_revision"`
+	CreateTime                  time.Time                   `json:"create_time"`
+	UpdateTime                  time.Time                   `json:"update_time"`
+	ExpireTime                  time.Time                   `json:"expire_time,omitempty"`
+	RevokeTime                  time.Time                   `json:"revoke_time,omitempty"`
+	RevokeReason                string                      `json:"revoke_reason,omitempty"`
+}
+
+type InferenceAuthorizationPolicy struct {
+	ID                          string                      `json:"id"`
+	Revision                    uint64                      `json:"revision"`
+	ResourceScope               ResourceScope               `json:"resource_scope"`
+	WorkloadScope               InferenceWorkloadScope      `json:"workload_scope"`
+	Operations                  []string                    `json:"operations,omitempty"`
+	UsageModes                  []WorkloadMode              `json:"usage_modes,omitempty"`
+	ProfileVersionIDs           []string                    `json:"profile_version_ids,omitempty"`
+	EndpointVersionIDs          []string                    `json:"endpoint_version_ids,omitempty"`
+	ModelVersionIDs             []string                    `json:"model_version_ids,omitempty"`
+	CapabilityVersionIDs        []string                    `json:"capability_version_ids,omitempty"`
+	Action                      InferencePolicyAction       `json:"action"`
+	NoInference                 bool                        `json:"no_inference,omitempty"`
+	PrivacyRequirement          PrivacyRequirementContract  `json:"privacy_requirement"`
+	MaximumInputTokens          uint32                      `json:"maximum_input_tokens,omitempty"`
+	MaximumOutputTokens         uint32                      `json:"maximum_output_tokens,omitempty"`
+	MaximumRequestsPerRun       uint32                      `json:"maximum_requests_per_run,omitempty"`
+	DataClasses                 []string                    `json:"data_classes,omitempty"`
+	Priority                    int32                       `json:"priority,omitempty"`
+	State                       InferenceAuthorizationState `json:"state"`
+	ETag                        string                      `json:"etag"`
+	AuthorizationRevisionToken  string                      `json:"authorization_revision_token"`
+	GlobalAuthorizationRevision uint64                      `json:"global_authorization_revision"`
+	SpaceAuthorizationRevision  uint64                      `json:"space_authorization_revision,omitempty"`
+	CreateRevision              uint64                      `json:"create_revision"`
+	UpdateRevision              uint64                      `json:"update_revision"`
+	CreateTime                  time.Time                   `json:"create_time"`
+	UpdateTime                  time.Time                   `json:"update_time"`
+	ExpireTime                  time.Time                   `json:"expire_time,omitempty"`
+	ExpireReason                string                      `json:"expire_reason,omitempty"`
+}
+
 type InferenceBudgetPolicyVersion struct {
 	ID                    string                              `json:"id"`
 	PolicyID              string                              `json:"policy_id"`
