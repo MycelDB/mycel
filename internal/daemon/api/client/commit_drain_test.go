@@ -2,6 +2,25 @@ package client
 
 import "testing"
 
+func TestWriteTransactionDrainKeepsCommitAdmissionOpen(t *testing.T) {
+	svc := &TransactionService{}
+	if !svc.commitDrain.allowsWriteBegin() {
+		t.Fatal("write admission closed before shutdown")
+	}
+	svc.StopWriteTransactionAdmission()
+	if svc.commitDrain.allowsWriteBegin() {
+		t.Fatal("write admission stayed open during handoff")
+	}
+	if !svc.commitDrain.enter() {
+		t.Fatal("commit admission closed during handoff")
+	}
+	svc.commitDrain.leave()
+	svc.BeginCommitDrain()
+	if svc.commitDrain.allowsWriteBegin() || svc.commitDrain.enter() {
+		t.Fatal("write or commit admission reopened")
+	}
+}
+
 func TestCommitDrainWaitsForAlreadyAdmittedHandlers(t *testing.T) {
 	svc := &TransactionService{}
 	// Admit two separate commits so the drain must wait for both to leave.

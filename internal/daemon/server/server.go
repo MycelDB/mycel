@@ -83,7 +83,10 @@ type Config struct {
 	ForwardingConnPool       *backend.ForwardingConnPool
 }
 
-const gracefulCommitDrainWait = 3 * time.Second
+const (
+	gracefulTransactionHandoffWait = 500 * time.Millisecond
+	gracefulCommitDrainWait        = 3 * time.Second
+)
 
 type Server struct {
 	grpcServer     *grpc.Server
@@ -466,6 +469,13 @@ func (s *Server) GracefulStop() {
 	}
 	s.stopHealth()
 	if s.transactions != nil {
+		// Clients may already have an open transaction but still be staging
+		// work, or their commit may still be crossing from ingress to home.
+		// Refuse new write transactions before giving that work a bounded
+		// chance to reach commit. Keep forwarding and Raft RPCs open.
+		s.transactions.StopWriteTransactionAdmission()
+		time.Sleep(gracefulTransactionHandoffWait)
+
 		// gRPC's graceful stop rejects new streams, including the unary Raft
 		// messages on this listener. Let admitted commits finish while those
 		// messages can still arrive, then let gRPC flush the handler replies.

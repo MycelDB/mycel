@@ -51,9 +51,9 @@ func (b shutdownRaftBackend) DeliverRaftMessages(context.Context, *clusterpb.Del
 	return &clusterpb.DeliverRaftMessagesResponse{}, nil
 }
 
-// Exercise the real server's shutdown and both gRPC methods on its shared
-// listener. Model only the commit's dependency on a new inbound Raft RPC so
-// shutdown can overlap it deterministically, without changing election timing.
+// Exercise the real server's shutdown on its shared gRPC listener. An
+// already-open transaction reaches CommitTransaction after write begins are
+// refused and still gets the Raft RPC it needs after commit admission closes.
 func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -107,6 +107,29 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 	}
 	authCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+login.GetAccessToken())
 	client := clientv1.NewTransactionServiceClient(conn)
+	shutdown()
+
+	// Before shutdown closes write admission, this request stops at the
+	// nonexistent session. Wait for the explicit admission rejection while
+	// the transport can still accept requests.
+	start := &clientv1.BeginTransactionRequest{SessionId: uuid.NewString(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := client.BeginTransaction(authCtx, start)
+		if status.Code(err) != codes.NotFound {
+			if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "daemon is shutting down and is not admitting new write transactions" {
+				t.Fatalf("expected write transaction admission to close before commit admission and transport: %v", err)
+			}
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("write transaction admission stayed open during shutdown")
+		}
+	}
+
 	type commitResult struct {
 		res *clientv1.CommitTransactionResponse
 		err error
@@ -123,13 +146,10 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	shutdown()
 
-	// Synchronize with shutdown via a new commit. Before admission closes,
-	// this nonexistent transaction safely returns NotFound without a write.
+	// Before the handoff window ends, this nonexistent transaction safely
+	// returns NotFound. Wait for the commit drain to close admission.
 	late := &clientv1.CommitTransactionRequest{TransactionId: uuid.NewString()}
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
 	for {
 		_, err := client.CommitTransaction(authCtx, late)
 		if status.Code(err) != codes.NotFound {
