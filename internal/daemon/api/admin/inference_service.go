@@ -8,6 +8,7 @@ import (
 	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
@@ -15,6 +16,18 @@ import (
 )
 
 const adminInferenceMaxPageSize = 500
+
+type InferenceCatalogAuthority interface {
+	CreateInferenceCatalogResource(context.Context, daemoninference.CreateInferenceCatalogResourceInput) (domaininference.InferenceCatalogResource, domaininference.InferenceCatalogVersion, error)
+	CreateInferenceCatalogVersion(context.Context, daemoninference.CreateInferenceCatalogVersionInput) (domaininference.InferenceCatalogVersion, error)
+	GetInferenceCatalogResource(context.Context, domaininference.ResourceScope, domaininference.CatalogResourceKind, string) (domaininference.InferenceCatalogResource, error)
+	ListInferenceCatalogResources(context.Context, domaininference.ResourceScope, domaininference.CatalogResourceKind) ([]domaininference.InferenceCatalogResource, error)
+	GetInferenceCatalogVersion(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceCatalogVersion, error)
+	ListInferenceCatalogVersions(context.Context, domaininference.ResourceScope, domaininference.CatalogResourceKind, string) ([]domaininference.InferenceCatalogVersion, error)
+	ActivateInferenceCatalogVersion(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceCatalogVersion, error)
+	RetireInferenceCatalogVersion(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceCatalogVersion, error)
+	InferenceControlPlaneRevision(context.Context) (uint64, error)
+}
 
 type InferenceDomainResolver interface {
 	GetDomain(context.Context, string) (graph.Domain, error)

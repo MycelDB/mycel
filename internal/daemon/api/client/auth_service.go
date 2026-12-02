@@ -114,6 +114,7 @@ func (s *AuthService) GetServerCompatibility(ctx context.Context, _ *commonv1.Ge
 			"catalog.embedding_definition": "phase3-v1",
 			"catalog.analyzer":             "phase3-v1",
 			"schema.planning":              "phase3-v1",
+			"inference.catalog":            "phase3-v1",
 		},
 		EnabledServices: []string{
 			"mycel.common.v1.AuthService",
@@ -125,6 +126,7 @@ func (s *AuthService) GetServerCompatibility(ctx context.Context, _ *commonv1.Ge
 			"mycel.admin.v1.AdminEmbeddingDefinitionService",
 			"mycel.admin.v1.AdminAnalyzerService",
 			"mycel.admin.v1.AdminSchemaService",
+			"mycel.admin.v1.AdminInferenceCatalogService",
 		},
 		GqlRetrievalExtensionVersion: "legacy-semantic-similar-v1",
 		PlannerResourcePolicyVersion: "planner-resource-policy-v1",

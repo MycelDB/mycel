@@ -39,6 +39,7 @@ var phaseDRaftRecordCoverage = map[string]raftRecordCoverage{
 	"semantic.maintenance.mutation.v1":         {Subsystem: "semantic maintenance", Scope: "partition raft", Status: "covered", Tranche: "D4 verify"},
 	"inference.global.mutation.v1":             {Subsystem: "inference", Scope: "system WAL; raft gated until inference raft executor", Status: "covered", Tranche: "INF10"},
 	"inference.global.authorization-assert.v1": {Subsystem: "inference authorization", Scope: "system raft", Status: "covered", Tranche: "procedure inference control"},
+	"inference.control-plane.v1":               {Subsystem: "inference control plane", Scope: "system raft", Status: "covered", Tranche: "semantic refactoring phase 3"},
 	"inference.space.mutation.v1":              {Subsystem: "inference", Scope: "space WAL; raft gated until inference raft executor", Status: "covered", Tranche: "INF10"},
 	"inference.usage.mutation.v1":              {Subsystem: "inference usage", Scope: "system WAL; raft gated until inference raft executor", Status: "covered", Tranche: "INF10"},
 	"inference.budget.mutation.v1":             {Subsystem: "inference budget", Scope: "system WAL; raft gated until inference raft executor", Status: "covered", Tranche: "atomic provider budgets"},
