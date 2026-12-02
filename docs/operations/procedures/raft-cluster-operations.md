@@ -207,11 +207,13 @@ not a promise to finish every open transaction.
 The daemon then rejects new `CommitTransaction` calls with `Unavailable` and
 waits up to three seconds for admitted commits, including forwarded commits.
 Raft peer messages can still arrive throughout both windows. After the commit
-drain, remaining Raft quorum read barriers fail closed rather than waiting for
-peer replies on a draining gRPC listener. Strong reads are not downgraded to
-stale reads during shutdown. The two windows do not bound the entire daemon
-shutdown. A lost reply can still leave a commit outcome ambiguous, for example
-after abrupt termination or loss of quorum.
+drain, the daemon cancels semantic dirty-work processing waits and fails
+remaining Raft quorum read barriers closed before draining the gRPC listener.
+This does not stop Raft apply or undo a work claim that was already submitted;
+any committed claim still expires under its normal lease. Strong reads are not
+downgraded to stale reads during shutdown. The two windows do not bound the
+entire daemon shutdown. A lost reply can still leave a commit outcome ambiguous,
+for example after abrupt termination or loss of quorum.
 
 ## Resolve an ambiguous graph commit
 

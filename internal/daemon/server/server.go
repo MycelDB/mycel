@@ -89,14 +89,15 @@ const (
 )
 
 type Server struct {
-	grpcServer     *grpc.Server
-	transactions   *clientapi.TransactionService
-	raftGroups     *consensus.MultiGroup
-	listener       net.Listener
-	logger         *slog.Logger
-	readiness      *readiness.Monitor
-	healthHTTP     *http.Server
-	healthListener net.Listener
+	grpcServer            *grpc.Server
+	transactions          *clientapi.TransactionService
+	stopSemanticDirtyWork func()
+	raftGroups            *consensus.MultiGroup
+	listener              net.Listener
+	logger                *slog.Logger
+	readiness             *readiness.Monitor
+	healthHTTP            *http.Server
+	healthListener        net.Listener
 }
 
 func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
@@ -317,6 +318,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
 	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor}
+	if semantic, ok := cfg.SemanticManager.(interface{ StopDirtyWork() }); ok {
+		srv.stopSemanticDirtyWork = semantic.StopDirtyWork
+	}
 	if cfg.HealthAddr != "" {
 		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
 			return nil, err
@@ -486,6 +490,11 @@ func (s *Server) GracefulStop() {
 				s.logger.Warn("commit drain deadline reached; continuing gRPC shutdown")
 			}
 		}
+	}
+	if s.stopSemanticDirtyWork != nil {
+		// A peer may still be processing dirty work here and waiting on a
+		// semantic Raft mutation. Release that wait before closing peer RPCs.
+		s.stopSemanticDirtyWork()
 	}
 	if s.raftGroups != nil {
 		// BeginTransaction and strong reads can still be waiting on ReadIndex.
