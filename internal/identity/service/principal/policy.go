@@ -134,6 +134,32 @@ func canonicalCapability(capability string) string {
 		return "audit.write"
 	case "CAPABILITY_INFERENCE_INVOKE", "inference.invoke":
 		return "inference.invoke"
+	case "CAPABILITY_EMBEDDING_TYPE_READ", "embedding.type.read":
+		return "embedding.type.read"
+	case "CAPABILITY_EMBEDDING_TYPE_MANAGE", "embedding.type.manage":
+		return "embedding.type.manage"
+	case "CAPABILITY_EMBEDDING_DEFINITION_READ", "embedding.definition.read":
+		return "embedding.definition.read"
+	case "CAPABILITY_EMBEDDING_DEFINITION_MANAGE", "embedding.definition.manage":
+		return "embedding.definition.manage"
+	case "CAPABILITY_ANALYZER_READ", "analyzer.read":
+		return "analyzer.read"
+	case "CAPABILITY_ANALYZER_MANAGE", "analyzer.manage":
+		return "analyzer.manage"
+	case "CAPABILITY_SCHEMA_READ", "schema.read":
+		return "schema.read"
+	case "CAPABILITY_SCHEMA_MANAGE", "schema.manage":
+		return "schema.manage"
+	case "CAPABILITY_INFERENCE_AUTHORIZATION_READ", "inference.authorization.read":
+		return "inference.authorization.read"
+	case "CAPABILITY_INFERENCE_AUTHORIZATION_MANAGE", "inference.authorization.manage":
+		return "inference.authorization.manage"
+	case "CAPABILITY_INFERENCE_BUDGET_READ", "inference.budget.read":
+		return "inference.budget.read"
+	case "CAPABILITY_INFERENCE_BUDGET_MANAGE", "inference.budget.manage":
+		return "inference.budget.manage"
+	case "CAPABILITY_INFERENCE_ATTEMPT_READ", "inference.attempt.read":
+		return "inference.attempt.read"
 	case "CAPABILITY_AUTOMATION_READ", "automation.read":
 		return "automation.read"
 	case "CAPABILITY_AUTOMATION_MANAGE", "automation.manage":
@@ -180,7 +206,7 @@ func roleCapabilities(role string) []string {
 	case RoleSemanticAdmin:
 		return []string{"semantic.search", "semantic.manage", "inference.profile.read", "inference.audit.read"}
 	case RoleInferenceAdmin:
-		return []string{"inference.catalog.read", "inference.catalog.manage", "inference.profile.read", "inference.profile.manage", "inference.credential.read", "inference.credential.manage", "inference.grant.manage", "inference.policy.manage", "inference.audit.read"}
+		return []string{"embedding.type.read", "embedding.type.manage", "embedding.definition.read", "embedding.definition.manage", "analyzer.read", "analyzer.manage", "schema.read", "schema.manage", "inference.catalog.read", "inference.catalog.manage", "inference.profile.read", "inference.profile.manage", "inference.credential.read", "inference.credential.manage", "inference.authorization.read", "inference.authorization.manage", "inference.budget.read", "inference.budget.manage", "inference.attempt.read", "inference.grant.manage", "inference.policy.manage", "inference.audit.read"}
 	case RoleAutomationAdmin:
 		return []string{"automation.read", "automation.manage", "automation.run", "inference.profile.read", "inference.audit.read"}
 	case RoleBackupOperator:

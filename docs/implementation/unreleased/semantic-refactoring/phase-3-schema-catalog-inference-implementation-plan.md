@@ -1,0 +1,235 @@
+# Phase 3 schema, catalog and inference implementation plan
+
+Status: In progress
+
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 3–6, 12, 22–24 and ADR-SR-003/004/008
+
+## Outcome and boundaries
+
+Phase 3 delivers replacement management APIs for revision-bound schema planning, the DBMS-scoped embedding-type catalog and durable usage claims, domain-owned embedding definitions, versioned analyzers and the managed inference control plane. Catalog resources are authoritative, versioned and recoverable through replay and snapshots. Existing semantic search, generation and maintenance remain operational through transitional adapters. Physical embedding sets, authoritative replacement vectors, physical retrieval indexes, `EmbeddingService`, `DerivedDataService` and replacement retrieval execution are not introduced in this phase.
+
+The implementation is split into independently testable tranches. Public sequencing remains `mycel-api` → generated daemon bindings → daemon → Go SDK → Rust SDK → Console → Mycel Lab. Every tranche must leave existing graph, schema, inference and semantic behavior functional.
+
+## Delivery tranches
+
+### Tranche 3A — Public contracts and generated bindings
+
+Additive target contracts under `mycel.admin.v1`:
+
+- `embedding_type.proto`: immutable structural type contract, metadata updates, lifecycle, durable usage claims, reconciliation and operation-backed retirement/deletion;
+- `embedding_definition.proto`: domain-owned definitions and immutable versions, stable source bindings, generation mode, exact type/profile/budget dependencies, lifecycle and bounded usage;
+- `analyzer.proto`: logical analyzers, immutable pipeline versions, activation/lifecycle and bounded usage;
+- `inference_catalog.proto`, `inference_profile.proto`, `inference_credential.proto`, `inference_authorization.proto`, `inference_budget.proto` and `inference_attempt.proto`: stable logical resources, immutable versions, write-only credential secret inputs, current revocation, deterministic routes, daemon-owned budgets/attempts and sanitized evidence;
+- `schema.proto`: revision-bound `ValidateSchema`, `PlanSchema` and `ApplySchema`, stable entity/field identities, resolved defaults and dependency, ambiguity and destructive-change diagnostics.
+
+Common contract rules:
+
+- every versioned resource exposes typed parameters, exact resolved identities/fingerprints, lifecycle/readiness, validation diagnostics and bounded usage references;
+- lifecycle writes accept opaque etag preconditions and idempotency keys where declared by the operation map;
+- retirement/deletion and reconciliation return the common long-running operation envelope;
+- credentials are write-only on create/rotate; no response contains plaintext or ciphertext secret material;
+- capability ownership follows `capability-registry.json`; no target `IntelligenceAccess*` resource is added;
+- existing legacy RPCs remain available during the transitional period.
+
+Extend executable descriptor/operation checks and regenerate daemon, Go and Rust bindings without hand edits.
+
+### Tranche 3B — Global embedding-type authority and usage claims
+
+Packages:
+
+- new `internal/catalog/model`
+- new `internal/catalog/storage`
+- new `internal/catalog/service`
+- `internal/clustering/consensus`
+- `internal/daemon/app`
+- `internal/daemon/api/admin`
+
+Implement one DBMS-scoped Raft authority for embedding types and claims:
+
+- immutable structural fields: stable type ID, explicit `SpaceID`, dimensions, component format, metric and normalization/numerical contract;
+- metadata-only etag updates;
+- lifecycle `ACTIVE -> DEPRECATED -> RETIRED -> DELETED`, with reactivation only from `DEPRECATED` and permanent tombstones;
+- idempotent claim state machine `RESERVED -> BOUND -> RELEASED`, plus unresolved/reconciliation evidence;
+- deterministic reservation ordering against deprecation;
+- partition fences and durable acknowledgements for retirement;
+- deletion only with zero non-released or unresolved claims;
+- complete WAL/Raft replay, snapshot/restore and fail-closed corruption behavior;
+- idempotent built-in type seed migration through the normal registration path.
+
+Claim creation never performs a remote catalog read during partition apply. The owning partition persists the claim ID and immutable type fingerprint in the root resource record.
+
+### Tranche 3C — Domain catalogs, analyzers and local claim binding
+
+Packages:
+
+- new `internal/embedding/definition`
+- new `internal/search/lexical/analyzer/catalog`
+- `internal/graph/service`
+- `internal/graph/storage`
+- `internal/derived/dependency`
+- `internal/daemon/api/admin`
+
+Implement authoritative domain-owned resources in the partition transaction substrate:
+
+- logical embedding definitions and immutable versions;
+- generation mode fixed per version: `MYCEL_MANAGED`, `EXTERNAL` or `EITHER`;
+- exact type ID/fingerprint, source selector/cardinality, stable field bindings, derivation dependencies, managed generation/query profile versions and budget-policy version;
+- logical analyzers and immutable character-filter/tokenizer/token-filter pipeline versions;
+- built-in standard, keyword, English, French and technical analyzer seed migrations;
+- active-version pointers, lifecycle, readiness, validation diagnostics and bounded usage indexes;
+- reverse dependency and affected-index maps compiled at activation;
+- local claim binding protocol with durable `ABANDONED` and `DELETED` tombstones before global release;
+- conservative reconciliation after ambiguous outcomes.
+
+Definition sets/vectors beneath a claimed definition use local references and never create one global claim per instance.
+
+### Tranche 3D — Revision-bound schema planning and atomic apply
+
+Packages:
+
+- `internal/schema/dsl`
+- `internal/schema/model`
+- `internal/schema/compile`
+- `internal/schema/service`
+- `internal/graph/service`
+- `internal/daemon/api/admin`
+
+Implement:
+
+- validation against a selected current schema/catalog revision;
+- side-effect-free plan creation with opaque plan ID, input revision/fingerprint and expiry;
+- explicit stable entity/field IDs, field bindings, rename actions and dynamic-field promotion/backfill actions;
+- resolved embedding/analyzer/profile/budget defaults and exact dependency fingerprints;
+- dependency, ambiguity and destructive-change diagnostics;
+- stale-plan rejection at apply;
+- global claims issued before partition apply;
+- one authoritative partition commit containing schema/catalog changes, definition versions, dependencies and active schema pointer;
+- conservative unreleased claims after ambiguous commit outcomes;
+- explicit migration blockers for ambiguous multi-type bindings and permissive-field dependencies.
+
+Existing direct schema APIs remain operational as compatibility adapters over validation/planning/apply where their behavior can be preserved safely.
+
+### Tranche 3E — Managed inference control plane
+
+Packages:
+
+- `internal/inference/model`
+- `internal/inference/storage`
+- `internal/inference/service`
+- `internal/inference/runtime`
+- `internal/daemon/api/admin`
+- transitional semantic inference adapters
+
+Make `internal/inference` the sole authoritative provider control plane:
+
+- stable endpoint/model/capability/profile/budget-policy resources and immutable versions;
+- exact embedding type/model/preprocessing/output-contract compatibility;
+- deterministic configured route priority and failover policy;
+- global type claims for directly type-bound profile versions;
+- encrypted secret versions, write-only secret mutation inputs and metadata-only reads;
+- revisioned credential grants and authorization policies with current revocation;
+- atomic attempt admission and budget reservation before provider access;
+- durable provider-start fence, duplicate-attempt suppression and conservative charging of ambiguous post-start outcomes;
+- append-only sanitized attempt evidence without prompts, source text, secret material, provider bodies or raw vectors;
+- replay/snapshot-stable authorization, budget and attempt state.
+
+Endpoint or credential rotation may preserve a definition only when the pinned model, preprocessing and output contract is unchanged. A changed model or preprocessing contract requires a new profile version, embedding type and definition transition.
+
+### Tranche 3F — SDKs, Console and Lab
+
+Go and Rust SDKs:
+
+- lifecycle helpers for types, definitions, analyzers and inference resources;
+- opaque-etag preconditions;
+- paginated list helpers;
+- schema validate/plan/apply builders;
+- usage-claim and common-operation watchers with reconnectable cursors;
+- typed editor/introspection models and effective-capability checks;
+- write-only credential create/rotate requests.
+
+Console:
+
+- compatibility-pinned catalog, analyzer, schema-plan and inference management models/controllers;
+- capability-gated mutations;
+- dependency, usage, diagnostics and operation rendering;
+- secret forms that clear the submitted secret immediately and never receive a stored secret value;
+- thin Tauri adapters over Rust SDK mappings.
+
+Mycel Lab:
+
+- non-destructive contract fixtures for catalog lifecycle, claims, schema-plan conflicts, analyzer/profile versioning, sanitized attempts and operation resumption;
+- exact repository/image provenance;
+- destructive unavailable-partition and multi-node retirement scenarios remain approval-bound and are not run without `--confirm-destructive`.
+
+## Storage and recovery invariants
+
+- Public data revisions remain domain transaction revisions, never Raft indexes.
+- The global catalog authority and each partition authority use deterministic apply with no provider or cross-authority calls.
+- Every directly type-bound partition root stores the global claim ID and immutable type fingerprint.
+- A local `ABANDONED` tombstone is durable before releasing a failed/orphaned reservation; a local `DELETED` tombstone is durable after all dependents are removed and before releasing a bound claim.
+- Failed claim release leaks conservatively and blocks retirement/deletion.
+- Snapshots preserve resource versions, active pointers, lifecycle state, claims, reconciliation state, tombstones, etags, idempotency results, operations, dependency indexes, authorization revisions, budgets and attempts at one complete committed watermark.
+- Unknown or corrupt authoritative formats fail closed. Existing semantic/vector formats are not opened as replacement Phase 3 catalogs.
+- No migration silently deletes user data or guesses an ambiguous type/model/preprocessing relationship.
+
+## Migration
+
+- Reparse existing GWL using Phase 2 stable entity/field identities.
+- Inventory existing semantic generation rules, inference packages/endpoints/models/capabilities, profiles, credentials, grants, policies, budget state, attempt evidence and semantic indexes.
+- Create deterministic version-one target resources only for unambiguous mappings and preserve reusable sanitized evidence.
+- Create deterministic migration claims for every identified claim-owning root; keep type retirement/deletion disabled until reconciliation completes.
+- Ambiguous roots, multi-type bindings, permissive-field dependencies and output-type/model/preprocessing relationships become explicit operator blockers.
+- Existing semantic search and maintenance remain on the transitional stack until later replacement execution/storage phases are ready.
+
+## Executable acceptance
+
+### API and bindings
+
+```sh
+make -C mycel-api format
+make -C mycel-api test
+MYCEL_API_ROOT=../mycel-api ./mycel/scripts/generate-proto.sh
+MYCEL_API_ROOT=../mycel-api ./mycel-go-sdk/scripts/generate-proto.sh
+make -C mycel-rust-sdk generate
+```
+
+### Daemon focused suites
+
+```sh
+cd mycel
+GOWORK=off go test ./internal/catalog/... ./internal/embedding/... ./internal/schema/... ./internal/search/lexical/analyzer/... ./internal/inference/... ./internal/daemon/api/admin ./internal/clustering/consensus
+GOWORK=off make test
+git diff --check
+```
+
+Required coverage includes:
+
+- structural type immutability, metadata-only update and incompatible equal-dimension `SpaceID` rejection;
+- seed migration idempotency/conflict reporting;
+- claim/deprecation ordering, lost binding acknowledgement, delayed create after `ABANDONED`, orphan reconciliation, unavailable-partition retirement blocking, release failure and permanent tombstones;
+- root-claim aggregation without per-set claims;
+- definition/analyzer/profile lifecycle and usage fences;
+- explicit model/preprocessing/output-contract compatibility and deterministic route priority;
+- endpoint/credential rotation and current revocation;
+- atomic attempt admission plus budget reservation, duplicate suppression, provider-start fencing and ambiguous outcomes;
+- redacted attempt evidence;
+- schema default selectivity, explicit rename preservation, no inferred delete-plus-add rename, dynamic-field promotion, ambiguity diagnostics and stale plan rejection;
+- replay, restart and snapshot/restore for every authoritative Phase 3 state family;
+- generated Go/Rust pagination, lifecycle, etag and operation cursor tests;
+- Console capability/secret/schema-plan tests;
+- Lab non-destructive Phase 3 contract evidence.
+
+### Cross-repository
+
+Run each repository's documented non-destructive test target after generated alignment. Serial `GOWORK=off make test` remains authoritative for Mycel. Do not run destructive Compose/k3d qualification without separate explicit approval, immutable image digests, dedicated artifact roots and cleanup intent.
+
+## Exit criteria
+
+- all Phase 3 target services are registered and usable through daemon, both SDKs and compatibility-pinned Console;
+- embedding types and claims are owned by exactly one recoverable global authority;
+- definitions, analyzers and schema application are authoritative in the owning partition and use exact immutable dependency fingerprints;
+- stale plans and unsafe retire/delete operations fail explicitly;
+- `internal/inference` is the sole managed provider control plane with write-only secrets, revisioned authorization, deterministic routing and atomic budget/attempt admission;
+- built-in types/analyzers and unambiguous legacy resources migrate idempotently through normal paths;
+- existing semantic search/maintenance remain functional;
+- non-destructive validation is green and Phase 3 exit evidence is recorded before Phase 4 begins.

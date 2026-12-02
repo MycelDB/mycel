@@ -27,6 +27,7 @@ reopen Gates 1–12.
 | Phase 0 exit review | Approved | [`phase-0-exit-review.md`](phase-0-exit-review.md) records the reviewed snapshot, operational findings and approval to begin Phase 1 |
 | Phase 1 authoritative transaction foundation | Complete | [`phase-1-authoritative-transaction-implementation-plan.md`](phase-1-authoritative-transaction-implementation-plan.md) and [`phase-1-exit-review.md`](phase-1-exit-review.md) record the commit protocol, recovery, journal, snapshot, failover and repository-validation evidence |
 | Phase 2 MVCC, canonical data and dependencies | Complete | [`phase-2-mvcc-canonical-data-dependencies-implementation-plan.md`](phase-2-mvcc-canonical-data-dependencies-implementation-plan.md) and [`phase-2-exit-review.md`](phase-2-exit-review.md) record the public contracts, stable identities, MVCC/retention, security overlays, dependencies, transaction-local rejection and cross-repository validation |
+| Phase 3 schema, catalogs and inference control plane | In progress | [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md) defines the API, global claim authority, domain catalogs, schema planning, managed inference, SDK, Console and Lab tranches |
 
 ## Baseline rules
 
@@ -50,7 +51,7 @@ evidence is recorded in
 [`phase-1-exit-review.md`](phase-1-exit-review.md).
 
 Phase 2 is complete under
-[`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 may begin from that
-reviewed boundary. Future destructive or release-qualification runs remain separately
-approval-bound and must use immutable images, exact source provenance and
-dedicated artifact roots.
+[`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 is in progress under
+[`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md).
+Future destructive or release-qualification runs remain separately approval-bound
+and must use immutable images, exact source provenance and dedicated artifact roots.

@@ -17,6 +17,7 @@ import (
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
 	daemonbackup "github.com/myceldb/mycel/internal/backup/service"
 	daemonblob "github.com/myceldb/mycel/internal/blob/service"
+	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
@@ -59,6 +60,7 @@ type Config struct {
 	GraphManager             daegraph.Manager
 	GraphChangeManager       graphnotification.Manager
 	BlobManager              daemonblob.Manager
+	CatalogManager           *catalogservice.Module
 	InferenceManager         daemoninference.Manager
 	SemanticManager          daemonsemantic.Manager
 	LexicalManager           lexicalservice.Manager
@@ -181,7 +183,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.ActivityManager != nil {
 		adminv1.RegisterAdminActivityServiceServer(grpcServer, adminapi.NewAdminActivityService(cfg.ActivityManager, cfg.PrincipalManager))
 	}
-	adminInference := adminapi.NewAdminInferenceService(cfg.SemanticManager, cfg.InferenceManager, cfg.PrincipalManager)
+	adminInference := adminapi.NewAdminInferenceService(cfg.SemanticManager, cfg.InferenceManager, cfg.PrincipalManager).WithEmbeddingTypeCatalog(cfg.CatalogManager)
+	adminv1.RegisterAdminEmbeddingTypeServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceCatalogServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessProfileServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessCredentialServiceServer(grpcServer, adminInference)

@@ -79,8 +79,6 @@ import (
 // Transitional Go aliases while daemon adapters move from Inference API names
 // to Intelligence Access API names. Source protobuf services are already
 // renamed.
-type UnimplementedAdminInferenceProfileServiceServer = UnimplementedAdminIntelligenceAccessProfileServiceServer
-type UnimplementedAdminInferenceCredentialServiceServer = UnimplementedAdminIntelligenceAccessCredentialServiceServer
 type UnimplementedAdminInferenceGrantServiceServer = UnimplementedAdminIntelligenceAccessGrantServiceServer
 type UnimplementedAdminInferencePolicyServiceServer = UnimplementedAdminIntelligenceAccessPolicyServiceServer
 type UnimplementedAdminInferenceUsageServiceServer = UnimplementedAdminIntelligenceAccessUsageServiceServer
@@ -134,7 +132,6 @@ type AdminInferenceUsageServiceSummarizeUsageResponse = AdminIntelligenceAccessU
 
 type Secret = IntelligenceSecret
 type InferenceCredential = IntelligenceCredential
-type InferenceProfile = IntelligenceProfile
 type CredentialGrant = IntelligenceCredentialGrant
 type InferencePolicy = IntelligenceAccessPolicy
 type AccessPolicy = IntelligenceAccessPolicy
@@ -144,7 +141,7 @@ type InferenceUsageEvent = IntelligenceAccessUsageEvent
 type InferenceUsageSummary = IntelligenceAccessUsageSummary
 type ProcessingScope = commonv1.IntelligenceAccessScope
 
-type AdminInferenceProfileServiceClient interface {
+type LegacyAdminInferenceProfileServiceClient interface {
 	AdminIntelligenceAccessProfileServiceClient
 	CreateInferenceProfile(ctx context.Context, in *AdminInferenceProfileServiceCreateInferenceProfileRequest, opts ...grpc.CallOption) (*AdminInferenceProfileServiceCreateInferenceProfileResponse, error)
 	ListInferenceProfiles(ctx context.Context, in *AdminInferenceProfileServiceListInferenceProfilesRequest, opts ...grpc.CallOption) (*AdminInferenceProfileServiceListInferenceProfilesResponse, error)
@@ -155,7 +152,7 @@ type AdminInferenceProfileServiceClient interface {
 
 type adminInferenceProfileServiceCompatClient struct{ AdminIntelligenceAccessProfileServiceClient }
 
-func NewAdminInferenceProfileServiceClient(cc grpc.ClientConnInterface) AdminInferenceProfileServiceClient {
+func NewLegacyAdminInferenceProfileServiceClient(cc grpc.ClientConnInterface) LegacyAdminInferenceProfileServiceClient {
 	return adminInferenceProfileServiceCompatClient{NewAdminIntelligenceAccessProfileServiceClient(cc)}
 }
 func (c adminInferenceProfileServiceCompatClient) CreateInferenceProfile(ctx context.Context, in *AdminInferenceProfileServiceCreateInferenceProfileRequest, opts ...grpc.CallOption) (*AdminInferenceProfileServiceCreateInferenceProfileResponse, error) {
@@ -174,7 +171,7 @@ func (c adminInferenceProfileServiceCompatClient) DeleteInferenceProfile(ctx con
 	return c.DeleteIntelligenceProfile(ctx, in, opts...)
 }
 
-func NewAdminInferenceCredentialServiceClient(cc grpc.ClientConnInterface) AdminIntelligenceAccessCredentialServiceClient {
+func NewLegacyAdminInferenceCredentialServiceClient(cc grpc.ClientConnInterface) AdminIntelligenceAccessCredentialServiceClient {
 	return NewAdminIntelligenceAccessCredentialServiceClient(cc)
 }
 func NewAdminInferenceGrantServiceClient(cc grpc.ClientConnInterface) AdminIntelligenceAccessGrantServiceClient {
