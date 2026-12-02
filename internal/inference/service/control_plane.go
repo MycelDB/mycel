@@ -29,7 +29,7 @@ import (
 
 const (
 	recordTypeInferenceControlPlane wal.RecordType = "inference.control-plane.v1"
-	inferenceControlStateVersion                   = 2
+	inferenceControlStateVersion                   = 3
 )
 
 var (
@@ -38,17 +38,24 @@ var (
 )
 
 type inferenceControlState struct {
-	Version              uint32                                            `json:"version"`
-	Revision             uint64                                            `json:"revision"`
-	Resources            map[string]inference.InferenceCatalogResource     `json:"resources"`
-	CatalogVersions      map[string]inference.InferenceCatalogVersion      `json:"catalog_versions"`
-	Profiles             map[string]inference.InferenceProfile             `json:"profiles"`
-	ProfileVersions      map[string]inference.InferenceProfileVersion      `json:"profile_versions"`
-	BudgetPolicies       map[string]inference.InferenceBudgetPolicy        `json:"budget_policies"`
-	BudgetPolicyVersions map[string]inference.InferenceBudgetPolicyVersion `json:"budget_policy_versions"`
-	ClaimTombstones      map[string]catalogmodel.LocalClaimTombstone       `json:"claim_tombstones"`
-	Usage                []catalogmodel.UsageReference                     `json:"usage,omitempty"`
-	AppliedCommands      map[string]string                                 `json:"applied_commands"`
+	Version                     uint32                                                `json:"version"`
+	Revision                    uint64                                                `json:"revision"`
+	Resources                   map[string]inference.InferenceCatalogResource         `json:"resources"`
+	CatalogVersions             map[string]inference.InferenceCatalogVersion          `json:"catalog_versions"`
+	Profiles                    map[string]inference.InferenceProfile                 `json:"profiles"`
+	ProfileVersions             map[string]inference.InferenceProfileVersion          `json:"profile_versions"`
+	BudgetPolicies              map[string]inference.InferenceBudgetPolicy            `json:"budget_policies"`
+	BudgetPolicyVersions        map[string]inference.InferenceBudgetPolicyVersion     `json:"budget_policy_versions"`
+	ClaimTombstones             map[string]catalogmodel.LocalClaimTombstone           `json:"claim_tombstones"`
+	Usage                       []catalogmodel.UsageReference                         `json:"usage,omitempty"`
+	Credentials                 map[string]inference.InferenceCredential              `json:"credentials"`
+	CredentialSecretVersions    map[string]inference.InferenceCredentialSecretVersion `json:"credential_secret_versions"`
+	AuthorizationRevision       uint64                                                `json:"authorization_revision"`
+	AuthorizationRevisionToken  string                                                `json:"authorization_revision_token"`
+	SpaceAuthorizationRevisions map[string]uint64                                     `json:"space_authorization_revisions"`
+	SpaceAuthorizationTokens    map[string]string                                     `json:"space_authorization_tokens"`
+	CredentialCommandResults    map[string]inference.InferenceCredential              `json:"credential_command_results"`
+	AppliedCommands             map[string]string                                     `json:"applied_commands"`
 }
 
 type inferenceControlMutationKind string
@@ -67,24 +74,33 @@ const (
 	controlCreateBudgetPolicy         inferenceControlMutationKind = "create_budget_policy"
 	controlCreateBudgetVersion        inferenceControlMutationKind = "create_budget_policy_version"
 	controlActivateBudgetVersion      inferenceControlMutationKind = "activate_budget_policy_version"
+	controlCreateCredential           inferenceControlMutationKind = "create_credential"
+	controlRotateCredential           inferenceControlMutationKind = "rotate_credential"
+	controlSetCredentialStatus        inferenceControlMutationKind = "set_credential_status"
+	controlDeleteCredential           inferenceControlMutationKind = "delete_credential"
 )
 
 type inferenceControlMutation struct {
-	Version             uint32                                  `json:"version"`
-	Kind                inferenceControlMutationKind            `json:"kind"`
-	CommandID           string                                  `json:"command_id"`
-	At                  time.Time                               `json:"at"`
-	Resource            *inference.InferenceCatalogResource     `json:"resource,omitempty"`
-	CatalogVersion      *inference.InferenceCatalogVersion      `json:"catalog_version,omitempty"`
-	VersionID           string                                  `json:"version_id,omitempty"`
-	Scope               inference.ResourceScope                 `json:"scope,omitempty"`
-	ExpectedETag        string                                  `json:"expected_etag,omitempty"`
-	Profile             *inference.InferenceProfile             `json:"profile,omitempty"`
-	ProfileVersion      *inference.InferenceProfileVersion      `json:"profile_version,omitempty"`
-	BudgetPolicy        *inference.InferenceBudgetPolicy        `json:"budget_policy,omitempty"`
-	BudgetPolicyVersion *inference.InferenceBudgetPolicyVersion `json:"budget_policy_version,omitempty"`
-	TargetLifecycle     catalogmodel.Lifecycle                  `json:"target_lifecycle,omitempty"`
-	ClaimTombstone      *catalogmodel.LocalClaimTombstone       `json:"claim_tombstone,omitempty"`
+	Version                uint32                                      `json:"version"`
+	Kind                   inferenceControlMutationKind                `json:"kind"`
+	CommandID              string                                      `json:"command_id"`
+	At                     time.Time                                   `json:"at"`
+	Resource               *inference.InferenceCatalogResource         `json:"resource,omitempty"`
+	CatalogVersion         *inference.InferenceCatalogVersion          `json:"catalog_version,omitempty"`
+	VersionID              string                                      `json:"version_id,omitempty"`
+	Scope                  inference.ResourceScope                     `json:"scope,omitempty"`
+	ExpectedETag           string                                      `json:"expected_etag,omitempty"`
+	Profile                *inference.InferenceProfile                 `json:"profile,omitempty"`
+	ProfileVersion         *inference.InferenceProfileVersion          `json:"profile_version,omitempty"`
+	BudgetPolicy           *inference.InferenceBudgetPolicy            `json:"budget_policy,omitempty"`
+	BudgetPolicyVersion    *inference.InferenceBudgetPolicyVersion     `json:"budget_policy_version,omitempty"`
+	TargetLifecycle        catalogmodel.Lifecycle                      `json:"target_lifecycle,omitempty"`
+	ClaimTombstone         *catalogmodel.LocalClaimTombstone           `json:"claim_tombstone,omitempty"`
+	Credential             *inference.InferenceCredential              `json:"credential,omitempty"`
+	CredentialSecret       *inference.InferenceCredentialSecretVersion `json:"credential_secret,omitempty"`
+	TargetCredentialStatus inference.ManagedCredentialStatus           `json:"target_credential_status,omitempty"`
+	Reason                 string                                      `json:"reason,omitempty"`
+	AuthorizationToken     string                                      `json:"authorization_token,omitempty"`
 }
 
 type CreateInferenceCatalogResourceInput struct {
@@ -112,7 +128,7 @@ type CreateInferenceCatalogVersionInput struct {
 }
 
 func newInferenceControlState() inferenceControlState {
-	return inferenceControlState{Version: inferenceControlStateVersion, Resources: map[string]inference.InferenceCatalogResource{}, CatalogVersions: map[string]inference.InferenceCatalogVersion{}, Profiles: map[string]inference.InferenceProfile{}, ProfileVersions: map[string]inference.InferenceProfileVersion{}, BudgetPolicies: map[string]inference.InferenceBudgetPolicy{}, BudgetPolicyVersions: map[string]inference.InferenceBudgetPolicyVersion{}, ClaimTombstones: map[string]catalogmodel.LocalClaimTombstone{}, AppliedCommands: map[string]string{}}
+	return inferenceControlState{Version: inferenceControlStateVersion, Resources: map[string]inference.InferenceCatalogResource{}, CatalogVersions: map[string]inference.InferenceCatalogVersion{}, Profiles: map[string]inference.InferenceProfile{}, ProfileVersions: map[string]inference.InferenceProfileVersion{}, BudgetPolicies: map[string]inference.InferenceBudgetPolicy{}, BudgetPolicyVersions: map[string]inference.InferenceBudgetPolicyVersion{}, ClaimTombstones: map[string]catalogmodel.LocalClaimTombstone{}, Credentials: map[string]inference.InferenceCredential{}, CredentialSecretVersions: map[string]inference.InferenceCredentialSecretVersion{}, SpaceAuthorizationRevisions: map[string]uint64{}, SpaceAuthorizationTokens: map[string]string{}, CredentialCommandResults: map[string]inference.InferenceCredential{}, AppliedCommands: map[string]string{}}
 }
 
 func (m *Module) initInferenceControlPlane(ctx context.Context, dataDir string, enc *encryption.Service) error {
@@ -473,6 +489,13 @@ func applyInferenceControlMutationToState(state *inferenceControlState, mutation
 		if err := validateInferenceControlDependencies(state, version); err != nil {
 			return err
 		}
+		if version.Kind == inference.CatalogResourceEndpoint && version.Endpoint != nil {
+			for _, credential := range state.Credentials {
+				if credential.EndpointID == version.ResourceID && credential.DeleteTime.IsZero() && credential.Status != inference.ManagedCredentialRevoked && !endpointSupportsCredentialAuth(version.Endpoint.CredentialAuthTypes, credential.AuthType) {
+					return status.Error(codes.FailedPrecondition, "endpoint version is incompatible with an existing inference credential")
+				}
+			}
+		}
 		resource := state.Resources[version.ResourceID]
 		resource.ActiveVersionID = version.ID
 		resource.UpdateTime = mutation.At
@@ -759,6 +782,9 @@ func (m *Module) persistInferenceControlState(ctx context.Context, state inferen
 	if err := validateInferenceControlState(state); err != nil {
 		return err
 	}
+	if err := validateInferenceCredentialSecrets(ctx, state, m.encryption); err != nil {
+		return err
+	}
 	if strings.TrimSpace(m.controlPath) == "" {
 		return nil
 	}
@@ -799,6 +825,9 @@ func loadInferenceControlState(ctx context.Context, path string, enc *encryption
 	}
 	normalizeInferenceControlState(&state)
 	if err := validateInferenceControlState(state); err != nil {
+		return inferenceControlState{}, err
+	}
+	if err := validateInferenceCredentialSecrets(ctx, state, enc); err != nil {
 		return inferenceControlState{}, err
 	}
 	return state, nil
@@ -855,7 +884,7 @@ func validateInferenceControlState(state inferenceControlState) error {
 }
 
 func normalizeInferenceControlState(state *inferenceControlState) {
-	if state.Version == 1 {
+	if state.Version == 1 || state.Version == 2 {
 		state.Version = inferenceControlStateVersion
 	}
 	if state.Resources == nil {
@@ -878,6 +907,21 @@ func normalizeInferenceControlState(state *inferenceControlState) {
 	}
 	if state.ClaimTombstones == nil {
 		state.ClaimTombstones = map[string]catalogmodel.LocalClaimTombstone{}
+	}
+	if state.Credentials == nil {
+		state.Credentials = map[string]inference.InferenceCredential{}
+	}
+	if state.CredentialSecretVersions == nil {
+		state.CredentialSecretVersions = map[string]inference.InferenceCredentialSecretVersion{}
+	}
+	if state.SpaceAuthorizationRevisions == nil {
+		state.SpaceAuthorizationRevisions = map[string]uint64{}
+	}
+	if state.SpaceAuthorizationTokens == nil {
+		state.SpaceAuthorizationTokens = map[string]string{}
+	}
+	if state.CredentialCommandResults == nil {
+		state.CredentialCommandResults = map[string]inference.InferenceCredential{}
 	}
 	if state.AppliedCommands == nil {
 		state.AppliedCommands = map[string]string{}
@@ -954,6 +998,7 @@ func inferenceControlDigest(value any) string {
 	}
 	mutation.CommandID = ""
 	mutation.At = time.Time{}
+	mutation.AuthorizationToken = ""
 	if mutation.Resource != nil {
 		resource := cloneInferenceCatalogResource(*mutation.Resource)
 		resource.ETag = ""
@@ -1001,6 +1046,22 @@ func inferenceControlDigest(value any) string {
 		item := *mutation.ClaimTombstone
 		item.CreateTime, item.UpdateTime = time.Time{}, time.Time{}
 		mutation.ClaimTombstone = &item
+	}
+	if mutation.Credential != nil {
+		item := cloneInferenceCredential(*mutation.Credential)
+		item.ETag, item.AuthorizationRevisionToken = "", ""
+		item.GlobalAuthorizationRevision, item.SpaceAuthorizationRevision = 0, 0
+		item.CreateRevision, item.UpdateRevision = 0, 0
+		item.CreateTime, item.UpdateTime, item.RotateTime, item.RevokeTime, item.DeleteTime = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		mutation.Credential = &item
+	}
+	if mutation.CredentialSecret != nil {
+		item := cloneInferenceCredentialSecretVersion(*mutation.CredentialSecret)
+		item.Ciphertext = nil
+		item.CreateRevision = 0
+		item.AuthorizationToken = ""
+		item.CreateTime = time.Time{}
+		mutation.CredentialSecret = &item
 	}
 	return inferenceControlHash(mutation)
 }

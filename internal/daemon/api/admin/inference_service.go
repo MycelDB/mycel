@@ -51,6 +51,15 @@ type ManagedInferenceAuthority interface {
 	InferenceControlPlaneRevision(context.Context) (uint64, error)
 }
 
+type InferenceCredentialAuthority interface {
+	CreateInferenceCredential(context.Context, daemoninference.CreateInferenceCredentialInput) (domaininference.InferenceCredential, error)
+	GetInferenceCredential(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceCredential, error)
+	ListInferenceCredentials(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceCredential, error)
+	RotateInferenceCredential(context.Context, daemoninference.RotateInferenceCredentialInput) (domaininference.InferenceCredential, error)
+	SetInferenceCredentialStatus(context.Context, domaininference.ResourceScope, string, domaininference.ManagedCredentialStatus, string, string, string) (domaininference.InferenceCredential, error)
+	DeleteInferenceCredential(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceCredential, error)
+}
+
 type InferenceDomainResolver interface {
 	GetDomain(context.Context, string) (graph.Domain, error)
 }
@@ -88,6 +97,7 @@ type AdminInferenceService struct {
 	adminv1.UnimplementedAdminInferenceCatalogServiceServer
 	adminv1.UnimplementedAdminInferenceProfileServiceServer
 	adminv1.UnimplementedAdminInferenceBudgetServiceServer
+	adminv1.UnimplementedAdminInferenceCredentialServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessProfileServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessCredentialServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessGrantServiceServer

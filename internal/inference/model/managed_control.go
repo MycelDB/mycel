@@ -117,6 +117,49 @@ type InferenceBudgetPolicy struct {
 	UpdateTime      time.Time         `json:"update_time"`
 }
 
+type ManagedCredentialStatus string
+
+const (
+	ManagedCredentialActive   ManagedCredentialStatus = "ACTIVE"
+	ManagedCredentialDisabled ManagedCredentialStatus = "DISABLED"
+	ManagedCredentialRevoked  ManagedCredentialStatus = "REVOKED"
+)
+
+type InferenceCredential struct {
+	ID                          string                  `json:"id"`
+	Scope                       ResourceScope           `json:"scope"`
+	Key                         string                  `json:"key"`
+	DisplayName                 string                  `json:"display_name"`
+	EndpointID                  string                  `json:"endpoint_id"`
+	AuthType                    CredentialAuthType      `json:"auth_type"`
+	Status                      ManagedCredentialStatus `json:"status"`
+	CurrentSecretVersion        uint64                  `json:"current_secret_version,omitempty"`
+	SecretSuffix                string                  `json:"secret_suffix,omitempty"`
+	ETag                        string                  `json:"etag"`
+	AuthorizationRevisionToken  string                  `json:"authorization_revision_token"`
+	GlobalAuthorizationRevision uint64                  `json:"global_authorization_revision"`
+	SpaceAuthorizationRevision  uint64                  `json:"space_authorization_revision,omitempty"`
+	Labels                      map[string]string       `json:"labels,omitempty"`
+	CreateRevision              uint64                  `json:"create_revision"`
+	UpdateRevision              uint64                  `json:"update_revision"`
+	CreateTime                  time.Time               `json:"create_time"`
+	UpdateTime                  time.Time               `json:"update_time"`
+	RotateTime                  time.Time               `json:"rotate_time,omitempty"`
+	RevokeTime                  time.Time               `json:"revoke_time,omitempty"`
+	DeleteTime                  time.Time               `json:"delete_time,omitempty"`
+	LastStatusReason            string                  `json:"last_status_reason,omitempty"`
+}
+
+type InferenceCredentialSecretVersion struct {
+	CredentialID       string    `json:"credential_id"`
+	Version            uint64    `json:"version"`
+	Ciphertext         []byte    `json:"ciphertext"`
+	SecretCommitment   string    `json:"secret_commitment"`
+	CreateRevision     uint64    `json:"create_revision"`
+	AuthorizationToken string    `json:"authorization_revision_token"`
+	CreateTime         time.Time `json:"create_time"`
+}
+
 type InferenceBudgetPolicyVersion struct {
 	ID                    string                              `json:"id"`
 	PolicyID              string                              `json:"policy_id"`

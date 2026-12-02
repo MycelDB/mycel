@@ -117,6 +117,7 @@ func (s *AuthService) GetServerCompatibility(ctx context.Context, _ *commonv1.Ge
 			"inference.catalog":            "phase3-v1",
 			"inference.profile":            "phase3-v1",
 			"inference.budget":             "phase3-v1",
+			"inference.credential":         "phase3-v1",
 		},
 		EnabledServices: []string{
 			"mycel.common.v1.AuthService",
@@ -131,6 +132,7 @@ func (s *AuthService) GetServerCompatibility(ctx context.Context, _ *commonv1.Ge
 			"mycel.admin.v1.AdminInferenceCatalogService",
 			"mycel.admin.v1.AdminInferenceProfileService",
 			"mycel.admin.v1.AdminInferenceBudgetService",
+			"mycel.admin.v1.AdminInferenceCredentialService",
 		},
 		GqlRetrievalExtensionVersion: "legacy-semantic-similar-v1",
 		PlannerResourcePolicyVersion: "planner-resource-policy-v1",

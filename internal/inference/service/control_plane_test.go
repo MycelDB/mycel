@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -172,34 +173,38 @@ func TestInferenceControlPlaneEncryptedPersistence(t *testing.T) {
 	}
 }
 
-func TestInferenceControlPlaneVersionOneStateMigratesWithoutDataLoss(t *testing.T) {
-	ctx := context.Background()
-	dataDir := t.TempDir()
-	module := newControlPlaneTestModule(t, dataDir)
-	created, _, err := module.CreateInferenceCatalogResource(ctx, endpointCatalogInput(inference.ResourceScope{}, "version-one"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dataDir, "meta", "inference_runtime", "control_plane.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state map[string]any
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	state["version"] = float64(1)
-	raw, err = json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	restarted := newControlPlaneTestModule(t, dataDir)
-	if got, err := restarted.GetInferenceCatalogResource(ctx, inference.ResourceScope{}, inference.CatalogResourceEndpoint, created.ID); err != nil || got.Key != created.Key {
-		t.Fatalf("migrated resource = %+v, %v", got, err)
+func TestInferenceControlPlaneOlderStateMigratesWithoutDataLoss(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
+			ctx := context.Background()
+			dataDir := t.TempDir()
+			module := newControlPlaneTestModule(t, dataDir)
+			created, _, err := module.CreateInferenceCatalogResource(ctx, endpointCatalogInput(inference.ResourceScope{}, fmt.Sprintf("version-%d", version)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dataDir, "meta", "inference_runtime", "control_plane.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state map[string]any
+			if err := json.Unmarshal(raw, &state); err != nil {
+				t.Fatal(err)
+			}
+			state["version"] = float64(version)
+			raw, err = json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			restarted := newControlPlaneTestModule(t, dataDir)
+			if got, err := restarted.GetInferenceCatalogResource(ctx, inference.ResourceScope{}, inference.CatalogResourceEndpoint, created.ID); err != nil || got.Key != created.Key {
+				t.Fatalf("migrated resource = %+v, %v", got, err)
+			}
+		})
 	}
 }
 

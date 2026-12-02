@@ -132,7 +132,7 @@ func (m *Module) CreateInferenceProfileVersion(ctx context.Context, input Create
 	if err != nil {
 		return inference.InferenceProfileVersion{}, err
 	}
-	if err := prepareInferenceProfileVersion(&state, &item); err != nil {
+	if err := prepareInferenceProfileVersion(&state, &item, true); err != nil {
 		return inference.InferenceProfileVersion{}, err
 	}
 	if err := m.submitInferenceControlMutation(ctx, inferenceControlMutation{Version: 1, Kind: controlCreateProfileVersion, CommandID: inferenceControlCommandID(controlCreateProfileVersion, input.IdempotencyKey), At: now, ProfileVersion: &item, ExpectedETag: strings.TrimSpace(input.ExpectedETag)}); err != nil {
@@ -376,7 +376,7 @@ func applyManagedInferenceControlMutation(state *inferenceControlState, mutation
 		if _, ok := state.ProfileVersions[item.ID]; ok {
 			return true, status.Error(codes.AlreadyExists, "inference profile version already exists")
 		}
-		if err := prepareInferenceProfileVersion(state, &item); err != nil {
+		if err := prepareInferenceProfileVersion(state, &item, true); err != nil {
 			return true, err
 		}
 		for _, existing := range state.ProfileVersions {
@@ -537,11 +537,11 @@ func applyManagedInferenceControlMutation(state *inferenceControlState, mutation
 		state.BudgetPolicies[parent.ID] = parent
 		return true, nil
 	default:
-		return false, nil
+		return applyInferenceCredentialMutation(state, mutation, nextRevision)
 	}
 }
 
-func prepareInferenceProfileVersion(state *inferenceControlState, item *inference.InferenceProfileVersion) error {
+func prepareInferenceProfileVersion(state *inferenceControlState, item *inference.InferenceProfileVersion, requireOperationalCredentials bool) error {
 	if item == nil {
 		return status.Error(codes.InvalidArgument, "inference profile version is required")
 	}
@@ -628,9 +628,6 @@ func prepareInferenceProfileVersion(state *inferenceControlState, item *inferenc
 		if target.Priority == 0 {
 			return status.Error(codes.InvalidArgument, "profile route target priority must be positive")
 		}
-		if target.CredentialID != "" {
-			return status.Error(codes.FailedPrecondition, "profile credentials require the replacement credential authority")
-		}
 		if seenPriority[target.Priority] || (index > 0 && target.Priority <= previousPriority) {
 			return status.Error(codes.InvalidArgument, "profile route target priorities must be unique and strictly increasing")
 		}
@@ -640,17 +637,19 @@ func prepareInferenceProfileVersion(state *inferenceControlState, item *inferenc
 		if !endpointOK || endpoint.Kind != inference.CatalogResourceEndpoint || endpoint.Scope != item.Scope || endpoint.Lifecycle != catalogmodel.LifecycleActive || endpoint.Readiness != catalogmodel.ReadinessReady || endpoint.Endpoint == nil {
 			return status.Error(codes.FailedPrecondition, "profile route endpoint version is unavailable")
 		}
-		if target.CredentialID == "" && len(endpoint.Endpoint.CredentialAuthTypes) > 0 {
-			allowsNoCredential := false
-			for _, authType := range endpoint.Endpoint.CredentialAuthTypes {
-				if authType == "NONE" {
-					allowsNoCredential = true
-					break
-				}
-			}
-			if !allowsNoCredential {
+		if target.CredentialID == "" {
+			if !endpointSupportsCredentialAuth(endpoint.Endpoint.CredentialAuthTypes, inference.CredentialAuthNone) {
 				return status.Error(codes.FailedPrecondition, "profile route endpoint requires an authoritative credential")
 			}
+		} else {
+			credential, ok := state.Credentials[target.CredentialID]
+			if !ok || credential.Scope != item.Scope || !credential.DeleteTime.IsZero() || credential.EndpointID != endpoint.ResourceID || !endpointSupportsCredentialAuth(endpoint.Endpoint.CredentialAuthTypes, credential.AuthType) {
+				return status.Error(codes.FailedPrecondition, "profile route credential is incompatible with the endpoint")
+			}
+			if requireOperationalCredentials && credential.Status != inference.ManagedCredentialActive {
+				return status.Error(codes.FailedPrecondition, "profile route credential is not active")
+			}
+			dependencies = append(dependencies, catalogmodel.ResolvedDependency{Identity: catalogmodel.ResourceIdentity{ResourceType: "inference_credential", ResourceID: credential.ID, SpaceID: credential.Scope.SpaceID, DomainID: credential.Scope.DomainID}, StructuralFingerprint: inferenceCredentialBindingFingerprint(credential), DependencyKind: "route_credential"})
 		}
 		if target.ModelVersionID != item.ModelVersionID || !capabilityOK || capability.Kind != inference.CatalogResourceCapability || capability.Scope != item.Scope || capability.Lifecycle != catalogmodel.LifecycleActive || capability.Readiness != catalogmodel.ReadinessReady || capability.Capability == nil || capability.Capability.EndpointVersionID != target.EndpointVersionID || capability.Capability.ModelVersionID != target.ModelVersionID || capability.Capability.Operation != item.Operation {
 			return status.Error(codes.FailedPrecondition, "profile route target is incompatible with the pinned model and operation")
@@ -736,7 +735,7 @@ func prepareInferenceProfileVersion(state *inferenceControlState, item *inferenc
 
 func validateInferenceProfileDependencies(state *inferenceControlState, item inference.InferenceProfileVersion) error {
 	candidate := cloneInferenceProfileVersion(item)
-	if err := prepareInferenceProfileVersion(state, &candidate); err != nil {
+	if err := prepareInferenceProfileVersion(state, &candidate, true); err != nil {
 		return err
 	}
 	if candidate.StructuralFingerprint != item.StructuralFingerprint {
@@ -1045,7 +1044,7 @@ func validateManagedInferenceState(state inferenceControlState) error {
 		}
 		if item.Lifecycle != catalogmodel.LifecycleRetired && item.Lifecycle != catalogmodel.LifecycleDeleted {
 			candidate := cloneInferenceProfileVersion(item)
-			if err := prepareInferenceProfileVersion(&state, &candidate); err != nil {
+			if err := prepareInferenceProfileVersion(&state, &candidate, false); err != nil {
 				return fmt.Errorf("inference profile version %s has invalid dependencies: %w", id, err)
 			}
 			if candidate.StructuralFingerprint != item.StructuralFingerprint {
@@ -1088,5 +1087,5 @@ func validateManagedInferenceState(state inferenceControlState) error {
 			return fmt.Errorf("inference profile claim tombstone %s is invalid", claimID)
 		}
 	}
-	return nil
+	return validateInferenceCredentialState(state)
 }

@@ -2,12 +2,17 @@ package admin
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
+	"github.com/myceldb/mycel/internal/encryption"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
@@ -26,6 +31,22 @@ func newManagedInferenceServiceWithTypeCatalog(t *testing.T) (*AdminInferenceSer
 		t.Fatalf("catalog init: %#v", result)
 	}
 	return NewAdminInferenceService(nil, inferenceModule, fakeAuthorizer{allowed: true}).WithEmbeddingTypeCatalog(typeCatalog), typeCatalog
+}
+
+func newEncryptedManagedInferenceAPI(t *testing.T) (*AdminInferenceService, string) {
+	t.Helper()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	enc, err := encryption.NewService(ctx, encryption.Config{AtRest: encryption.ModeEnabled, KEKProvider: encryption.ProviderStaticEnv, StaticKeyB64: base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := inferenceservice.NewModule()
+	host := credentialEncryptionHost{Host: runtimetest.New(dataDir, slog.New(slog.NewTextHandler(io.Discard, nil))), service: enc}
+	if result := module.Init(ctx, host); !result.OK {
+		t.Fatalf("inference init: %#v", result)
+	}
+	return NewAdminInferenceService(nil, module, fakeAuthorizer{allowed: true}), dataDir
 }
 
 func TestReplacementInferenceProfileAndBudgetAPILifecycle(t *testing.T) {
@@ -75,6 +96,51 @@ func TestReplacementInferenceProfileAndBudgetAPILifecycle(t *testing.T) {
 	listed, err := service.ListInferenceProfiles(ctx, &adminv1.ListInferenceProfilesRequest{})
 	if err != nil || len(listed.GetInferenceProfiles()) != 1 {
 		t.Fatalf("listed profiles = %+v, %v", listed, err)
+	}
+}
+
+func TestReplacementInferenceCredentialMetadataOnlyLifecycle(t *testing.T) {
+	ctx := authenticatedContext()
+	service, dataDir := newEncryptedManagedInferenceAPI(t)
+	endpoint, err := service.CreateInferenceEndpoint(ctx, &adminv1.CreateInferenceEndpointRequest{Key: "credential-endpoint", DisplayName: "Credential endpoint", IdempotencyKey: "credential-endpoint", InitialVersion: &adminv1.InferenceEndpointVersion{ConnectorType: "openai-compatible", EndpointUrl: "https://inference.example.test/v1", NetworkClass: commonv1.InferenceNetworkClass_INFERENCE_NETWORK_CLASS_PUBLIC_INTERNET, PrivacyClass: commonv1.InferencePrivacyClass_INFERENCE_PRIVACY_CLASS_THIRD_PARTY, CredentialAuthTypes: []commonv1.InferenceCredentialAuthType{commonv1.InferenceCredentialAuthType_INFERENCE_CREDENTIAL_AUTH_TYPE_BEARER}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte("managed-api-secret")
+	created, err := service.CreateInferenceCredential(ctx, &adminv1.CreateInferenceCredentialRequest{Key: "primary", DisplayName: "Primary", EndpointId: endpoint.GetInferenceEndpoint().GetInferenceEndpointId(), AuthType: commonv1.InferenceCredentialAuthType_INFERENCE_CREDENTIAL_AUTH_TYPE_BEARER, SecretValue: secret, IdempotencyKey: "managed-credential"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := created.GetCredential()
+	if metadata.GetCurrentSecretVersion() != 1 || metadata.GetSecretSuffix() == "" || metadata.GetSecretSuffix() == "cret" || len(metadata.GetAuthorizationRevision()) != 32 {
+		t.Fatalf("credential metadata = %+v", metadata)
+	}
+	got, err := service.GetInferenceCredentialMetadata(ctx, &adminv1.GetInferenceCredentialMetadataRequest{InferenceCredentialId: metadata.GetInferenceCredentialId()})
+	if err != nil || got.GetCredential().GetCurrentSecretVersion() != 1 {
+		t.Fatalf("get credential = %+v, %v", got, err)
+	}
+	listed, err := service.ListInferenceCredentials(ctx, &adminv1.ListInferenceCredentialsRequest{EndpointId: endpoint.GetInferenceEndpoint().GetInferenceEndpointId(), Status: []commonv1.InferenceCredentialStatus{commonv1.InferenceCredentialStatus_INFERENCE_CREDENTIAL_STATUS_ACTIVE}})
+	if err != nil || len(listed.GetCredentials()) != 1 {
+		t.Fatalf("list credentials = %+v, %v", listed, err)
+	}
+	rotated, err := service.RotateInferenceCredential(ctx, &adminv1.RotateInferenceCredentialRequest{InferenceCredentialId: metadata.GetInferenceCredentialId(), SecretValue: []byte("rotated-api-secret"), Precondition: &commonv1.EtagPrecondition{Etag: metadata.GetEtag()}, IdempotencyKey: "rotate-managed-credential"})
+	if err != nil || rotated.GetCredential().GetCurrentSecretVersion() != 2 {
+		t.Fatalf("rotate credential = %+v, %v", rotated, err)
+	}
+	revoked, err := service.SetInferenceCredentialStatus(ctx, &adminv1.SetInferenceCredentialStatusRequest{InferenceCredentialId: metadata.GetInferenceCredentialId(), Status: commonv1.InferenceCredentialStatus_INFERENCE_CREDENTIAL_STATUS_REVOKED, Reason: "operator revocation", Precondition: &commonv1.EtagPrecondition{Etag: rotated.GetCredential().GetEtag()}, IdempotencyKey: "revoke-managed-credential"})
+	if err != nil || revoked.GetCredential().GetStatus() != commonv1.InferenceCredentialStatus_INFERENCE_CREDENTIAL_STATUS_REVOKED || revoked.GetCredential().GetRevokeTime() == nil {
+		t.Fatalf("revoke credential = %+v, %v", revoked, err)
+	}
+	deleted, err := service.DeleteInferenceCredential(ctx, &adminv1.DeleteInferenceCredentialRequest{InferenceCredentialId: metadata.GetInferenceCredentialId(), Precondition: &commonv1.EtagPrecondition{Etag: revoked.GetCredential().GetEtag()}, IdempotencyKey: "delete-managed-credential"})
+	if err != nil || deleted.GetDeleteTime() == nil || len(deleted.GetAuthorizationRevision()) != 32 {
+		t.Fatalf("delete credential = %+v, %v", deleted, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, "meta", "inference_runtime", "control_plane.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "managed-api-secret") || strings.Contains(string(raw), "rotated-api-secret") {
+		t.Fatal("credential state contains plaintext secret")
 	}
 }
 
