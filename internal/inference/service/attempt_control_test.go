@@ -89,8 +89,9 @@ func TestAuthoritativeInferenceAttemptAdmissionStartCompletionReplayAndSnapshot(
 	ctx := context.Background()
 	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
 	input := managedAttemptInput(fixture, uuid.NewString(), uuid.NewString(), 2000)
+	input.DataClasses = []string{"confidential", "customer_content"}
 	attempt, duplicate, err := fixture.module.AdmitInferenceAttempt(ctx, input)
-	if err != nil || duplicate || attempt.State != inference.InferenceAttemptBudgetReserved || attempt.Sequence == 0 || attempt.AuthorizationRevisionToken == "" || attempt.CredentialGrantID != fixture.grant.ID || attempt.AuthorizationPolicyID != fixture.policy.ID {
+	if err != nil || duplicate || attempt.State != inference.InferenceAttemptBudgetReserved || attempt.Sequence == 0 || attempt.AuthorizationRevisionToken == "" || attempt.CredentialGrantID != fixture.grant.ID || attempt.AuthorizationPolicyID != fixture.policy.ID || !sameStringSet(attempt.DataClasses, input.DataClasses) {
 		t.Fatalf("admitted attempt = %+v, duplicate=%v, err=%v", attempt, duplicate, err)
 	}
 	usage, err := fixture.module.GetInferenceBudgetUsage(ctx, fixture.scope, fixture.budget.ID, input.WorkloadScope)
@@ -137,7 +138,7 @@ func TestAuthoritativeInferenceAttemptAdmissionStartCompletionReplayAndSnapshot(
 	if err := (AuthorizationRaftStateMachine{Module: restored}).RestoreSnapshot(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := restored.GetInferenceAttempt(ctx, fixture.scope, attempt.ID); err != nil || got.State != inference.InferenceAttemptSucceeded || got.Sequence != completed.Sequence {
+	if got, err := restored.GetInferenceAttempt(ctx, fixture.scope, attempt.ID); err != nil || got.State != inference.InferenceAttemptSucceeded || got.Sequence != completed.Sequence || !sameStringSet(got.DataClasses, input.DataClasses) {
 		t.Fatalf("snapshot attempt = %+v, %v", got, err)
 	}
 	var corrupt inferenceSystemSnapshot

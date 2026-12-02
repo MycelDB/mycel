@@ -69,8 +69,11 @@ suppression, conservative ambiguous charging, append-only sanitized attempt evid
 budget-usage projection, encrypted local projection persistence, replay, restart,
 and snapshot coverage. Go and Rust SDK helpers preserve opaque attempt evidence,
 the Console exposes a sanitized authoritative-attempt surface, and Mycel Lab pins
-a non-destructive Phase 3 attempt contract fixture. Price-catalog integration and
-broader distributed/operational attempt evidence remain in progress.
+a non-destructive Phase 3 attempt contract fixture. Transitional runtime invocation
+and semantic embedding adapters now detect exact managed profile-version references,
+reserve through the authoritative attempt state machine, fence provider access, and
+retain legacy policy/usage projections only as compatibility evidence. Price-catalog
+integration and broader distributed/operational attempt evidence remain in progress.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated

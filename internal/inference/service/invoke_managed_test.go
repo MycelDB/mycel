@@ -1,0 +1,153 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/inference/connectors"
+	inference "github.com/myceldb/mycel/internal/inference/model"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func managedInvokeRequest(fixture managedAttemptFixture, requestID string) inferenceruntime.InvokeRequest {
+	profileID, _ := uuid.Parse(fixture.profile.ProfileID)
+	return inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{
+			SpaceID:          fixture.scope.SpaceID,
+			Operation:        inference.OperationChat,
+			UsageMode:        inference.UsageModeInteractive,
+			ProfileRef:       fixture.profile.ID,
+			ProfileID:        profileID,
+			ActorPrincipalID: fixture.actorID,
+			Parameters:       inference.Parameters{MaxOutputTokens: 10},
+		},
+		Input:      "managed input that must not be persisted",
+		RequestID:  requestID,
+		BatchItems: 1,
+	}
+}
+
+func TestInvokeUsesManagedAttemptAuthorityForExactProfileVersion(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	connector := &connectors.FakeConnector{Text: "managed response"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	requestID := uuid.NewString()
+
+	resolved, err := fixture.module.Resolve(ctx, managedInvokeRequest(fixture, requestID).Resolve)
+	if err != nil || !resolved.Allowed || resolved.Decision.ProfileID.String() != fixture.profile.ProfileID || resolved.Endpoint.ID.String() == "" || resolved.Decision.ID == uuid.Nil || resolved.Decision.AuthorizationRevision == 0 || resolved.Decision.GlobalAuthorizationRevision == 0 || resolved.Decision.SpaceAuthorizationRevision == 0 {
+		t.Fatalf("managed resolve = %+v, %v", resolved, err)
+	}
+	response, err := fixture.module.Invoke(ctx, managedInvokeRequest(fixture, requestID))
+	if err != nil || !response.Allowed || response.Status != inference.UsageStatusSucceeded || response.Text != "managed response" || response.Decision.ProfileID.String() != fixture.profile.ProfileID {
+		t.Fatalf("managed invoke = %+v, %v", response, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls)
+	}
+	attempts, err := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptSucceeded || !attempts[0].ProviderStartFenced || attempts[0].RequestID != requestID || attempts[0].ReservedOutputTokens != 10 {
+		t.Fatalf("authoritative attempts = %+v", attempts)
+	}
+	if _, err := fixture.module.Invoke(ctx, managedInvokeRequest(fixture, requestID)); !errors.Is(err, ErrInferenceAttemptAlreadyStarted) {
+		t.Fatalf("duplicate managed invoke error = %v, want already started", err)
+	}
+	_, calls = connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls after duplicate = %d, want 1", calls)
+	}
+}
+
+func TestManagedInvokeTerminalPublicationFaultLeavesDurableStartedFence(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	connector := &connectors.FakeConnector{Text: "provider accepted"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	faults := &faultinject.Controller{}
+	fixture.module.WithFaultInjection(faults)
+	if err := faults.Arm(faultinject.ProviderTerminalPublication, 1, errors.New("terminal publication fault")); err != nil {
+		t.Fatal(err)
+	}
+	request := managedInvokeRequest(fixture, uuid.NewString())
+	response, err := fixture.module.Invoke(ctx, request)
+	if err == nil || response.Status != inference.UsageStatusFailed {
+		t.Fatalf("faulted managed invoke = %+v, %v", response, err)
+	}
+	attempts, listErr := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptProviderStarted || !attempts[0].ProviderStartFenced {
+		t.Fatalf("faulted managed attempt = %+v", attempts)
+	}
+	if _, retryErr := fixture.module.Invoke(ctx, request); !errors.Is(retryErr, ErrInferenceAttemptAlreadyStarted) {
+		t.Fatalf("faulted managed retry error = %v, want already started", retryErr)
+	}
+	_, calls := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls after faulted retry = %d, want 1", calls)
+	}
+}
+
+func TestManagedInvokeRecordsBudgetPreflightDenialAfterAuthorization(t *testing.T) {
+	ctx := context.Background()
+	limits := defaultManagedAttemptLimits()
+	limits.Currency = "USD"
+	limits.MaximumEstimatedCostMicros = 1000
+	fixture := newManagedAttemptFixture(t, limits)
+	connector := &connectors.FakeConnector{Text: "must not run"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+
+	response, err := fixture.module.Invoke(ctx, managedInvokeRequest(fixture, uuid.NewString()))
+	if status.Code(err) != codes.FailedPrecondition || !response.Allowed || response.Decision.Action != inference.PolicyDecisionAllowed || response.Status != inference.UsageStatusDenied {
+		t.Fatalf("managed budget denial = %+v, %v", response, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 0 {
+		t.Fatalf("provider calls after managed budget denial = %d, want 0", calls)
+	}
+	attempts, listErr := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptDenied || attempts[0].ErrorReason != "price_definition_unavailable" || attempts[0].CredentialGrantID != fixture.grant.ID {
+		t.Fatalf("managed budget denial attempt = %+v", attempts)
+	}
+}
+
+func TestManagedInvokeRechecksAuthorizationAfterCallerFence(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	connector := &connectors.FakeConnector{Text: "must not run"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	request := managedInvokeRequest(fixture, uuid.NewString())
+	request.AfterAuthorization = func(context.Context, inferenceruntime.ResolveResult) error {
+		_, err := fixture.module.RevokeInferenceCredentialGrant(ctx, fixture.scope, fixture.grant.ID, "revoked at fence", fixture.grant.ETag, "managed-invoke-revoke")
+		return err
+	}
+
+	response, err := fixture.module.Invoke(ctx, request)
+	if !errors.Is(err, inferenceruntime.ErrDenied) || response.Allowed || response.Status != inference.UsageStatusDenied {
+		t.Fatalf("revoked managed invoke = %+v, %v", response, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 0 {
+		t.Fatalf("provider calls after authorization revocation = %d, want 0", calls)
+	}
+	attempts, listErr := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptFailed || attempts[0].ProviderStartFenced || attempts[0].ErrorReason != "authorization_revoked" {
+		t.Fatalf("revoked authoritative attempt = %+v", attempts)
+	}
+}

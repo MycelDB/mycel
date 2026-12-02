@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	inference "github.com/myceldb/mycel/internal/inference/model"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type ExecuteInferenceAttemptInput struct {
@@ -19,6 +21,7 @@ type ExecuteInferenceAttemptInput struct {
 	Prompt        string
 	Messages      []inference.Message
 	ImageInputs   []inference.ImageInput
+	Parameters    inference.Parameters
 }
 
 type ExecuteInferenceAttemptResult struct {
@@ -42,8 +45,20 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	}
 	started, err := m.StartInferenceProviderAttempt(ctx, input.ResourceScope, input.AttemptID)
 	if err != nil {
-		if started.Attempt.ProviderStartFenced && !errors.Is(err, ErrInferenceAttemptAlreadyStarted) {
-			_, _ = m.CompleteInferenceAttempt(context.WithoutCancel(ctx), CompleteInferenceAttemptInput{AttemptID: input.AttemptID, State: inference.InferenceAttemptFailed, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, ErrorReason: "secret_resolution_failed"})
+		if !errors.Is(err, ErrInferenceAttemptAlreadyStarted) && started.Attempt.ID != "" {
+			reason := "provider_start_fence_failed"
+			if started.Attempt.ProviderStartFenced {
+				reason = "secret_resolution_failed"
+			} else if status.Code(err) == codes.FailedPrecondition {
+				reason = managedProviderStartFailureReason(err)
+			}
+			terminalState := inference.InferenceAttemptFailed
+			if reason == "provider_deadline_exhausted" {
+				terminalState = inference.InferenceAttemptCancelled
+			}
+			if completed, completionErr := m.CompleteInferenceAttempt(context.WithoutCancel(ctx), CompleteInferenceAttemptInput{AttemptID: input.AttemptID, State: terminalState, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, ErrorReason: reason}); completionErr == nil {
+				started.Attempt = completed
+			}
 		}
 		return ExecuteInferenceAttemptResult{Attempt: started.Attempt}, err
 	}
@@ -54,15 +69,16 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	endpointVersion, endpointOK := m.controlState.CatalogVersions[attempt.EndpointVersionID]
 	modelVersion, modelOK := m.controlState.CatalogVersions[attempt.ModelVersionID]
 	capabilityVersion, capabilityOK := m.controlState.CatalogVersions[attempt.CapabilityVersionID]
+	profileVersion, profileOK := m.controlState.ProfileVersions[attempt.ProfileVersionID]
 	credentialMetadata, credentialOK := m.controlState.Credentials[attempt.CredentialID]
 	m.controlMu.RUnlock()
-	if !endpointOK || !modelOK || !capabilityOK || endpointVersion.Endpoint == nil || modelVersion.Model == nil || capabilityVersion.Capability == nil {
-		return m.failInferenceAttemptBeforeProvider(ctx, attempt, "connector_error", errors.New("inference route contracts are unavailable"))
+	if !endpointOK || !modelOK || !capabilityOK || !profileOK || endpointVersion.Endpoint == nil || modelVersion.Model == nil || capabilityVersion.Capability == nil {
+		return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), attempt, "connector_error", errors.New("inference route contracts are unavailable"))
 	}
 	connectorType := inference.ConnectorType(endpointVersion.Endpoint.ConnectorType)
 	connector := m.connector(connectorType)
 	if connector == nil {
-		return m.failInferenceAttemptBeforeProvider(ctx, attempt, "connector_error", fmt.Errorf("connector %q is not registered", connectorType))
+		return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), attempt, "connector_error", fmt.Errorf("connector %q is not registered", connectorType))
 	}
 	endpointID, _ := uuid.Parse(endpointVersion.ID)
 	modelID, _ := uuid.Parse(modelVersion.ID)
@@ -73,7 +89,7 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	credential := inference.Credential{EndpointID: endpointID, AuthType: inference.CredentialAuthNone, Status: inference.CredentialStatusActive}
 	if attempt.CredentialID != "" {
 		if !credentialOK {
-			return m.failInferenceAttemptBeforeProvider(ctx, attempt, "secret_resolution_failed", errors.New("inference credential metadata is unavailable"))
+			return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), attempt, "secret_resolution_failed", errors.New("inference credential metadata is unavailable"))
 		}
 		credentialID, _ := uuid.Parse(credentialMetadata.ID)
 		credential.ID = credentialID
@@ -100,7 +116,9 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 		err = invokeErr
 	case inference.OperationChat, inference.OperationSummarize, inference.OperationClassify, inference.OperationImageAnalysis:
 		messages := managedExecutionMessages(input)
-		result, invokeErr := connector.Chat(providerCtx, connectors.ChatRequest{Endpoint: endpoint, Model: model, Capability: capability, Credential: credential, Secret: string(secret), Messages: messages, Parameters: inference.Parameters{MaxOutputTokens: int(attempt.ReservedOutputTokens)}})
+		parameters := mergeParameters(managedDefaultParameters(profileVersion.DefaultParameters), input.Parameters)
+		parameters.MaxOutputTokens = int(attempt.ReservedOutputTokens)
+		result, invokeErr := connector.Chat(providerCtx, connectors.ChatRequest{Endpoint: endpoint, Model: model, Capability: capability, Credential: credential, Secret: string(secret), Messages: messages, Parameters: parameters})
 		response = connectorResponse{ProviderRequestID: result.ProviderRequestID, Text: result.Text, JSON: result.JSON, Usage: result.Usage}
 		err = invokeErr
 	default:
@@ -109,6 +127,9 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	providerCompleted := time.Now().UTC()
 	completion := managedInferenceAttemptCompletion(attempt, connectorType, response, err, providerStarted, providerCompleted)
 	completed, completionErr := m.CompleteInferenceAttempt(context.WithoutCancel(ctx), completion)
+	if completed.ID == "" {
+		completed = attempt
+	}
 	out := ExecuteInferenceAttemptResult{Attempt: completed, ProviderRequestID: response.ProviderRequestID, Text: response.Text, JSON: response.JSON, Embedding: response.Embedding, Usage: response.Usage}
 	if completionErr != nil {
 		if err != nil {
@@ -117,6 +138,17 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 		return out, completionErr
 	}
 	return out, err
+}
+
+func managedProviderStartFailureReason(err error) string {
+	message := strings.ToLower(err.Error())
+	if strings.Contains(message, "reservation expired") {
+		return "provider_deadline_exhausted"
+	}
+	if strings.Contains(message, "authorization") || strings.Contains(message, "credential") || strings.Contains(message, "grant") || strings.Contains(message, "policy") || strings.Contains(message, "profile") || strings.Contains(message, "endpoint") {
+		return "authorization_revoked"
+	}
+	return "provider_start_fence_failed"
 }
 
 func (m *Module) failInferenceAttemptBeforeProvider(ctx context.Context, attempt inference.InferenceAttempt, reason string, cause error) (ExecuteInferenceAttemptResult, error) {

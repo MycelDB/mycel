@@ -285,6 +285,7 @@ type InferenceAttempt struct {
 	Retry                      bool                   `json:"retry,omitempty"`
 	RetryIndex                 int64                  `json:"retry_index,omitempty"`
 	BatchItems                 int64                  `json:"batch_items"`
+	DataClasses                []string               `json:"data_classes,omitempty"`
 	ReservedInputTokens        int64                  `json:"reserved_input_tokens,omitempty"`
 	ReservedOutputTokens       int64                  `json:"reserved_output_tokens,omitempty"`
 	ReservedProviderMillis     int64                  `json:"reserved_provider_millis,omitempty"`

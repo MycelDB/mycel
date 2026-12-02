@@ -60,6 +60,7 @@ type AdmitInferenceAttemptInput struct {
 	ReservedProviderMillis int64
 	ReservedCostMicros     int64
 	DataClasses            []string
+	PreflightDenialReason  string
 }
 
 type inferenceAttemptAdmission struct {
@@ -79,6 +80,7 @@ type inferenceAttemptAdmission struct {
 	ReservedProviderMillis int64                            `json:"reserved_provider_millis"`
 	ReservedCostMicros     int64                            `json:"reserved_cost_micros,omitempty"`
 	DataClasses            []string                         `json:"data_classes,omitempty"`
+	PreflightDenialReason  string                           `json:"preflight_denial_reason,omitempty"`
 }
 
 type CompleteInferenceAttemptInput struct {
@@ -122,7 +124,7 @@ type InferenceAttemptWatchCursor struct {
 }
 
 func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInferenceAttemptInput) (inference.InferenceAttempt, bool, error) {
-	admission := inferenceAttemptAdmission{AttemptID: input.AttemptID, RequestID: input.RequestID, ResourceScope: input.ResourceScope, WorkloadScope: input.WorkloadScope, ActorPrincipalID: input.ActorPrincipalID, OnBehalfOfPrincipalID: input.OnBehalfOfPrincipalID, Operation: input.Operation, UsageMode: input.UsageMode, ProfileVersionID: input.ProfileVersionID, RoutePriority: input.RoutePriority, BatchItems: input.BatchItems, ReservedInputTokens: input.ReservedInputTokens, ReservedOutputTokens: input.ReservedOutputTokens, ReservedProviderMillis: input.ReservedProviderMillis, ReservedCostMicros: input.ReservedCostMicros, DataClasses: append([]string(nil), input.DataClasses...)}
+	admission := inferenceAttemptAdmission{AttemptID: input.AttemptID, RequestID: input.RequestID, ResourceScope: input.ResourceScope, WorkloadScope: input.WorkloadScope, ActorPrincipalID: input.ActorPrincipalID, OnBehalfOfPrincipalID: input.OnBehalfOfPrincipalID, Operation: input.Operation, UsageMode: input.UsageMode, ProfileVersionID: input.ProfileVersionID, RoutePriority: input.RoutePriority, BatchItems: input.BatchItems, ReservedInputTokens: input.ReservedInputTokens, ReservedOutputTokens: input.ReservedOutputTokens, ReservedProviderMillis: input.ReservedProviderMillis, ReservedCostMicros: input.ReservedCostMicros, DataClasses: append([]string(nil), input.DataClasses...), PreflightDenialReason: input.PreflightDenialReason}
 	if err := normalizeInferenceAttemptAdmission(&admission); err != nil {
 		return inference.InferenceAttempt{}, false, err
 	}
@@ -213,11 +215,14 @@ func (m *Module) StartInferenceProviderAttempt(ctx context.Context, scope infere
 		return ProviderStartResult{Attempt: cloneInferenceAttempt(item)}, ErrInferenceAttemptAlreadyStarted
 	}
 	if faultErr := m.hitFault(faultinject.ProviderStartFence); faultErr != nil {
-		return ProviderStartResult{}, faultErr
+		return ProviderStartResult{Attempt: cloneInferenceAttempt(item)}, faultErr
 	}
 	mutation := inferenceControlMutation{Version: 1, Kind: controlStartInferenceAttempt, CommandID: commandID, At: time.Now().UTC(), AttemptID: attemptID, Scope: scope, StartAuthorizationID: uuid.NewString()}
 	if err := m.submitInferenceControlMutation(ctx, mutation); err != nil {
-		return ProviderStartResult{}, err
+		if current, readErr := m.GetInferenceAttempt(context.WithoutCancel(ctx), scope, attemptID); readErr == nil {
+			return ProviderStartResult{Attempt: current}, err
+		}
+		return ProviderStartResult{Attempt: cloneInferenceAttempt(item)}, err
 	}
 	attempt, err := m.GetInferenceAttempt(ctx, scope, attemptID)
 	if err != nil {
@@ -473,7 +478,7 @@ func applyInferenceAttemptMutation(state *inferenceControlState, mutation infere
 }
 
 func decideInferenceAttemptAdmission(state inferenceControlState, admission inferenceAttemptAdmission, at time.Time) (inference.InferenceAttempt, string) {
-	attempt := inference.InferenceAttempt{ID: admission.AttemptID, RequestID: admission.RequestID, ResourceScope: admission.ResourceScope, WorkloadScope: admission.WorkloadScope, ActorPrincipalID: admission.ActorPrincipalID, OnBehalfOfPrincipalID: admission.OnBehalfOfPrincipalID, Operation: admission.Operation, UsageMode: admission.UsageMode, ProfileVersionID: admission.ProfileVersionID, State: inference.InferenceAttemptAdmitted, BatchItems: admission.BatchItems, ReservedInputTokens: admission.ReservedInputTokens, ReservedOutputTokens: admission.ReservedOutputTokens, ReservedProviderMillis: admission.ReservedProviderMillis, ReservedCostMicros: admission.ReservedCostMicros, InputTokens: admission.ReservedInputTokens, OutputTokens: admission.ReservedOutputTokens, ProviderMillis: admission.ReservedProviderMillis, ChargedCostMicros: admission.ReservedCostMicros}
+	attempt := inference.InferenceAttempt{ID: admission.AttemptID, RequestID: admission.RequestID, ResourceScope: admission.ResourceScope, WorkloadScope: admission.WorkloadScope, ActorPrincipalID: admission.ActorPrincipalID, OnBehalfOfPrincipalID: admission.OnBehalfOfPrincipalID, Operation: admission.Operation, UsageMode: admission.UsageMode, ProfileVersionID: admission.ProfileVersionID, State: inference.InferenceAttemptAdmitted, BatchItems: admission.BatchItems, DataClasses: append([]string(nil), admission.DataClasses...), ReservedInputTokens: admission.ReservedInputTokens, ReservedOutputTokens: admission.ReservedOutputTokens, ReservedProviderMillis: admission.ReservedProviderMillis, ReservedCostMicros: admission.ReservedCostMicros, InputTokens: admission.ReservedInputTokens, OutputTokens: admission.ReservedOutputTokens, ProviderMillis: admission.ReservedProviderMillis, ChargedCostMicros: admission.ReservedCostMicros}
 	attempt.AuthorizationRevisionToken = inferenceControlHash(struct {
 		GlobalToken string
 		SpaceToken  string
@@ -517,7 +522,7 @@ func decideInferenceAttemptAdmission(state inferenceControlState, admission infe
 	endpoint, endpointOK := state.CatalogVersions[target.EndpointVersionID]
 	model, modelOK := state.CatalogVersions[target.ModelVersionID]
 	capability, capabilityOK := state.CatalogVersions[target.CapabilityVersionID]
-	if !endpointOK || !modelOK || !capabilityOK || endpoint.Endpoint == nil || model.Model == nil || capability.Capability == nil || endpoint.Lifecycle == catalogmodel.LifecycleRetired || endpoint.Lifecycle == catalogmodel.LifecycleDeleted || capability.Lifecycle == catalogmodel.LifecycleRetired || capability.Lifecycle == catalogmodel.LifecycleDeleted || endpoint.Readiness != catalogmodel.ReadinessReady || model.Readiness != catalogmodel.ReadinessReady || capability.Readiness != catalogmodel.ReadinessReady {
+	if !endpointOK || !modelOK || !capabilityOK || endpoint.Endpoint == nil || model.Model == nil || capability.Capability == nil || endpoint.Lifecycle == catalogmodel.LifecycleRetired || endpoint.Lifecycle == catalogmodel.LifecycleDeleted || model.Lifecycle == catalogmodel.LifecycleRetired || model.Lifecycle == catalogmodel.LifecycleDeleted || capability.Lifecycle == catalogmodel.LifecycleRetired || capability.Lifecycle == catalogmodel.LifecycleDeleted || endpoint.Readiness != catalogmodel.ReadinessReady || model.Readiness != catalogmodel.ReadinessReady || capability.Readiness != catalogmodel.ReadinessReady {
 		return attempt, "route_contract_unavailable"
 	}
 	if capability.Capability.Operation != admission.Operation || capability.Capability.BatchingMode != budget.Limits.BatchingMode || (capability.Capability.BatchingMode == "SINGLE" && admission.BatchItems != 1) || (capability.Capability.MaximumBatchItems > 0 && admission.BatchItems > int64(capability.Capability.MaximumBatchItems)) || (capability.Capability.MaximumInputTokens > 0 && admission.ReservedInputTokens > int64(capability.Capability.MaximumInputTokens)) || (capability.Capability.MaximumOutputTokens > 0 && admission.ReservedOutputTokens > int64(capability.Capability.MaximumOutputTokens)) {
@@ -542,6 +547,9 @@ func decideInferenceAttemptAdmission(state inferenceControlState, admission infe
 	if len(policies) > 0 {
 		attempt.AuthorizationPolicyID = policies[0]
 	}
+	if admission.PreflightDenialReason != "" {
+		return attempt, admission.PreflightDenialReason
+	}
 	if denial := reserveInferenceAttemptBudget(state, budget, admission, &attempt, at); denial != "" {
 		return attempt, denial
 	}
@@ -553,7 +561,7 @@ func decideInferenceAttemptAdmission(state inferenceControlState, admission infe
 }
 
 func recheckInferenceAttemptAuthorization(state inferenceControlState, attempt inference.InferenceAttempt, at time.Time) string {
-	admission := inferenceAttemptAdmission{AttemptID: attempt.ID, RequestID: attempt.RequestID, ResourceScope: attempt.ResourceScope, WorkloadScope: attempt.WorkloadScope, ActorPrincipalID: attempt.ActorPrincipalID, OnBehalfOfPrincipalID: attempt.OnBehalfOfPrincipalID, Operation: attempt.Operation, UsageMode: attempt.UsageMode, ProfileVersionID: attempt.ProfileVersionID, BatchItems: attempt.BatchItems, ReservedInputTokens: attempt.ReservedInputTokens, ReservedOutputTokens: attempt.ReservedOutputTokens, ReservedProviderMillis: attempt.ReservedProviderMillis, ReservedCostMicros: attempt.ReservedCostMicros}
+	admission := inferenceAttemptAdmission{AttemptID: attempt.ID, RequestID: attempt.RequestID, ResourceScope: attempt.ResourceScope, WorkloadScope: attempt.WorkloadScope, ActorPrincipalID: attempt.ActorPrincipalID, OnBehalfOfPrincipalID: attempt.OnBehalfOfPrincipalID, Operation: attempt.Operation, UsageMode: attempt.UsageMode, ProfileVersionID: attempt.ProfileVersionID, BatchItems: attempt.BatchItems, ReservedInputTokens: attempt.ReservedInputTokens, ReservedOutputTokens: attempt.ReservedOutputTokens, ReservedProviderMillis: attempt.ReservedProviderMillis, ReservedCostMicros: attempt.ReservedCostMicros, DataClasses: append([]string(nil), attempt.DataClasses...)}
 	profile, ok := state.ProfileVersions[attempt.ProfileVersionID]
 	if !ok || profile.Lifecycle == catalogmodel.LifecycleRetired || profile.Lifecycle == catalogmodel.LifecycleDeleted {
 		return "profile_version_unavailable"
@@ -926,6 +934,15 @@ func normalizeInferenceAttemptAdmission(item *inferenceAttemptAdmission) error {
 	item.UsageMode = inference.WorkloadMode(strings.ToUpper(strings.TrimSpace(string(item.UsageMode))))
 	item.ProfileVersionID = strings.TrimSpace(item.ProfileVersionID)
 	item.DataClasses = normalizeAuthorizationStrings(item.DataClasses)
+	for _, dataClass := range item.DataClasses {
+		if len(dataClass) > 128 || !boundedPrintable(dataClass) {
+			return status.Error(codes.InvalidArgument, "inference attempt data class is invalid")
+		}
+	}
+	item.PreflightDenialReason = strings.ToLower(strings.TrimSpace(item.PreflightDenialReason))
+	if item.PreflightDenialReason != "" && !managedAdmissionBudgetDenial(item.PreflightDenialReason) {
+		return status.Error(codes.InvalidArgument, "inference attempt preflight denial reason is invalid")
+	}
 	if err := validateAuthorizationUUIDs([]string{item.AttemptID, item.RequestID, item.ActorPrincipalID, item.ProfileVersionID}, nonEmptyAuthorizationValues(item.OnBehalfOfPrincipalID)); err != nil {
 		return err
 	}
@@ -989,7 +1006,7 @@ func normalizeInferenceAttemptCompletion(item *inferenceAttemptCompletion) error
 func sanitizeInferenceAttemptReason(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
-	case "", "succeeded", "cancelled", "provider_not_started", "provider_outcome_ambiguous", "authorization_revoked", "secret_resolution_failed", "provider_deadline_exhausted", "provider_transport_error", "provider_rate_limited", "provider_unavailable", "provider_rejected", "connector_error", "invalid_provider_response", "reservation_exceeded":
+	case "", "succeeded", "cancelled", "provider_not_started", "provider_outcome_ambiguous", "authorization_revoked", "authorization_fence_failed", "provider_start_fence_failed", "secret_resolution_failed", "provider_deadline_exhausted", "provider_transport_error", "provider_rate_limited", "provider_unavailable", "provider_rejected", "connector_error", "invalid_provider_response", "reservation_exceeded":
 		return value
 	default:
 		return "connector_error"
@@ -1051,6 +1068,7 @@ func (m *Module) decryptInferenceAttemptSecret(ctx context.Context, attempt infe
 
 func cloneInferenceAttempt(item inference.InferenceAttempt) inference.InferenceAttempt {
 	item.AuthorizationPolicyIDs = append([]string(nil), item.AuthorizationPolicyIDs...)
+	item.DataClasses = append([]string(nil), item.DataClasses...)
 	item.SanitizedEvidence = cloneControlLabels(item.SanitizedEvidence)
 	return item
 }
@@ -1150,7 +1168,7 @@ func validateInferenceAttemptSnapshot(item inference.InferenceAttempt, stateRevi
 	if err := validateWorkloadModes([]inference.WorkloadMode{item.UsageMode}); err != nil {
 		return err
 	}
-	if item.Sequence == 0 || item.CreateRevision == 0 || item.UpdateRevision < item.CreateRevision || item.UpdateRevision > stateRevision || item.AdmittedTime.IsZero() || item.UpdateTime.Before(item.AdmittedTime) || !validOpaqueInferenceAuthorizationToken(item.AuthorizationRevisionToken) || !validInferenceAttemptEvidence(item.SanitizedEvidence) || item.BatchItems <= 0 || item.ReservedInputTokens < 0 || item.ReservedOutputTokens < 0 || item.ReservedProviderMillis <= 0 || item.ReservedCostMicros < 0 || item.InputTokens < 0 || item.OutputTokens < 0 || item.ProviderMillis < 0 || item.ChargedCostMicros < 0 {
+	if item.Sequence == 0 || item.CreateRevision == 0 || item.UpdateRevision < item.CreateRevision || item.UpdateRevision > stateRevision || item.AdmittedTime.IsZero() || item.UpdateTime.Before(item.AdmittedTime) || !validOpaqueInferenceAuthorizationToken(item.AuthorizationRevisionToken) || !validInferenceAttemptEvidence(item.SanitizedEvidence) || !sameStringSet(item.DataClasses, normalizeAuthorizationStrings(item.DataClasses)) || item.BatchItems <= 0 || item.ReservedInputTokens < 0 || item.ReservedOutputTokens < 0 || item.ReservedProviderMillis <= 0 || item.ReservedCostMicros < 0 || item.InputTokens < 0 || item.OutputTokens < 0 || item.ProviderMillis < 0 || item.ChargedCostMicros < 0 {
 		return fmt.Errorf("invalid inference attempt counters or revisions")
 	}
 	switch item.State {

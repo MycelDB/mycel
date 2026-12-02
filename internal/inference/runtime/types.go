@@ -73,7 +73,15 @@ type InvokeRequest struct {
 	BudgetRetry         bool
 	BudgetRetryIndex    int64
 	BatchItems          int64
-	Metadata            map[string]any
+	// ManagedProfileVersionID explicitly selects the replacement inference
+	// authority. An exact managed profile-version ID in Resolve.ProfileRef is
+	// also recognized for transitional callers.
+	ManagedProfileVersionID string
+	ManagedAttemptID        string
+	ManagedRoutePriority    uint32
+	ManagedUsageMode        domaininference.WorkloadMode
+	ManagedDataClasses      []string
+	Metadata                map[string]any
 	// ReuseUnchangedPolicyDecision is set by the daemon's query embedding
 	// path. It permits reuse of durable evidence within this invocation, not
 	// reuse of an earlier authorization evaluation.
