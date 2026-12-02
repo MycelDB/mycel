@@ -56,6 +56,52 @@ func TestEmbeddingCatalogRaftReplayAndSnapshotRestore(t *testing.T) {
 	}
 }
 
+func TestEmbeddingCatalogSnapshotPreservesRetirementOperation(t *testing.T) {
+	ctx := context.Background()
+	source := newTestModule(t)
+	created, err := source.CreateEmbeddingType(ctx, typeInput("snapshot-retirement", "space", 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := source.ReserveUsageClaim(ctx, ReserveUsageClaimInput{EmbeddingTypeID: created.ID, OwnerPartitionID: "partition-3", Root: model.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString()}, RootClass: model.ClaimRootDefinitionVersion, OperationIdentity: "snapshot-reserve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deprecated, err := source.DeprecateEmbeddingType(ctx, created.ID, created.ETag, "migration", "snapshot-deprecate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, waiting, err := source.RequestRetireEmbeddingType(ctx, created.ID, deprecated.ETag, "snapshot-retire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := (RaftStateMachine{Module: source}).Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := newTestModule(t)
+	if err := (RaftStateMachine{Module: restored}).RestoreSnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := restored.GetCatalogOperation(ctx, waiting.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered != waiting {
+		t.Fatalf("restored operation = %+v, want %+v", recovered, waiting)
+	}
+	if _, err := restored.AcknowledgeRetirementFence(ctx, claim.ID, 19, "snapshot-ack"); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := restored.GetCatalogOperation(ctx, waiting.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.State != model.CatalogOperationSucceeded {
+		t.Fatalf("operation state = %s, want SUCCEEDED", completed.State)
+	}
+}
+
 func TestUsageClaimOperationIdentityCannotMoveBetweenRoots(t *testing.T) {
 	ctx := context.Background()
 	module := newTestModule(t)

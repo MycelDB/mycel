@@ -4,6 +4,7 @@ import "time"
 
 type EmbeddingTypeID string
 type UsageClaimID string
+type CatalogOperationID string
 
 type ComponentFormat string
 
@@ -83,6 +84,28 @@ type ResourceIdentity struct {
 	VersionID    string `json:"version_id,omitempty"`
 	SpaceID      string `json:"space_id,omitempty"`
 	DomainID     string `json:"domain_id,omitempty"`
+}
+
+type CatalogOperationState string
+
+const (
+	CatalogOperationPending                CatalogOperationState = "PENDING"
+	CatalogOperationWaitingForConfirmation CatalogOperationState = "WAITING_FOR_CONFIRMATION"
+	CatalogOperationSucceeded              CatalogOperationState = "SUCCEEDED"
+	CatalogOperationFailed                 CatalogOperationState = "FAILED"
+)
+
+type CatalogOperation struct {
+	ID                    CatalogOperationID    `json:"id"`
+	OperationType         string                `json:"operation_type"`
+	Target                ResourceIdentity      `json:"target"`
+	State                 CatalogOperationState `json:"state"`
+	LogicalIntentRevision uint64                `json:"logical_intent_revision"`
+	LastUpdateRevision    uint64                `json:"last_update_revision"`
+	EventSequence         uint64                `json:"event_sequence"`
+	Diagnostic            string                `json:"diagnostic,omitempty"`
+	CreateTime            time.Time             `json:"create_time"`
+	UpdateTime            time.Time             `json:"update_time"`
 }
 
 type UsageClaim struct {

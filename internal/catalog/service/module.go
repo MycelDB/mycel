@@ -35,17 +35,19 @@ const (
 )
 
 var (
-	builtinTypeNamespace = uuid.MustParse("cbdaffad-baf6-5eb8-a12d-a092dd445ca9")
-	catalogTypeNamespace = uuid.MustParse("78a2681c-87e7-59be-85e0-69e4fb62616d")
-	usageClaimNamespace  = uuid.MustParse("6d7a8dd7-8318-5b23-84c4-33f1a8dba1bc")
+	builtinTypeNamespace      = uuid.MustParse("cbdaffad-baf6-5eb8-a12d-a092dd445ca9")
+	catalogTypeNamespace      = uuid.MustParse("78a2681c-87e7-59be-85e0-69e4fb62616d")
+	usageClaimNamespace       = uuid.MustParse("6d7a8dd7-8318-5b23-84c4-33f1a8dba1bc")
+	catalogOperationNamespace = uuid.MustParse("6ffcad88-2be2-5967-a419-118857b97ac3")
 )
 
 type state struct {
-	Version         uint32                                        `json:"version"`
-	Revision        uint64                                        `json:"revision"`
-	Types           map[model.EmbeddingTypeID]model.EmbeddingType `json:"types"`
-	Claims          map[model.UsageClaimID]model.UsageClaim       `json:"claims"`
-	AppliedCommands map[string]string                             `json:"applied_commands"`
+	Version         uint32                                              `json:"version"`
+	Revision        uint64                                              `json:"revision"`
+	Types           map[model.EmbeddingTypeID]model.EmbeddingType       `json:"types"`
+	Claims          map[model.UsageClaimID]model.UsageClaim             `json:"claims"`
+	Operations      map[model.CatalogOperationID]model.CatalogOperation `json:"operations,omitempty"`
+	AppliedCommands map[string]string                                   `json:"applied_commands"`
 }
 
 type mutationKind string
@@ -253,11 +255,25 @@ func (m *Module) ReactivateEmbeddingType(ctx context.Context, id model.Embedding
 	return m.GetEmbeddingType(ctx, id)
 }
 
-func (m *Module) RetireEmbeddingType(ctx context.Context, id model.EmbeddingTypeID, expectedETag, idempotencyKey string) (model.EmbeddingType, error) {
-	if err := m.submit(ctx, mutation{Version: 1, Kind: mutationRetireType, CommandID: commandIdentity(mutationRetireType, idempotencyKey), At: time.Now().UTC(), TypeID: id, ExpectedETag: expectedETag}); err != nil {
-		return model.EmbeddingType{}, err
+func (m *Module) RequestRetireEmbeddingType(ctx context.Context, id model.EmbeddingTypeID, expectedETag, idempotencyKey string) (model.EmbeddingType, model.CatalogOperation, error) {
+	commandID := commandIdentity(mutationRetireType, idempotencyKey)
+	if err := m.submit(ctx, mutation{Version: 1, Kind: mutationRetireType, CommandID: commandID, At: time.Now().UTC(), TypeID: id, ExpectedETag: expectedETag}); err != nil {
+		return model.EmbeddingType{}, model.CatalogOperation{}, err
 	}
-	return m.GetEmbeddingType(ctx, id)
+	item, err := m.GetEmbeddingType(ctx, id)
+	if err != nil {
+		return model.EmbeddingType{}, model.CatalogOperation{}, err
+	}
+	operation, err := m.GetCatalogOperation(ctx, catalogOperationID(mutationRetireType, commandID, id))
+	if err != nil {
+		return model.EmbeddingType{}, model.CatalogOperation{}, err
+	}
+	return item, operation, nil
+}
+
+func (m *Module) RetireEmbeddingType(ctx context.Context, id model.EmbeddingTypeID, expectedETag, idempotencyKey string) (model.EmbeddingType, error) {
+	item, _, err := m.RequestRetireEmbeddingType(ctx, id, expectedETag, idempotencyKey)
+	return item, err
 }
 
 func (m *Module) DeleteEmbeddingType(ctx context.Context, id model.EmbeddingTypeID, expectedETag, idempotencyKey string) (model.EmbeddingType, error) {
@@ -319,6 +335,22 @@ func (m *Module) AcknowledgeRetirementFence(ctx context.Context, id model.UsageC
 		return model.UsageClaim{}, err
 	}
 	return m.GetUsageClaim(ctx, id)
+}
+
+func (m *Module) GetCatalogOperation(ctx context.Context, id model.CatalogOperationID) (model.CatalogOperation, error) {
+	if err := ctx.Err(); err != nil {
+		return model.CatalogOperation{}, err
+	}
+	if err := m.EnsureLinearizableRead(ctx); err != nil {
+		return model.CatalogOperation{}, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	operation, ok := m.state.Operations[id]
+	if !ok {
+		return model.CatalogOperation{}, status.Error(codes.NotFound, "embedding catalog operation not found")
+	}
+	return operation, nil
 }
 
 func (m *Module) GetUsageClaim(ctx context.Context, id model.UsageClaimID) (model.UsageClaim, error) {
@@ -457,10 +489,11 @@ func (m *Module) applyMutation(ctx context.Context, cmd mutation) error {
 		}
 		return nil
 	}
-	if err := applyToState(&current, cmd); err != nil {
+	nextRevision := current.Revision + 1
+	if err := applyToState(&current, cmd, nextRevision); err != nil {
 		return err
 	}
-	current.Revision++
+	current.Revision = nextRevision
 	current.AppliedCommands[cmd.CommandID] = digest
 	if err := m.persistState(ctx, current); err != nil {
 		return err
@@ -471,7 +504,7 @@ func (m *Module) applyMutation(ctx context.Context, cmd mutation) error {
 	return nil
 }
 
-func applyToState(s *state, cmd mutation) error {
+func applyToState(s *state, cmd mutation, nextRevision uint64) error {
 	switch cmd.Kind {
 	case mutationCreateType:
 		if cmd.Type == nil {
@@ -526,6 +559,9 @@ func applyToState(s *state, cmd mutation) error {
 		if item.Lifecycle != model.LifecycleDeprecated {
 			return status.Error(codes.FailedPrecondition, "only deprecated embedding types may be reactivated")
 		}
+		if hasPendingRetirement(s, item.ID) {
+			return status.Error(codes.FailedPrecondition, "embedding type has a pending retirement operation")
+		}
 		item.Lifecycle = model.LifecycleActive
 		item.UpdatedAt = cmd.At
 		item.ETag = typeETag(item)
@@ -538,18 +574,22 @@ func applyToState(s *state, cmd mutation) error {
 		if item.Lifecycle != model.LifecycleDeprecated {
 			return status.Error(codes.FailedPrecondition, "only deprecated embedding types may be retired")
 		}
-		for _, claim := range s.Claims {
-			if claim.EmbeddingTypeID != item.ID || claim.State == model.ClaimReleased {
-				continue
-			}
-			if claim.State == model.ClaimUnresolved || !claim.RetirementAcknowledged {
-				return status.Error(codes.FailedPrecondition, "embedding type retirement is blocked by unresolved or unfenced usage claims")
-			}
+		if hasPendingRetirement(s, item.ID) {
+			return status.Error(codes.AlreadyExists, "embedding type retirement is already in progress")
 		}
-		item.Lifecycle = model.LifecycleRetired
-		item.UpdatedAt = cmd.At
-		item.ETag = typeETag(item)
-		s.Types[item.ID] = item
+		operationID := catalogOperationID(mutationRetireType, cmd.CommandID, item.ID)
+		s.Operations[operationID] = model.CatalogOperation{
+			ID:                    operationID,
+			OperationType:         "embedding_type.retire",
+			Target:                model.ResourceIdentity{ResourceType: "embedding_type", ResourceID: string(item.ID)},
+			State:                 model.CatalogOperationWaitingForConfirmation,
+			LogicalIntentRevision: nextRevision,
+			LastUpdateRevision:    nextRevision,
+			EventSequence:         1,
+			Diagnostic:            "waiting for partition retirement acknowledgements",
+			CreateTime:            cmd.At,
+			UpdateTime:            cmd.At,
+		}
 	case mutationDeleteType:
 		item, err := mutableType(s, cmd.TypeID, cmd.ExpectedETag)
 		if err != nil {
@@ -655,7 +695,57 @@ func applyToState(s *state, cmd mutation) error {
 	default:
 		return status.Errorf(codes.InvalidArgument, "unsupported embedding catalog mutation %q", cmd.Kind)
 	}
+	advanceRetirementOperations(s, cmd.At, nextRevision)
 	return nil
+}
+
+func hasPendingRetirement(s *state, typeID model.EmbeddingTypeID) bool {
+	for _, operation := range s.Operations {
+		if operation.OperationType == "embedding_type.retire" && operation.Target.ResourceID == string(typeID) && operation.State == model.CatalogOperationWaitingForConfirmation {
+			return true
+		}
+	}
+	return false
+}
+
+func retirementBlocked(s *state, typeID model.EmbeddingTypeID) bool {
+	for _, claim := range s.Claims {
+		if claim.EmbeddingTypeID != typeID || claim.State == model.ClaimReleased {
+			continue
+		}
+		if claim.State == model.ClaimUnresolved || !claim.RetirementAcknowledged {
+			return true
+		}
+	}
+	return false
+}
+
+func advanceRetirementOperations(s *state, at time.Time, revision uint64) {
+	for id, operation := range s.Operations {
+		if operation.OperationType != "embedding_type.retire" || operation.State != model.CatalogOperationWaitingForConfirmation {
+			continue
+		}
+		typeID := model.EmbeddingTypeID(operation.Target.ResourceID)
+		item, ok := s.Types[typeID]
+		if !ok || item.Lifecycle != model.LifecycleDeprecated || retirementBlocked(s, typeID) {
+			continue
+		}
+		item.Lifecycle = model.LifecycleRetired
+		item.UpdatedAt = at
+		item.ETag = typeETag(item)
+		s.Types[typeID] = item
+		operation.State = model.CatalogOperationSucceeded
+		operation.LastUpdateRevision = revision
+		operation.EventSequence++
+		operation.Diagnostic = ""
+		operation.UpdateTime = at
+		s.Operations[id] = operation
+	}
+}
+
+func catalogOperationID(kind mutationKind, commandID string, typeID model.EmbeddingTypeID) model.CatalogOperationID {
+	value := strings.Join([]string{string(kind), strings.TrimSpace(commandID), string(typeID)}, "\x00")
+	return model.CatalogOperationID(uuid.NewSHA1(catalogOperationNamespace, []byte(value)).String())
 }
 
 func mutableType(s *state, id model.EmbeddingTypeID, expectedETag string) (model.EmbeddingType, error) {
@@ -803,7 +893,22 @@ func cloneType(item model.EmbeddingType) model.EmbeddingType {
 }
 
 func newState() state {
-	return state{Version: catalogStateVersion, Types: map[model.EmbeddingTypeID]model.EmbeddingType{}, Claims: map[model.UsageClaimID]model.UsageClaim{}, AppliedCommands: map[string]string{}}
+	return state{Version: catalogStateVersion, Types: map[model.EmbeddingTypeID]model.EmbeddingType{}, Claims: map[model.UsageClaimID]model.UsageClaim{}, Operations: map[model.CatalogOperationID]model.CatalogOperation{}, AppliedCommands: map[string]string{}}
+}
+
+func normalizeState(input *state) {
+	if input.Types == nil {
+		input.Types = map[model.EmbeddingTypeID]model.EmbeddingType{}
+	}
+	if input.Claims == nil {
+		input.Claims = map[model.UsageClaimID]model.UsageClaim{}
+	}
+	if input.Operations == nil {
+		input.Operations = map[model.CatalogOperationID]model.CatalogOperation{}
+	}
+	if input.AppliedCommands == nil {
+		input.AppliedCommands = map[string]string{}
+	}
 }
 
 func cloneState(input state) state {
@@ -816,6 +921,9 @@ func cloneState(input state) state {
 	for id, claim := range input.Claims {
 		out.Claims[id] = claim
 	}
+	for id, operation := range input.Operations {
+		out.Operations[id] = operation
+	}
 	for id, digest := range input.AppliedCommands {
 		out.AppliedCommands[id] = digest
 	}
@@ -826,7 +934,7 @@ func validateState(input state) error {
 	if input.Version != catalogStateVersion {
 		return fmt.Errorf("unsupported embedding catalog state version %d", input.Version)
 	}
-	if input.Types == nil || input.Claims == nil || input.AppliedCommands == nil {
+	if input.Types == nil || input.Claims == nil || input.Operations == nil || input.AppliedCommands == nil {
 		return errors.New("embedding catalog state maps are required")
 	}
 	for id, item := range input.Types {
@@ -850,6 +958,25 @@ func validateState(input state) error {
 		item, ok := input.Types[claim.EmbeddingTypeID]
 		if !ok || item.StructuralFingerprint != claim.EmbeddingTypeFingerprint {
 			return fmt.Errorf("usage claim %s references an unknown or incompatible embedding type", id)
+		}
+	}
+	for id, operation := range input.Operations {
+		if id != operation.ID {
+			return fmt.Errorf("catalog operation map identity mismatch for %q", id)
+		}
+		if operation.OperationType != "embedding_type.retire" || operation.Target.ResourceType != "embedding_type" || operation.Target.ResourceID == "" {
+			return fmt.Errorf("catalog operation %s has an invalid target", id)
+		}
+		if _, ok := input.Types[model.EmbeddingTypeID(operation.Target.ResourceID)]; !ok {
+			return fmt.Errorf("catalog operation %s references an unknown embedding type", id)
+		}
+		switch operation.State {
+		case model.CatalogOperationWaitingForConfirmation, model.CatalogOperationSucceeded, model.CatalogOperationFailed:
+		default:
+			return fmt.Errorf("catalog operation %s has invalid state %q", id, operation.State)
+		}
+		if operation.LogicalIntentRevision == 0 || operation.LastUpdateRevision < operation.LogicalIntentRevision || operation.EventSequence == 0 || operation.CreateTime.IsZero() || operation.UpdateTime.IsZero() {
+			return fmt.Errorf("catalog operation %s has invalid revision or time metadata", id)
 		}
 	}
 	return nil
@@ -876,6 +1003,7 @@ func (m *Module) loadState(ctx context.Context) (state, error) {
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		return state{}, err
 	}
+	normalizeState(&loaded)
 	if err := validateState(loaded); err != nil {
 		return state{}, err
 	}

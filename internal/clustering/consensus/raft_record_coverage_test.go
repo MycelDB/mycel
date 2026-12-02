@@ -21,6 +21,7 @@ var phaseDRaftRecordCoverage = map[string]raftRecordCoverage{
 	"identity.role_binding.put.v1":             {Subsystem: "identity", Scope: "system raft", Status: "covered", Tranche: "unified principal identity"},
 	"identity.capability_grant.put.v1":         {Subsystem: "identity", Scope: "system raft", Status: "covered", Tranche: "unified principal identity"},
 	"identity.principal.session.put.v1":        {Subsystem: "identity", Scope: "system raft", Status: "covered", Tranche: "unified principal identity"},
+	"catalog.embedding-type.v1":                {Subsystem: "embedding type catalog", Scope: "system raft", Status: "covered", Tranche: "semantic refactoring phase 3"},
 	"space.create_with_default_domain.v1":      {Subsystem: "space", Scope: "partition raft", Status: "covered", Tranche: "D1 verify"},
 	"space.domain.create.v1":                   {Subsystem: "space/domain", Scope: "partition raft", Status: "covered", Tranche: "D1 verify"},
 	"space.domain.update.v1":                   {Subsystem: "space/domain", Scope: "partition raft", Status: "covered", Tranche: "D1 verify"},

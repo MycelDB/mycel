@@ -43,4 +43,12 @@ func TestEmbeddingTypeAPIExposesOpaqueEtagAndLifecycle(t *testing.T) {
 	if len(listed.GetEmbeddingTypes()) != 1 {
 		t.Fatalf("deprecated list length = %d, want 1", len(listed.GetEmbeddingTypes()))
 	}
+	retired, err := svc.RetireEmbeddingType(authenticatedContext(), &adminv1.RetireEmbeddingTypeRequest{EmbeddingTypeId: created.GetEmbeddingType().GetEmbeddingTypeId(), Precondition: &commonv1.EtagPrecondition{Etag: deprecated.GetEmbeddingType().GetEtag()}, IdempotencyKey: "retire-fixture"})
+	if err != nil {
+		t.Fatalf("RetireEmbeddingType() error = %v", err)
+	}
+	operation := retired.GetOperation()
+	if operation.GetState() != commonv1.OperationState_OPERATION_STATE_SUCCEEDED || operation.GetLogicalIntentRevision().GetConsistencyDomainId() != "system:embedding-catalog" || operation.GetLogicalIntentRevision().GetRevision() == 0 || operation.GetWatchCursor().GetEventSequence() != 2 || len(operation.GetWatchCursor().GetToken()) != 32 {
+		t.Fatalf("retirement operation = %+v", operation)
+	}
 }

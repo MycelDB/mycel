@@ -2,7 +2,9 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -158,11 +160,11 @@ func (s *AdminInferenceService) RetireEmbeddingType(ctx context.Context, req *ad
 	if err != nil {
 		return nil, err
 	}
-	item, err := catalog.RetireEmbeddingType(ctx, catalogmodel.EmbeddingTypeID(req.GetEmbeddingTypeId()), etagFromProto(req.GetPrecondition()), req.GetIdempotencyKey())
+	_, operation, err := catalog.RequestRetireEmbeddingType(ctx, catalogmodel.EmbeddingTypeID(req.GetEmbeddingTypeId()), etagFromProto(req.GetPrecondition()), req.GetIdempotencyKey())
 	if err != nil {
 		return nil, err
 	}
-	return &adminv1.RetireEmbeddingTypeResponse{Operation: completedEmbeddingTypeOperation("embedding_type.retire", item, req.GetIdempotencyKey())}, nil
+	return &adminv1.RetireEmbeddingTypeResponse{Operation: catalogOperationToProto(operation)}, nil
 }
 
 func (s *AdminInferenceService) DeleteEmbeddingType(ctx context.Context, req *adminv1.DeleteEmbeddingTypeRequest) (*adminv1.DeleteEmbeddingTypeResponse, error) {
@@ -419,6 +421,43 @@ func digestBytes(value string) []byte {
 		return []byte(value)
 	}
 	return raw
+}
+
+func catalogOperationToProto(operation catalogmodel.CatalogOperation) *commonv1.LongRunningOperation {
+	state := commonv1.OperationState_OPERATION_STATE_UNSPECIFIED
+	completed := uint64(0)
+	switch operation.State {
+	case catalogmodel.CatalogOperationPending:
+		state = commonv1.OperationState_OPERATION_STATE_PENDING
+	case catalogmodel.CatalogOperationWaitingForConfirmation:
+		state = commonv1.OperationState_OPERATION_STATE_WAITING_FOR_CONFIRMATION
+	case catalogmodel.CatalogOperationSucceeded:
+		state = commonv1.OperationState_OPERATION_STATE_SUCCEEDED
+		completed = 1
+	case catalogmodel.CatalogOperationFailed:
+		state = commonv1.OperationState_OPERATION_STATE_FAILED
+	}
+	cursorToken := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", operation.ID, operation.EventSequence)))
+	return &commonv1.LongRunningOperation{
+		OperationId:   string(operation.ID),
+		OperationType: operation.OperationType,
+		Target:        &commonv1.OperationTarget{ResourceType: operation.Target.ResourceType, ResourceId: operation.Target.ResourceID, VersionId: operation.Target.VersionID},
+		State:         state,
+		Progress:      &commonv1.OperationProgress{CompletedUnits: completed, TotalUnits: 1, Unit: "embedding_type", Stage: operation.Diagnostic},
+		Cancellable:   false,
+		LogicalIntentRevision: &commonv1.DomainRevision{
+			ConsistencyDomainId: "system:embedding-catalog",
+			Revision:            operation.LogicalIntentRevision,
+		},
+		WatchCursor: &commonv1.OperationWatchCursor{
+			OperationId:   string(operation.ID),
+			EventSequence: operation.EventSequence,
+			Token:         cursorToken[:],
+			ExpireTime:    timestamppb.New(operation.UpdateTime.Add(24 * time.Hour)),
+		},
+		CreateTime: timestamppb.New(operation.CreateTime),
+		UpdateTime: timestamppb.New(operation.UpdateTime),
+	}
 }
 
 func completedEmbeddingTypeOperation(operationType string, item catalogmodel.EmbeddingType, idempotencyKey string) *commonv1.LongRunningOperation {

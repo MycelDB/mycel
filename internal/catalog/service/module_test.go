@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/catalog/model"
@@ -71,15 +72,22 @@ func TestEmbeddingTypeClaimOrderingAcrossDeprecation(t *testing.T) {
 	if _, err := module.ReserveUsageClaim(ctx, ReserveUsageClaimInput{EmbeddingTypeID: created.ID, OwnerPartitionID: "partition-2", Root: model.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString()}, RootClass: model.ClaimRootDefinitionVersion, OperationIdentity: "reserve-after-deprecate"}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("new reservation after deprecation code = %v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
 	}
-	if _, err := module.RetireEmbeddingType(ctx, created.ID, deprecated.ETag, "retire-before-fence"); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("retire before fence code = %v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
+	stillDeprecated, operation, err := module.RequestRetireEmbeddingType(ctx, created.ID, deprecated.ETag, "retire")
+	if err != nil {
+		t.Fatalf("RequestRetireEmbeddingType() error = %v", err)
+	}
+	if stillDeprecated.Lifecycle != model.LifecycleDeprecated || operation.State != model.CatalogOperationWaitingForConfirmation {
+		t.Fatalf("retirement request = lifecycle %s operation %s, want DEPRECATED/WAITING_FOR_CONFIRMATION", stillDeprecated.Lifecycle, operation.State)
 	}
 	if _, err := module.AcknowledgeRetirementFence(ctx, claim.ID, 7, "ack-fence"); err != nil {
 		t.Fatalf("AcknowledgeRetirementFence() error = %v", err)
 	}
-	retired, err := module.RetireEmbeddingType(ctx, created.ID, deprecated.ETag, "retire-after-fence")
+	retired, completed, err := module.RequestRetireEmbeddingType(ctx, created.ID, deprecated.ETag, "retire")
 	if err != nil {
-		t.Fatalf("RetireEmbeddingType() error = %v", err)
+		t.Fatalf("RequestRetireEmbeddingType() replay error = %v", err)
+	}
+	if retired.Lifecycle != model.LifecycleRetired || completed.State != model.CatalogOperationSucceeded || completed.ID != operation.ID || completed.EventSequence != operation.EventSequence+1 {
+		t.Fatalf("completed retirement = type %+v operation %+v", retired, completed)
 	}
 	if _, err := module.DeleteEmbeddingType(ctx, created.ID, retired.ETag, "delete-before-release"); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("delete before release code = %v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
@@ -96,6 +104,63 @@ func TestEmbeddingTypeClaimOrderingAcrossDeprecation(t *testing.T) {
 	}
 	if _, err := module.ReactivateEmbeddingType(ctx, created.ID, deleted.ETag, "reactivate-deleted"); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("deleted tombstone mutation code = %v, want FAILED_PRECONDITION", status.Code(err))
+	}
+}
+
+func TestRetirementOperationSurvivesRestartAndLostAcknowledgement(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	open := func() *Module {
+		t.Helper()
+		module := NewModule()
+		result := module.Init(ctx, runtimetest.New(dir, nil))
+		if result.Error != nil {
+			t.Fatalf("Init() error = %v", result.Error)
+		}
+		return module
+	}
+	module := open()
+	created, err := module.CreateEmbeddingType(ctx, typeInput("durable-retirement", "space-a", 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := module.ReserveUsageClaim(ctx, ReserveUsageClaimInput{EmbeddingTypeID: created.ID, OwnerPartitionID: "unavailable-partition", Root: model.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString()}, RootClass: model.ClaimRootDefinitionVersion, OperationIdentity: "durable-reserve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deprecated, err := module.DeprecateEmbeddingType(ctx, created.ID, created.ETag, "migration", "durable-deprecate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, waiting, err := module.RequestRetireEmbeddingType(ctx, created.ID, deprecated.ETag, "durable-retire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waiting.State != model.CatalogOperationWaitingForConfirmation {
+		t.Fatalf("operation state = %s, want WAITING_FOR_CONFIRMATION", waiting.State)
+	}
+
+	restarted := open()
+	recovered, err := restarted.GetCatalogOperation(ctx, waiting.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered != waiting {
+		t.Fatalf("recovered operation = %+v, want %+v", recovered, waiting)
+	}
+	// The acknowledgement may have committed even if its RPC response was lost.
+	if err := restarted.applyMutation(ctx, mutation{Version: 1, Kind: mutationAcknowledgeFence, CommandID: "acknowledge_fence:lost-response", At: waiting.UpdateTime.Add(time.Second), ClaimID: claim.ID, PartitionFence: 11}); err != nil {
+		t.Fatal(err)
+	}
+	completedType, completed, err := restarted.RequestRetireEmbeddingType(ctx, created.ID, deprecated.ETag, "durable-retire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completedType.Lifecycle != model.LifecycleRetired || completed.State != model.CatalogOperationSucceeded || completed.EventSequence != 2 {
+		t.Fatalf("lost-ack reconciliation = type %+v operation %+v", completedType, completed)
+	}
+	if _, _, err := restarted.RequestRetireEmbeddingType(ctx, created.ID, completedType.ETag, "another-retire"); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("second retirement code = %v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
 	}
 }
 

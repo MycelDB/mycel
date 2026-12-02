@@ -69,6 +69,7 @@ func (s RaftStateMachine) RestoreSnapshot(data []byte) error {
 	if err := json.Unmarshal(data, &restored); err != nil {
 		return fmt.Errorf("decode embedding catalog snapshot: %w", err)
 	}
+	normalizeState(&restored)
 	if err := validateState(restored); err != nil {
 		return fmt.Errorf("validate embedding catalog snapshot: %w", err)
 	}

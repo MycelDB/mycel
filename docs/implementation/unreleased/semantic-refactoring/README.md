@@ -53,5 +53,10 @@ evidence is recorded in
 Phase 2 is complete under
 [`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 is in progress under
 [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md).
-Future destructive or release-qualification runs remain separately approval-bound
+The global embedding-type authority now includes linearizable system-Raft reads,
+immutable structural contracts, deterministic seeds, durable claims and fences,
+permanent tombstones, and persisted retirement operations that remain waiting
+across restart/snapshot until partition acknowledgements reconcile them. Domain
+catalogs, revision-bound schema apply, and the replacement inference authority
+remain in progress. Future destructive or release-qualification runs remain separately approval-bound
 and must use immutable images, exact source provenance and dedicated artifact roots.
