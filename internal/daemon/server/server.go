@@ -191,6 +191,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	adminv1.RegisterAdminEmbeddingDefinitionServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminAnalyzerServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceCatalogServiceServer(grpcServer, adminInference)
+	adminv1.RegisterAdminInferenceProfileServiceServer(grpcServer, adminInference)
+	adminv1.RegisterAdminInferenceBudgetServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessProfileServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessCredentialServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminIntelligenceAccessGrantServiceServer(grpcServer, adminInference)

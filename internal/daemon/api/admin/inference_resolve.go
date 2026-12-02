@@ -136,8 +136,10 @@ func (s *AdminInferenceService) resolveCredentialID(ctx context.Context, ref str
 const (
 	capInferenceCatalogRead         = "inference.catalog.read"
 	capInferenceCatalogManage       = "inference.catalog.manage"
-	capIntelligenceProfileRead      = "inference.profile.read"
-	capIntelligenceProfileManage    = "inference.profile.manage"
+	capInferenceProfileRead         = "inference.profile.read"
+	capInferenceProfileManage       = "inference.profile.manage"
+	capInferenceBudgetRead          = "inference.budget.read"
+	capInferenceBudgetManage        = "inference.budget.manage"
 	capIntelligenceCredentialRead   = "inference.credential.read"
 	capIntelligenceCredentialManage = "inference.credential.manage"
 	capInferenceGrantManage         = "inference.grant.manage"

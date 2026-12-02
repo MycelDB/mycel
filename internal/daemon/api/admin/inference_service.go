@@ -29,6 +29,28 @@ type InferenceCatalogAuthority interface {
 	InferenceControlPlaneRevision(context.Context) (uint64, error)
 }
 
+type ManagedInferenceAuthority interface {
+	CreateInferenceProfile(context.Context, daemoninference.CreateInferenceProfileInput) (domaininference.InferenceProfile, error)
+	GetInferenceProfile(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceProfile, error)
+	ListInferenceProfiles(context.Context, domaininference.ResourceScope, bool) ([]domaininference.InferenceProfile, error)
+	CreateInferenceProfileVersion(context.Context, daemoninference.CreateInferenceProfileVersionInput) (domaininference.InferenceProfileVersion, error)
+	GetInferenceProfileVersion(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceProfileVersion, error)
+	ListInferenceProfileVersions(context.Context, domaininference.ResourceScope, string) ([]domaininference.InferenceProfileVersion, error)
+	ActivateInferenceProfileVersion(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceProfile, domaininference.InferenceProfileVersion, error)
+	SetInferenceProfileVersionLifecycle(context.Context, domaininference.ResourceScope, string, catalogmodel.Lifecycle, string, string) (domaininference.InferenceProfileVersion, error)
+	DeleteInferenceProfile(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceProfile, []catalogmodel.LocalClaimTombstone, error)
+	RecordAbandonedInferenceProfileClaim(context.Context, domaininference.ResourceScope, catalogmodel.LocalClaimTombstone, string) error
+	ListInferenceProfileUsage(context.Context, domaininference.ResourceScope, string, string) ([]catalogmodel.UsageReference, error)
+	CreateInferenceBudgetPolicy(context.Context, daemoninference.CreateInferenceBudgetPolicyInput) (domaininference.InferenceBudgetPolicy, error)
+	GetInferenceBudgetPolicy(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceBudgetPolicy, error)
+	ListInferenceBudgetPolicies(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceBudgetPolicy, error)
+	CreateInferenceBudgetPolicyVersion(context.Context, daemoninference.CreateInferenceBudgetPolicyVersionInput) (domaininference.InferenceBudgetPolicyVersion, error)
+	GetInferenceBudgetPolicyVersion(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceBudgetPolicyVersion, error)
+	ListInferenceBudgetPolicyVersions(context.Context, domaininference.ResourceScope, string) ([]domaininference.InferenceBudgetPolicyVersion, error)
+	ActivateInferenceBudgetPolicyVersion(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceBudgetPolicy, domaininference.InferenceBudgetPolicyVersion, error)
+	InferenceControlPlaneRevision(context.Context) (uint64, error)
+}
+
 type InferenceDomainResolver interface {
 	GetDomain(context.Context, string) (graph.Domain, error)
 }
@@ -64,6 +86,8 @@ type AdminInferenceService struct {
 	adminv1.UnimplementedAdminEmbeddingDefinitionServiceServer
 	adminv1.UnimplementedAdminAnalyzerServiceServer
 	adminv1.UnimplementedAdminInferenceCatalogServiceServer
+	adminv1.UnimplementedAdminInferenceProfileServiceServer
+	adminv1.UnimplementedAdminInferenceBudgetServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessProfileServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessCredentialServiceServer
 	adminv1.UnimplementedAdminIntelligenceAccessGrantServiceServer

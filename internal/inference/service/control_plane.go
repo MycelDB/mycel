@@ -29,7 +29,7 @@ import (
 
 const (
 	recordTypeInferenceControlPlane wal.RecordType = "inference.control-plane.v1"
-	inferenceControlStateVersion                   = 1
+	inferenceControlStateVersion                   = 2
 )
 
 var (
@@ -38,32 +38,53 @@ var (
 )
 
 type inferenceControlState struct {
-	Version         uint32                                        `json:"version"`
-	Revision        uint64                                        `json:"revision"`
-	Resources       map[string]inference.InferenceCatalogResource `json:"resources"`
-	CatalogVersions map[string]inference.InferenceCatalogVersion  `json:"catalog_versions"`
-	AppliedCommands map[string]string                             `json:"applied_commands"`
+	Version              uint32                                            `json:"version"`
+	Revision             uint64                                            `json:"revision"`
+	Resources            map[string]inference.InferenceCatalogResource     `json:"resources"`
+	CatalogVersions      map[string]inference.InferenceCatalogVersion      `json:"catalog_versions"`
+	Profiles             map[string]inference.InferenceProfile             `json:"profiles"`
+	ProfileVersions      map[string]inference.InferenceProfileVersion      `json:"profile_versions"`
+	BudgetPolicies       map[string]inference.InferenceBudgetPolicy        `json:"budget_policies"`
+	BudgetPolicyVersions map[string]inference.InferenceBudgetPolicyVersion `json:"budget_policy_versions"`
+	ClaimTombstones      map[string]catalogmodel.LocalClaimTombstone       `json:"claim_tombstones"`
+	Usage                []catalogmodel.UsageReference                     `json:"usage,omitempty"`
+	AppliedCommands      map[string]string                                 `json:"applied_commands"`
 }
 
 type inferenceControlMutationKind string
 
 const (
-	controlCreateResource  inferenceControlMutationKind = "create_catalog_resource"
-	controlCreateVersion   inferenceControlMutationKind = "create_catalog_version"
-	controlActivateVersion inferenceControlMutationKind = "activate_catalog_version"
-	controlRetireVersion   inferenceControlMutationKind = "retire_catalog_version"
+	controlCreateResource             inferenceControlMutationKind = "create_catalog_resource"
+	controlCreateVersion              inferenceControlMutationKind = "create_catalog_version"
+	controlActivateVersion            inferenceControlMutationKind = "activate_catalog_version"
+	controlRetireVersion              inferenceControlMutationKind = "retire_catalog_version"
+	controlCreateProfile              inferenceControlMutationKind = "create_profile"
+	controlCreateProfileVersion       inferenceControlMutationKind = "create_profile_version"
+	controlActivateProfileVersion     inferenceControlMutationKind = "activate_profile_version"
+	controlSetProfileVersionLifecycle inferenceControlMutationKind = "set_profile_version_lifecycle"
+	controlDeleteProfile              inferenceControlMutationKind = "delete_profile"
+	controlRecordClaimTombstone       inferenceControlMutationKind = "record_profile_claim_tombstone"
+	controlCreateBudgetPolicy         inferenceControlMutationKind = "create_budget_policy"
+	controlCreateBudgetVersion        inferenceControlMutationKind = "create_budget_policy_version"
+	controlActivateBudgetVersion      inferenceControlMutationKind = "activate_budget_policy_version"
 )
 
 type inferenceControlMutation struct {
-	Version        uint32                              `json:"version"`
-	Kind           inferenceControlMutationKind        `json:"kind"`
-	CommandID      string                              `json:"command_id"`
-	At             time.Time                           `json:"at"`
-	Resource       *inference.InferenceCatalogResource `json:"resource,omitempty"`
-	CatalogVersion *inference.InferenceCatalogVersion  `json:"catalog_version,omitempty"`
-	VersionID      string                              `json:"version_id,omitempty"`
-	Scope          inference.ResourceScope             `json:"scope,omitempty"`
-	ExpectedETag   string                              `json:"expected_etag,omitempty"`
+	Version             uint32                                  `json:"version"`
+	Kind                inferenceControlMutationKind            `json:"kind"`
+	CommandID           string                                  `json:"command_id"`
+	At                  time.Time                               `json:"at"`
+	Resource            *inference.InferenceCatalogResource     `json:"resource,omitempty"`
+	CatalogVersion      *inference.InferenceCatalogVersion      `json:"catalog_version,omitempty"`
+	VersionID           string                                  `json:"version_id,omitempty"`
+	Scope               inference.ResourceScope                 `json:"scope,omitempty"`
+	ExpectedETag        string                                  `json:"expected_etag,omitempty"`
+	Profile             *inference.InferenceProfile             `json:"profile,omitempty"`
+	ProfileVersion      *inference.InferenceProfileVersion      `json:"profile_version,omitempty"`
+	BudgetPolicy        *inference.InferenceBudgetPolicy        `json:"budget_policy,omitempty"`
+	BudgetPolicyVersion *inference.InferenceBudgetPolicyVersion `json:"budget_policy_version,omitempty"`
+	TargetLifecycle     catalogmodel.Lifecycle                  `json:"target_lifecycle,omitempty"`
+	ClaimTombstone      *catalogmodel.LocalClaimTombstone       `json:"claim_tombstone,omitempty"`
 }
 
 type CreateInferenceCatalogResourceInput struct {
@@ -91,7 +112,7 @@ type CreateInferenceCatalogVersionInput struct {
 }
 
 func newInferenceControlState() inferenceControlState {
-	return inferenceControlState{Version: inferenceControlStateVersion, Resources: map[string]inference.InferenceCatalogResource{}, CatalogVersions: map[string]inference.InferenceCatalogVersion{}, AppliedCommands: map[string]string{}}
+	return inferenceControlState{Version: inferenceControlStateVersion, Resources: map[string]inference.InferenceCatalogResource{}, CatalogVersions: map[string]inference.InferenceCatalogVersion{}, Profiles: map[string]inference.InferenceProfile{}, ProfileVersions: map[string]inference.InferenceProfileVersion{}, BudgetPolicies: map[string]inference.InferenceBudgetPolicy{}, BudgetPolicyVersions: map[string]inference.InferenceBudgetPolicyVersion{}, ClaimTombstones: map[string]catalogmodel.LocalClaimTombstone{}, AppliedCommands: map[string]string{}}
 }
 
 func (m *Module) initInferenceControlPlane(ctx context.Context, dataDir string, enc *encryption.Service) error {
@@ -482,12 +503,26 @@ func applyInferenceControlMutationToState(state *inferenceControlState, mutation
 				}
 			}
 		}
+		for _, dependent := range state.ProfileVersions {
+			if dependent.Lifecycle == catalogmodel.LifecycleRetired || dependent.Lifecycle == catalogmodel.LifecycleDeleted {
+				continue
+			}
+			for _, dependency := range dependent.ResolvedDependencies {
+				if dependency.Identity.VersionID == version.ID {
+					return status.Error(codes.FailedPrecondition, "inference catalog version is still referenced by an inference profile")
+				}
+			}
+		}
 		version.Lifecycle = catalogmodel.LifecycleRetired
 		version.UpdateTime = mutation.At
 		version.UpdateRevision = nextRevision
 		version.ETag = inferenceCatalogVersionETag(version)
 		state.CatalogVersions[version.ID] = version
 	default:
+		handled, err := applyManagedInferenceControlMutation(state, mutation, nextRevision)
+		if handled {
+			return err
+		}
 		return status.Errorf(codes.FailedPrecondition, "unsupported inference control-plane mutation %q", mutation.Kind)
 	}
 	return nil
@@ -813,11 +848,14 @@ func validateInferenceControlState(state inferenceControlState) error {
 			}
 		}
 	}
+	if err := validateManagedInferenceState(state); err != nil {
+		return err
+	}
 	return nil
 }
 
 func normalizeInferenceControlState(state *inferenceControlState) {
-	if state.Version == 0 {
+	if state.Version == 1 {
 		state.Version = inferenceControlStateVersion
 	}
 	if state.Resources == nil {
@@ -825,6 +863,21 @@ func normalizeInferenceControlState(state *inferenceControlState) {
 	}
 	if state.CatalogVersions == nil {
 		state.CatalogVersions = map[string]inference.InferenceCatalogVersion{}
+	}
+	if state.Profiles == nil {
+		state.Profiles = map[string]inference.InferenceProfile{}
+	}
+	if state.ProfileVersions == nil {
+		state.ProfileVersions = map[string]inference.InferenceProfileVersion{}
+	}
+	if state.BudgetPolicies == nil {
+		state.BudgetPolicies = map[string]inference.InferenceBudgetPolicy{}
+	}
+	if state.BudgetPolicyVersions == nil {
+		state.BudgetPolicyVersions = map[string]inference.InferenceBudgetPolicyVersion{}
+	}
+	if state.ClaimTombstones == nil {
+		state.ClaimTombstones = map[string]catalogmodel.LocalClaimTombstone{}
 	}
 	if state.AppliedCommands == nil {
 		state.AppliedCommands = map[string]string{}
@@ -919,6 +972,35 @@ func inferenceControlDigest(value any) string {
 		version.CreateTime = time.Time{}
 		version.UpdateTime = time.Time{}
 		mutation.CatalogVersion = &version
+	}
+	if mutation.Profile != nil {
+		item := cloneInferenceProfile(*mutation.Profile)
+		item.ETag, item.CreateRevision, item.UpdateRevision = "", 0, 0
+		item.CreateTime, item.UpdateTime, item.DeleteTime = time.Time{}, time.Time{}, time.Time{}
+		mutation.Profile = &item
+	}
+	if mutation.ProfileVersion != nil {
+		item := cloneInferenceProfileVersion(*mutation.ProfileVersion)
+		item.Version, item.CreateRevision, item.UpdateRevision = 0, 0, 0
+		item.ETag, item.CreateTime, item.UpdateTime = "", time.Time{}, time.Time{}
+		mutation.ProfileVersion = &item
+	}
+	if mutation.BudgetPolicy != nil {
+		item := cloneInferenceBudgetPolicy(*mutation.BudgetPolicy)
+		item.ETag, item.CreateRevision, item.UpdateRevision = "", 0, 0
+		item.CreateTime, item.UpdateTime = time.Time{}, time.Time{}
+		mutation.BudgetPolicy = &item
+	}
+	if mutation.BudgetPolicyVersion != nil {
+		item := cloneInferenceBudgetPolicyVersion(*mutation.BudgetPolicyVersion)
+		item.Version, item.CreateRevision, item.UpdateRevision = 0, 0, 0
+		item.ETag, item.CreateTime, item.UpdateTime = "", time.Time{}, time.Time{}
+		mutation.BudgetPolicyVersion = &item
+	}
+	if mutation.ClaimTombstone != nil {
+		item := *mutation.ClaimTombstone
+		item.CreateTime, item.UpdateTime = time.Time{}, time.Time{}
+		mutation.ClaimTombstone = &item
 	}
 	return inferenceControlHash(mutation)
 }

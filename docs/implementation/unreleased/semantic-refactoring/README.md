@@ -57,6 +57,12 @@ The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting
 across restart/snapshot until partition acknowledgements reconcile them. Domain
-catalogs, revision-bound schema apply, and the replacement inference authority
-remain in progress. Future destructive or release-qualification runs remain separately approval-bound
-and must use immutable images, exact source provenance and dedicated artifact roots.
+catalogs and revision-bound schema apply remain in progress. The replacement
+inference authority now includes system-Raft-replicated endpoint/model/capability,
+profile-version, and budget-policy-version resources with exact dependency
+fingerprints, deterministic routing, global embedding-type claims, encrypted local
+projection persistence, replay, restart, and snapshot coverage. Credential,
+authorization, admission, accounting, and sanitized attempt authority remain in
+progress. Future destructive or release-qualification runs remain separately
+approval-bound and must use immutable images, exact source provenance and dedicated
+artifact roots.

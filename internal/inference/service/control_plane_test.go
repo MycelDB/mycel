@@ -145,16 +145,95 @@ func TestInferenceControlPlaneEncryptedPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	profile, err := module.CreateInferenceProfile(ctx, CreateInferenceProfileInput{Scope: inference.ResourceScope{}, Key: "encrypted-profile", DisplayName: "Encrypted profile", IdempotencyKey: "encrypted-profile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := module.CreateInferenceBudgetPolicy(ctx, CreateInferenceBudgetPolicyInput{Scope: inference.ResourceScope{}, Key: "encrypted-budget", DisplayName: "Encrypted budget", IdempotencyKey: "encrypted-budget"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(filepath.Join(dataDir, "meta", "inference_runtime", "control_plane.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "encrypted-fixture") || strings.Contains(string(raw), "inference.example.test") {
+	if strings.Contains(string(raw), "encrypted-fixture") || strings.Contains(string(raw), "inference.example.test") || strings.Contains(string(raw), "encrypted-profile") || strings.Contains(string(raw), "encrypted-budget") {
 		t.Fatal("encrypted control-plane file contains plaintext catalog data")
 	}
 	restarted := newEncrypted()
 	if got, err := restarted.GetInferenceCatalogResource(ctx, inference.ResourceScope{}, inference.CatalogResourceEndpoint, created.ID); err != nil || got.Key != "encrypted-fixture" {
 		t.Fatalf("encrypted restart resource = %+v, %v", got, err)
+	}
+	if got, err := restarted.GetInferenceProfile(ctx, inference.ResourceScope{}, profile.ID); err != nil || got.Key != profile.Key {
+		t.Fatalf("encrypted restart profile = %+v, %v", got, err)
+	}
+	if got, err := restarted.GetInferenceBudgetPolicy(ctx, inference.ResourceScope{}, budget.ID); err != nil || got.Key != budget.Key {
+		t.Fatalf("encrypted restart budget = %+v, %v", got, err)
+	}
+}
+
+func TestInferenceControlPlaneVersionOneStateMigratesWithoutDataLoss(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	module := newControlPlaneTestModule(t, dataDir)
+	created, _, err := module.CreateInferenceCatalogResource(ctx, endpointCatalogInput(inference.ResourceScope{}, "version-one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dataDir, "meta", "inference_runtime", "control_plane.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	state["version"] = float64(1)
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newControlPlaneTestModule(t, dataDir)
+	if got, err := restarted.GetInferenceCatalogResource(ctx, inference.ResourceScope{}, inference.CatalogResourceEndpoint, created.ID); err != nil || got.Key != created.Key {
+		t.Fatalf("migrated resource = %+v, %v", got, err)
+	}
+}
+
+func TestInferenceControlPlaneTamperedManagedStateFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	module := newControlPlaneTestModule(t, dataDir)
+	profile, err := module.CreateInferenceProfile(ctx, CreateInferenceProfileInput{Scope: inference.ResourceScope{}, Key: "tampered-profile", DisplayName: "Tampered profile", IdempotencyKey: "tampered-profile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dataDir, "meta", "inference_runtime", "control_plane.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state inferenceControlState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	item := state.Profiles[profile.ID]
+	item.DisplayName = "silently changed"
+	state.Profiles[profile.ID] = item
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewModule()
+	host := runtimetest.New(dataDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if result := restarted.Init(ctx, host); result.OK {
+		t.Fatalf("tampered control-plane state unexpectedly initialized: %#v", result)
 	}
 }
 
