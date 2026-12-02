@@ -18,6 +18,7 @@ type NodeID uint64
 
 var ErrNoLeader = errors.New("raft group has no leader")
 var ErrNotLeader = errors.New("raft group local node is not leader")
+var ErrReadBarrierShutdown = errors.New("raft read barriers are closed for daemon shutdown")
 
 type FatalApplyError struct{ Err error }
 
@@ -118,9 +119,10 @@ type Group struct {
 	transport      Transport
 	sm             StateMachine
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	done                chan struct{}
+	readBarrierShutdown <-chan struct{}
 
 	mu                   sync.Mutex
 	backupMu             sync.RWMutex
@@ -180,6 +182,10 @@ type GroupOptions struct {
 	// progress for this peer ahead of the re-created local log; rejoin mode enables
 	// bounded catch-up nudges when that condition is observed.
 	JoinExisting bool
+
+	// Shared by groups in a MultiGroup. Nil leaves read barriers open for
+	// the lifetime of this group.
+	readBarrierShutdown <-chan struct{}
 }
 
 func StartGroup(ctx context.Context, opts GroupOptions) (*Group, error) {
@@ -226,7 +232,7 @@ func StartGroup(ctx context.Context, opts GroupOptions) (*Group, error) {
 	} else {
 		node = raft.StartNode(cfg, peers)
 	}
-	g := &Group{id: opts.ID, nodeID: opts.NodeID, partitionCount: opts.PartitionCount, peers: append([]NodeID(nil), opts.Peers...), node: node, storage: storage, transport: opts.Transport, sm: opts.StateMachine, ctx: ctx, cancel: cancel, done: make(chan struct{}), term: hs.Term, commitIndex: hs.Commit, appliedIndex: initialAppliedIndex, waiters: map[string]chan proposalOutcome{}, readWaiters: map[string]chan readIndexOutcome{}, proposalTimings: map[string]*ProposalTiming{}, joinExisting: opts.JoinExisting}
+	g := &Group{id: opts.ID, nodeID: opts.NodeID, partitionCount: opts.PartitionCount, peers: append([]NodeID(nil), opts.Peers...), node: node, storage: storage, transport: opts.Transport, sm: opts.StateMachine, ctx: ctx, cancel: cancel, done: make(chan struct{}), readBarrierShutdown: opts.readBarrierShutdown, term: hs.Term, commitIndex: hs.Commit, appliedIndex: initialAppliedIndex, waiters: map[string]chan proposalOutcome{}, readWaiters: map[string]chan readIndexOutcome{}, proposalTimings: map[string]*ProposalTiming{}, joinExisting: opts.JoinExisting}
 	go g.run()
 	return g, nil
 }
@@ -656,7 +662,7 @@ func (g *Group) linearizableRead(ctx context.Context, requireLeader bool) (ReadB
 			return ReadBarrierResult{}, out.err
 		}
 		waitStarted := time.Now()
-		if err := g.WaitApplied(ctx, out.result.Index); err != nil {
+		if err := g.waitApplied(ctx, out.result.Index, true); err != nil {
 			g.recordApplyWaitFailure(out.result.Index, time.Since(waitStarted), err)
 			return ReadBarrierResult{}, err
 		}
@@ -666,6 +672,10 @@ func (g *Group) linearizableRead(ctx context.Context, requireLeader bool) (ReadB
 		g.forgetReadWaiter(readCtx, readIndexOutcome{err: ctx.Err()})
 		g.recordReadFailure(ctx.Err())
 		return ReadBarrierResult{}, ctx.Err()
+	case <-g.readBarrierShutdown:
+		g.forgetReadWaiter(readCtx, readIndexOutcome{err: ErrReadBarrierShutdown})
+		g.recordReadFailure(ErrReadBarrierShutdown)
+		return ReadBarrierResult{}, ErrReadBarrierShutdown
 	case <-g.ctx.Done():
 		err := g.ctx.Err()
 		if err == nil {
@@ -677,7 +687,20 @@ func (g *Group) linearizableRead(ctx context.Context, requireLeader bool) (ReadB
 	}
 }
 
+func (g *Group) readBarriersClosed() bool {
+	select {
+	case <-g.readBarrierShutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 func (g *Group) WaitApplied(ctx context.Context, index uint64) error {
+	return g.waitApplied(ctx, index, false)
+}
+
+func (g *Group) waitApplied(ctx context.Context, index uint64, readBarrier bool) error {
 	if index == 0 {
 		return nil
 	}
@@ -687,6 +710,10 @@ func (g *Group) WaitApplied(ctx context.Context, index uint64) error {
 		defer g.mu.Unlock()
 		if g.applyFailure != nil {
 			failure = g.applyFailure
+			return true
+		}
+		if readBarrier && g.readBarriersClosed() {
+			failure = ErrReadBarrierShutdown
 			return true
 		}
 		return g.appliedIndex >= index
@@ -704,6 +731,10 @@ func (g *Group) beginReadIndex(requireLeader bool) (string, chan readIndexOutcom
 	if g.applyFailure != nil {
 		g.recordReadFailureLocked(g.applyFailure)
 		return "", nil, g.applyFailure
+	}
+	if g.readBarriersClosed() {
+		g.recordReadFailureLocked(ErrReadBarrierShutdown)
+		return "", nil, ErrReadBarrierShutdown
 	}
 	if g.leader == 0 {
 		g.recordReadFailureLocked(ErrNoLeader)
@@ -1159,6 +1190,8 @@ func readFailureReason(err error) string {
 		return "no_leader"
 	case errors.Is(err, ErrNotLeader):
 		return "not_leader"
+	case errors.Is(err, ErrReadBarrierShutdown):
+		return "shutdown"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded"
 	case errors.Is(err, context.Canceled):

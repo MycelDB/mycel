@@ -202,9 +202,12 @@ On graceful shutdown, the daemon closes its health listener (if configured)
 and rejects new `CommitTransaction` calls with `Unavailable`. It waits up to
 three seconds for already-admitted commits, including forwarded commits,
 before starting gRPC transport shutdown, so Raft peer messages can still
-arrive during the wait. This bounds the commit-drain step, not the entire
-daemon shutdown. A lost reply can still leave a commit outcome ambiguous,
-for example after abrupt termination or loss of quorum.
+arrive during the wait. After the commit drain, remaining Raft quorum read
+barriers fail closed rather than waiting for peer replies on a draining
+listener. Strong reads are not downgraded to stale reads during shutdown.
+The three seconds bound the commit-drain step, not the entire daemon
+shutdown. A lost reply can still leave a commit outcome ambiguous, for
+example after abrupt termination or loss of quorum.
 
 ## Resolve an ambiguous graph commit
 
