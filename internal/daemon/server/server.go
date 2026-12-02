@@ -83,17 +83,21 @@ type Config struct {
 	ForwardingConnPool       *backend.ForwardingConnPool
 }
 
-const gracefulCommitDrainWait = 3 * time.Second
+const (
+	gracefulTransactionHandoffWait = 500 * time.Millisecond
+	gracefulCommitDrainWait        = 3 * time.Second
+)
 
 type Server struct {
-	grpcServer     *grpc.Server
-	transactions   *clientapi.TransactionService
-	raftGroups     *consensus.MultiGroup
-	listener       net.Listener
-	logger         *slog.Logger
-	readiness      *readiness.Monitor
-	healthHTTP     *http.Server
-	healthListener net.Listener
+	grpcServer            *grpc.Server
+	transactions          *clientapi.TransactionService
+	stopSemanticDirtyWork func()
+	raftGroups            *consensus.MultiGroup
+	listener              net.Listener
+	logger                *slog.Logger
+	readiness             *readiness.Monitor
+	healthHTTP            *http.Server
+	healthListener        net.Listener
 }
 
 func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
@@ -314,6 +318,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
 	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor}
+	if semantic, ok := cfg.SemanticManager.(interface{ StopDirtyWork() }); ok {
+		srv.stopSemanticDirtyWork = semantic.StopDirtyWork
+	}
 	if cfg.HealthAddr != "" {
 		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
 			return nil, err
@@ -466,6 +473,13 @@ func (s *Server) GracefulStop() {
 	}
 	s.stopHealth()
 	if s.transactions != nil {
+		// Clients may already have an open transaction but still be staging
+		// work, or their commit may still be crossing from ingress to home.
+		// Refuse new write transactions before giving that work a bounded
+		// chance to reach commit. Keep forwarding and Raft RPCs open.
+		s.transactions.StopWriteTransactionAdmission()
+		time.Sleep(gracefulTransactionHandoffWait)
+
 		// gRPC's graceful stop rejects new streams, including the unary Raft
 		// messages on this listener. Let admitted commits finish while those
 		// messages can still arrive, then let gRPC flush the handler replies.
@@ -476,6 +490,11 @@ func (s *Server) GracefulStop() {
 				s.logger.Warn("commit drain deadline reached; continuing gRPC shutdown")
 			}
 		}
+	}
+	if s.stopSemanticDirtyWork != nil {
+		// A peer may still be processing dirty work here and waiting on a
+		// semantic Raft mutation. Release that wait before closing peer RPCs.
+		s.stopSemanticDirtyWork()
 	}
 	if s.raftGroups != nil {
 		// BeginTransaction and strong reads can still be waiting on ReadIndex.

@@ -2,13 +2,29 @@ package client
 
 import "sync"
 
-// commitDrain tracks admitted commits at the handler shared by public and
-// forwarded calls. Shutdown closes admission before waiting, while the gRPC
-// server remains available to receive the Raft replies those calls need.
+// commitDrain controls shutdown admission at the handlers shared by public
+// and forwarded calls. New write transactions are refused before stopping
+// commit admission so already-open transactions have time to reach commit.
 type commitDrain struct {
-	mu     sync.Mutex
-	active int
-	done   chan struct{}
+	mu                sync.Mutex
+	writeBeginsClosed bool
+	active            int
+	done              chan struct{}
+}
+
+// StopWriteTransactionAdmission refuses new read-write BeginTransaction calls
+// without interrupting already-open transactions or closing commit admission.
+func (s *TransactionService) StopWriteTransactionAdmission() {
+	d := &s.commitDrain
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.writeBeginsClosed = true
+}
+
+func (d *commitDrain) allowsWriteBegin() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return !d.writeBeginsClosed
 }
 
 func (d *commitDrain) enter() bool {
@@ -37,6 +53,7 @@ func (s *TransactionService) BeginCommitDrain() <-chan struct{} {
 	d := &s.commitDrain
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.writeBeginsClosed = true
 	if d.done == nil {
 		d.done = make(chan struct{})
 		if d.active == 0 {

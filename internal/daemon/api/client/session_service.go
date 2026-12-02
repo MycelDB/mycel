@@ -191,6 +191,9 @@ func (s *TransactionService) WithClientRequestRouter(router ClientRequestRouter)
 }
 
 func (s *TransactionService) BeginTransaction(ctx context.Context, req *clientv1.BeginTransactionRequest) (*clientv1.BeginTransactionResponse, error) {
+	if req.GetMode() == clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE && !s.commitDrain.allowsWriteBegin() {
+		return nil, status.Error(codes.Unavailable, "daemon is shutting down and is not admitting new write transactions")
+	}
 	if s.router != nil {
 		res := &clientv1.BeginTransactionResponse{}
 		forwarded, err := s.router.ForwardUnary(ctx, clientv1.TransactionService_BeginTransaction_FullMethodName, req.GetSessionId(), "", req, res)

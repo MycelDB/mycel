@@ -199,15 +199,21 @@ To downgrade after any v0.20 daemon has started:
 ## Graceful daemon shutdown
 
 On graceful shutdown, the daemon closes its health listener (if configured)
-and rejects new `CommitTransaction` calls with `Unavailable`. It waits up to
-three seconds for already-admitted commits, including forwarded commits,
-before starting gRPC transport shutdown, so Raft peer messages can still
-arrive during the wait. After the commit drain, remaining Raft quorum read
-barriers fail closed rather than waiting for peer replies on a draining
-listener. Strong reads are not downgraded to stale reads during shutdown.
-The three seconds bound the commit-drain step, not the entire daemon
-shutdown. A lost reply can still leave a commit outcome ambiguous, for
-example after abrupt termination or loss of quorum.
+and rejects new read-write `BeginTransaction` calls with `Unavailable`. It
+keeps commit admission open for 500 milliseconds so already-open transactions
+can finish staging or reach their home daemon. This is a bounded opportunity,
+not a promise to finish every open transaction.
+
+The daemon then rejects new `CommitTransaction` calls with `Unavailable` and
+waits up to three seconds for admitted commits, including forwarded commits.
+Raft peer messages can still arrive throughout both windows. After the commit
+drain, the daemon cancels semantic dirty-work processing waits and fails
+remaining Raft quorum read barriers closed before draining the gRPC listener.
+This does not stop Raft apply or undo a work claim that was already submitted;
+any committed claim still expires under its normal lease. Strong reads are not
+downgraded to stale reads during shutdown. The two windows do not bound the
+entire daemon shutdown. A lost reply can still leave a commit outcome ambiguous,
+for example after abrupt termination or loss of quorum.
 
 ## Resolve an ambiguous graph commit
 
