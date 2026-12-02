@@ -67,8 +67,10 @@ selectors and retirement fences, atomic admission and budget reservation,
 provider-start authorization fences before secret access, duplicate-attempt
 suppression, conservative ambiguous charging, append-only sanitized attempt evidence,
 budget-usage projection, encrypted local projection persistence, replay, restart,
-and snapshot coverage. Price-catalog integration and broader distributed/operational
-attempt evidence remain in progress.
+and snapshot coverage. Go and Rust SDK helpers preserve opaque attempt evidence,
+the Console exposes a sanitized authoritative-attempt surface, and Mycel Lab pins
+a non-destructive Phase 3 attempt contract fixture. Price-catalog integration and
+broader distributed/operational attempt evidence remain in progress.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated
