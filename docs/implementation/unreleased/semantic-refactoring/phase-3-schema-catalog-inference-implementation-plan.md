@@ -1,6 +1,6 @@
 # Phase 3 schema, catalog and inference implementation plan
 
-Status: In progress
+Status: Complete — approved by [`phase-3-exit-review.md`](phase-3-exit-review.md)
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 3–6, 12, 22–24 and ADR-SR-003/004/008
 
@@ -243,8 +243,10 @@ allowlisted non-destructive drivers for `SR-CATALOG-001`,
 `SR-CATALOG-RECOVERY-001`, `SR-INFERENCE-MIGRATION-001`, and
 `SR-CLIENT-OPERABILITY-001`. The drivers bind exact source revisions, optionally
 require clean trees, record command-output digests and completed checks, and fail
-closed when forbidden artifact tokens appear. Cross-repository exit evidence
-and review remain pending.
+closed when forbidden artifact tokens appear. The clean-source reports and
+cross-repository exit decision are recorded in
+[`phase-3f-exit-qualification.md`](phase-3f-exit-qualification.md) and
+[`phase-3-exit-review.md`](phase-3-exit-review.md).
 
 Go and Rust SDKs:
 
