@@ -172,7 +172,11 @@ func scanSegment(path string, kind SegmentKind, enc *encryption.Service, visit f
 }
 
 func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, startOffset int64, visit func(scannedRecord) error) error {
-	return scanSegmentFromFilter(path, kind, enc, startOffset, nil, visit)
+	return scanSegmentFromContext(context.Background(), path, kind, enc, startOffset, visit)
+}
+
+func scanSegmentFromContext(ctx context.Context, path string, kind SegmentKind, enc *encryption.Service, startOffset int64, visit func(scannedRecord) error) error {
+	return scanSegmentFromContextFilter(ctx, path, kind, enc, startOffset, nil, visit)
 }
 
 // scanSegmentFromFilter may skip payload validation and decoding for records the
@@ -180,6 +184,13 @@ func scanSegmentFrom(path string, kind SegmentKind, enc *encryption.Service, sta
 // payloads that have no authoritative commit record while retaining strict
 // validation for every visible record.
 func scanSegmentFromFilter(path string, kind SegmentKind, enc *encryption.Service, startOffset int64, accept func(recordHeader) bool, visit func(scannedRecord) error) error {
+	return scanSegmentFromContextFilter(context.Background(), path, kind, enc, startOffset, accept, visit)
+}
+
+func scanSegmentFromContextFilter(ctx context.Context, path string, kind SegmentKind, enc *encryption.Service, startOffset int64, accept func(recordHeader) bool, visit func(scannedRecord) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -199,6 +210,9 @@ func scanSegmentFromFilter(path string, kind SegmentKind, enc *encryption.Servic
 		return err
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		off, _ := f.Seek(0, io.SeekCurrent)
 		buf := make([]byte, recordHeaderLen)
 		_, err := io.ReadFull(f, buf)
@@ -235,7 +249,7 @@ func scanSegmentFromFilter(path string, kind SegmentKind, enc *encryption.Servic
 		}
 		if enc != nil {
 			var err error
-			payload, err = enc.DecryptRecord(context.Background(), payload, graphRecordAAD(filepath.Base(path), kind, recordKind, txnID, entityID))
+			payload, err = enc.DecryptRecord(ctx, payload, graphRecordAAD(filepath.Base(path), kind, recordKind, txnID, entityID))
 			if err != nil {
 				return err
 			}

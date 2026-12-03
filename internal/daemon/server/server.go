@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	activityservice "github.com/myceldb/mycel/internal/activity/service"
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
@@ -84,13 +85,21 @@ type Config struct {
 	ForwardingConnPool       *backend.ForwardingConnPool
 }
 
+const (
+	gracefulTransactionHandoffWait = 500 * time.Millisecond
+	gracefulCommitDrainWait        = 3 * time.Second
+)
+
 type Server struct {
-	grpcServer     *grpc.Server
-	listener       net.Listener
-	logger         *slog.Logger
-	readiness      *readiness.Monitor
-	healthHTTP     *http.Server
-	healthListener net.Listener
+	grpcServer            *grpc.Server
+	transactions          *clientapi.TransactionService
+	stopSemanticDirtyWork func()
+	raftGroups            *consensus.MultiGroup
+	listener              net.Listener
+	logger                *slog.Logger
+	readiness             *readiness.Monitor
+	healthHTTP            *http.Server
+	healthListener        net.Listener
 }
 
 func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
@@ -271,7 +280,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
 		sessionAPI.WithGraphWriteRouteProvider(provider)
 	}
-	transactionAPI := clientapi.NewTransactionService(cfg.SessionManager, cfg.GraphManager, cfg.SpaceManager).WithClientRequestRouter(clientRouter)
+	transactionAPI := clientapi.NewTransactionService(cfg.SessionManager, cfg.GraphManager, cfg.SpaceManager).
+		WithClientRequestRouter(clientRouter).
+		WithCommitOutcomeCallerValidator(commitOutcomeCallerValidator(cfg))
 	graphAPI := clientapi.NewGraphService(cfg.SessionManager, cfg.GraphManager, cfg.BlobManager).WithSpaceManager(cfg.SpaceManager).WithLogger(cfg.Logger).WithClientRequestRouter(clientRouter)
 	queryEngine := queryengine.New(queryengine.Ports{
 		Entities:           cfg.GraphManager,
@@ -328,7 +339,10 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
-	srv := &Server{grpcServer: grpcServer, listener: listener, logger: cfg.Logger, readiness: monitor}
+	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor}
+	if semantic, ok := cfg.SemanticManager.(interface{ StopDirtyWork() }); ok {
+		srv.stopSemanticDirtyWork = semantic.StopDirtyWork
+	}
 	if cfg.HealthAddr != "" {
 		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
 			return nil, err
@@ -384,6 +398,7 @@ func defaultQuiesceReadOnlyMethods() map[string]bool {
 		clientv1.MetadataCatalogService_ListTags_FullMethodName:            true,
 		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:   true,
 		clientv1.TransactionService_GetTransaction_FullMethodName:          true,
+		clientv1.TransactionService_GetCommitOutcome_FullMethodName:        true,
 		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:        true,
 		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName:   true,
 		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:       true,
@@ -480,6 +495,36 @@ func (s *Server) GracefulStop() {
 		return
 	}
 	s.stopHealth()
+	if s.transactions != nil {
+		// Clients may already have an open transaction but still be staging
+		// work, or their commit may still be crossing from ingress to home.
+		// Refuse new write transactions before giving that work a bounded
+		// chance to reach commit. Keep forwarding and Raft RPCs open.
+		s.transactions.StopWriteTransactionAdmission()
+		time.Sleep(gracefulTransactionHandoffWait)
+
+		// gRPC's graceful stop rejects new streams, including the unary Raft
+		// messages on this listener. Let admitted commits finish while those
+		// messages can still arrive, then let gRPC flush the handler replies.
+		select {
+		case <-s.transactions.BeginCommitDrain():
+		case <-time.After(gracefulCommitDrainWait):
+			if s.logger != nil {
+				s.logger.Warn("commit drain deadline reached; continuing gRPC shutdown")
+			}
+		}
+	}
+	if s.stopSemanticDirtyWork != nil {
+		// A peer may still be processing dirty work here and waiting on a
+		// semantic Raft mutation. Release that wait before closing peer RPCs.
+		s.stopSemanticDirtyWork()
+	}
+	if s.raftGroups != nil {
+		// BeginTransaction and strong reads can still be waiting on ReadIndex.
+		// Fail those barriers closed before gRPC stops accepting the peer RPCs
+		// that would answer them. Do not stop Raft apply here.
+		s.raftGroups.StopReadBarriers()
+	}
 	s.grpcServer.GracefulStop()
 }
 

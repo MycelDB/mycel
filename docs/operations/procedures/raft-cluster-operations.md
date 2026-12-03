@@ -196,6 +196,50 @@ To downgrade after any v0.20 daemon has started:
 - If no compatible physical backup exists, create a fresh cluster with the older daemon, recreate required principals/spaces/domains/schemas, and import previously exported domain data through normal APIs. Do not treat a post-upgrade V2 Raft snapshot or post-upgrade system backup as an older-daemon restore artifact.
 - A downgrade loses the v0.20 retained idempotency ledger. Do not automatically retry unresolved v0.20 commits after downgrade; reconcile their original commit outcome first to avoid duplicate graph effects.
 
+## Graceful daemon shutdown
+
+On graceful shutdown, the daemon closes its health listener (if configured)
+and rejects new read-write `BeginTransaction` calls with `Unavailable`. It
+keeps commit admission open for 500 milliseconds so already-open transactions
+can finish staging or reach their home daemon. This is a bounded opportunity,
+not a promise to finish every open transaction.
+
+The daemon then rejects new `CommitTransaction` calls with `Unavailable` and
+waits up to three seconds for admitted commits, including forwarded commits.
+Raft peer messages can still arrive throughout both windows. After the commit
+drain, the daemon cancels semantic dirty-work processing waits and fails
+remaining Raft quorum read barriers closed before draining the gRPC listener.
+This does not stop Raft apply or undo a work claim that was already submitted;
+any committed claim still expires under its normal lease. Strong reads are not
+downgraded to stale reads during shutdown. The two windows do not bound the
+entire daemon shutdown. A lost reply can still leave a commit outcome ambiguous,
+for example after abrupt termination or loss of quorum.
+
+## Resolve an ambiguous graph commit
+
+If `CommitTransaction` times out or loses its reply, persist the original
+`transaction_id`, `idempotency_key`, `space_id`, and `domain_id`. From the same
+principal, call the client gRPC method `TransactionService.GetCommitOutcome`
+with those values. A new authenticated login session for that principal is
+sufficient; the original graph session and transaction home are not needed.
+The principal must still have domain and graph read access.
+
+Use an upgraded, admitted daemon that hosts a replica of the space partition.
+It obtains a fresh quorum ReadIndex from the partition leader, waits for local
+apply, and also requires a fresh system-group barrier for authorization. A
+survivor can answer while the original home is offline if both groups still
+have quorum. A replica with only cached state cannot answer.
+
+- `COMMITTED`: the response contains the exact retained `TransactionCommit`.
+- `UNKNOWN`: no exact, unexpired match was found. This includes an expired key,
+  a key now bound to a different transaction, and commits for which there is no
+  durable receipt. **Do not treat `UNKNOWN` as failure or replay the write
+  based on it.**
+- An RPC error (including no quorum, authorization failure, cancellation, or
+  `UNIMPLEMENTED` on an older daemon) is not an outcome. Another lookup is
+  read-only; nothing here changes commit retries, transactions, delivery, or
+  idempotency retention. There is no automatic CLI/SDK fallback.
+
 ## Existing pinned-pod split-brain migration warning
 
 If an existing three-pod deployment has already diverged and the application service is pinned to one known-good pod/PVC, keep it pinned until a controlled migration. The fixed raft image does **not** automatically rebalance, merge, or repair divergent old PVC contents.

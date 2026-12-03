@@ -20,6 +20,8 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 - Repository backup prechecks now wait within the configured convergence deadline for missing Raft quorum-read evidence and report the affected groups. Capture still requires fresh post-quiesce barriers and fails closed if any are unverified (#415).
 - Clustered client forwarding activates after authoritative system Raft metadata and partition startup are ready, without restarting the daemon. Lexical and hybrid search and lexical index status return `Unavailable` if they require a remote leader but cannot be routed, rather than reading the follower's local projection (#422).
+- Graceful daemon shutdown keeps Raft RPCs available briefly for in-flight graph commits and releases pending proposal waiters when their Raft group stops (#429).
+- After draining graph commits, the daemon closes Raft quorum read barriers before gRPC transport shutdown so incomplete reads fail closed instead of waiting for peer messages that can no longer arrive (#431).
 
 ### Compatibility
 
