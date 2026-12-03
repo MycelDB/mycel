@@ -62,6 +62,7 @@ const (
 	mutationReserveClaim     mutationKind = "reserve_claim"
 	mutationBindClaim        mutationKind = "bind_claim"
 	mutationReleaseClaim     mutationKind = "release_claim"
+	mutationReconcileClaim   mutationKind = "reconcile_claim"
 	mutationMarkUnresolved   mutationKind = "mark_unresolved"
 	mutationAcknowledgeFence mutationKind = "acknowledge_fence"
 )
@@ -80,6 +81,7 @@ type mutation struct {
 	Reason         string                `json:"reason,omitempty"`
 	Claim          *model.UsageClaim     `json:"claim,omitempty"`
 	ClaimID        model.UsageClaimID    `json:"claim_id,omitempty"`
+	ClaimState     model.ClaimState      `json:"claim_state,omitempty"`
 	PartitionFence uint64                `json:"partition_fence,omitempty"`
 }
 
@@ -315,6 +317,21 @@ func (m *Module) BindUsageClaim(ctx context.Context, id model.UsageClaimID, oper
 
 func (m *Module) ReleaseUsageClaim(ctx context.Context, id model.UsageClaimID, operationIdentity string) (model.UsageClaim, error) {
 	if err := m.submit(ctx, mutation{Version: 1, Kind: mutationReleaseClaim, CommandID: commandIdentity(mutationReleaseClaim, operationIdentity), At: time.Now().UTC(), ClaimID: id}); err != nil {
+		return model.UsageClaim{}, err
+	}
+	return m.GetUsageClaim(ctx, id)
+}
+
+func (m *Module) ReconcileUsageClaim(ctx context.Context, id model.UsageClaimID, target model.ClaimState, reason, operationIdentity string) (model.UsageClaim, error) {
+	switch target {
+	case model.ClaimBound, model.ClaimReleased, model.ClaimUnresolved:
+	default:
+		return model.UsageClaim{}, status.Error(codes.InvalidArgument, "usage claim reconciliation target is invalid")
+	}
+	if target == model.ClaimUnresolved && strings.TrimSpace(reason) == "" {
+		return model.UsageClaim{}, status.Error(codes.InvalidArgument, "unresolved usage claim reconciliation requires a diagnostic")
+	}
+	if err := m.submit(ctx, mutation{Version: 1, Kind: mutationReconcileClaim, CommandID: commandIdentity(mutationReconcileClaim, operationIdentity), At: time.Now().UTC(), ClaimID: id, ClaimState: target, Reason: strings.TrimSpace(reason)}); err != nil {
 		return model.UsageClaim{}, err
 	}
 	return m.GetUsageClaim(ctx, id)
@@ -663,6 +680,49 @@ func applyToState(s *state, cmd mutation, nextRevision uint64) error {
 		}
 		claim.State = model.ClaimReleased
 		claim.ReleasedAt = cmd.At
+		claim.UpdatedAt = cmd.At
+		s.Claims[claim.ID] = claim
+	case mutationReconcileClaim:
+		claim, err := mutableClaim(s, cmd.ClaimID)
+		if err != nil {
+			return err
+		}
+		switch cmd.ClaimState {
+		case model.ClaimBound:
+			item, ok := s.Types[claim.EmbeddingTypeID]
+			if !ok || item.StructuralFingerprint != claim.EmbeddingTypeFingerprint {
+				return status.Error(codes.FailedPrecondition, "usage claim embedding type contract is unavailable")
+			}
+			if item.Lifecycle != model.LifecycleActive && item.Lifecycle != model.LifecycleDeprecated {
+				return status.Error(codes.FailedPrecondition, "usage claim cannot be rebound after embedding type retirement")
+			}
+			if claim.State == model.ClaimReleased {
+				return status.Error(codes.FailedPrecondition, "released usage claims cannot be rebound")
+			}
+			claim.State = model.ClaimBound
+			if claim.BoundAt.IsZero() {
+				claim.BoundAt = cmd.At
+			}
+			claim.ReleasedAt = time.Time{}
+			claim.Diagnostic = ""
+			claim.PartitionFence = 0
+			claim.RetirementAcknowledged = false
+		case model.ClaimReleased:
+			claim.State = model.ClaimReleased
+			if claim.ReleasedAt.IsZero() {
+				claim.ReleasedAt = cmd.At
+			}
+			claim.Diagnostic = ""
+		case model.ClaimUnresolved:
+			if strings.TrimSpace(cmd.Reason) == "" {
+				return status.Error(codes.InvalidArgument, "unresolved usage claim reconciliation requires a diagnostic")
+			}
+			claim.State = model.ClaimUnresolved
+			claim.Diagnostic = strings.TrimSpace(cmd.Reason)
+			claim.RetirementAcknowledged = false
+		default:
+			return status.Error(codes.InvalidArgument, "usage claim reconciliation target is invalid")
+		}
 		claim.UpdatedAt = cmd.At
 		s.Claims[claim.ID] = claim
 	case mutationMarkUnresolved:

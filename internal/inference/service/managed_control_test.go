@@ -31,6 +31,34 @@ func createManagedProfileDependencies(t *testing.T, module *Module, scope infere
 	return endpoint, model, capability
 }
 
+func TestInferenceProfileClaimLookupPersistsAuthoritativeTombstone(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	scope := inference.ResourceScope{SpaceID: uuid.NewString(), DomainID: uuid.NewString()}
+	claimID := uuid.NewString()
+	tombstone := catalogmodel.LocalClaimTombstone{UsageClaimID: claimID, EmbeddingTypeID: uuid.NewString(), EmbeddingTypeFingerprint: "type-fingerprint", Root: catalogmodel.ResourceIdentity{ResourceType: "inference_profile_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString(), SpaceID: scope.SpaceID, DomainID: scope.DomainID}}
+	module := newControlPlaneTestModule(t, dataDir)
+	if err := module.RecordAbandonedInferenceProfileClaim(ctx, scope, tombstone, "abandoned-profile-claim"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := module.GetInferenceProfileClaim(ctx, scope, claimID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != catalogmodel.LocalClaimAbandoned || got.Root != tombstone.Root || got.EmbeddingTypeFingerprint != tombstone.EmbeddingTypeFingerprint {
+		t.Fatalf("profile claim tombstone = %+v", got)
+	}
+	restarted := newControlPlaneTestModule(t, dataDir)
+	got, err = restarted.GetInferenceProfileClaim(ctx, scope, claimID)
+	if err != nil || got.State != catalogmodel.LocalClaimAbandoned {
+		t.Fatalf("restarted profile claim tombstone = %+v, %v", got, err)
+	}
+	_, err = restarted.GetInferenceProfileClaim(ctx, inference.ResourceScope{SpaceID: uuid.NewString()}, claimID)
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("cross-scope claim lookup code = %v, want NOT_FOUND (err=%v)", status.Code(err), err)
+	}
+}
+
 func TestManagedInferenceProfileAndBudgetLifecyclePersists(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()

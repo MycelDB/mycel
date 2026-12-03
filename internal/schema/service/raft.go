@@ -61,6 +61,24 @@ func (m *SchemaManager) EnableExperimentalRaft(groups *consensus.MultiGroup, par
 	m.raftPartitionCount = partitionCount
 }
 
+func (m *SchemaManager) EnsureLinearizableRead(ctx context.Context, domainID graph.DomainID) error {
+	if m.raftGroups == nil {
+		return nil
+	}
+	partitionID, err := schemaPartition(domainID, m.raftPartitionCount)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "schema raft partition could not be resolved: %v", err)
+	}
+	group, ok := m.raftGroups.Group(consensus.PartitionGroupID(partitionID))
+	if !ok || group == nil || group.Leader() == 0 {
+		return status.Errorf(codes.Unavailable, "schema raft partition group %d is unavailable", partitionID)
+	}
+	if _, err := group.LinearizableRead(ctx); err != nil {
+		return status.Errorf(codes.Unavailable, "schema raft partition group %d linearizable read is unavailable", partitionID)
+	}
+	return nil
+}
+
 func (m *SchemaManager) buildSchemaPutRaftCommand(value schemaPutRecord, partitionCount uint32, commandID string) (consensus.RaftCommand, error) {
 	payload, err := json.Marshal(value)
 	if err != nil {

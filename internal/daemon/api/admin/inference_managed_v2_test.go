@@ -255,6 +255,42 @@ func TestReplacementInferenceCredentialMetadataOnlyLifecycle(t *testing.T) {
 	}
 }
 
+func TestEmbeddingTypeClaimReconciliationUsesAuthoritativeProfileTombstone(t *testing.T) {
+	ctx := authenticatedContext()
+	service, typeCatalog := newManagedInferenceServiceWithTypeCatalog(t)
+	typeItem, err := typeCatalog.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "profile-reconcile-type", DisplayName: "Profile reconcile type", SpaceID: "fixture/profile-reconcile/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, UnitL2Tolerance: 1e-4}, IdempotencyKey: "profile-reconcile-type"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := domaininference.ResourceScope{SpaceID: uuid.NewString(), DomainID: uuid.NewString()}
+	root := catalogmodel.ResourceIdentity{ResourceType: "inference_profile_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString(), SpaceID: scope.SpaceID, DomainID: scope.DomainID}
+	claim, err := typeCatalog.ReserveUsageClaim(context.Background(), catalogservice.ReserveUsageClaimInput{EmbeddingTypeID: typeItem.ID, OwnerPartitionID: "system:inference-control-plane", Root: root, RootClass: catalogmodel.ClaimRootInferenceProfileVersion, OperationIdentity: "profile-reconcile-reservation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, ok := service.inference.(*inferenceservice.Module)
+	if !ok {
+		t.Fatal("managed inference module is unavailable")
+	}
+	if err := module.RecordAbandonedInferenceProfileClaim(context.Background(), scope, catalogmodel.LocalClaimTombstone{UsageClaimID: string(claim.ID), EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, Root: root}, "record-profile-reconcile-abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := service.ReconcileEmbeddingTypeUsageClaims(ctx, &adminv1.ReconcileEmbeddingTypeUsageClaimsRequest{EmbeddingTypeId: string(typeItem.ID), IdempotencyKey: "reconcile-profile-claim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_SUCCEEDED {
+		t.Fatalf("reconcile operation = %+v", response.GetOperation())
+	}
+	claim, err = typeCatalog.GetUsageClaim(context.Background(), claim.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.State != catalogmodel.ClaimReleased {
+		t.Fatalf("profile claim state = %s, want RELEASED", claim.State)
+	}
+}
+
 func TestReplacementEmbeddingProfileBindsAndReleasesGlobalTypeClaim(t *testing.T) {
 	ctx := authenticatedContext()
 	service, typeCatalog := newManagedInferenceServiceWithTypeCatalog(t)

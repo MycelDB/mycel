@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -118,6 +119,78 @@ func TestEmbeddingDefinitionRejectedCreatePersistsAbandonedTombstoneBeforeReleas
 	tombstone, ok := stored.Catalog.ClaimTombstones[string(claims[0].ID)]
 	if !ok || tombstone.State != catalogmodel.LocalClaimAbandoned {
 		t.Fatalf("abandoned local tombstone = %+v, present=%v", tombstone, ok)
+	}
+}
+
+func TestEmbeddingTypeClaimReconciliationUsesAuthoritativeLocalTombstones(t *testing.T) {
+	ctx := authenticatedContext()
+	service, global, domain, rawScope := newDomainCatalogAPI(t)
+	scope := schemaservice.DomainCatalogScope{SpaceID: rawScope.GetSpaceId(), DomainID: graph.DomainID(uuid.MustParse(rawScope.GetDomainId()))}
+	typeItem, err := global.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "reconcile-type", DisplayName: "Reconcile type", SpaceID: "fixture/reconcile/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, UnitL2Tolerance: 1e-4}, IdempotencyKey: "reconcile-type"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := domain.CreateEmbeddingDefinition(context.Background(), schemaservice.CreateEmbeddingDefinitionInput{Scope: scope, Key: "reconciled", DisplayName: "Reconciled", IdempotencyKey: "reconciled-definition"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionID := definition.VersionID(uuid.NewString())
+	root := catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: string(parent.ID), VersionID: string(versionID), SpaceID: scope.SpaceID, DomainID: scope.DomainID.String()}
+	claim, err := global.ReserveUsageClaim(context.Background(), catalogservice.ReserveUsageClaimInput{EmbeddingTypeID: typeItem.ID, OwnerPartitionID: domain.CatalogOwnerPartitionID(scope.DomainID), Root: root, RootClass: catalogmodel.ClaimRootDefinitionVersion, OperationIdentity: "reconcile-bound-reservation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domain.CreateEmbeddingDefinitionVersion(context.Background(), schemaservice.CreateEmbeddingDefinitionVersionInput{Scope: scope, DefinitionID: parent.ID, ID: versionID, EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, EmbeddingTypeUsageClaimID: string(claim.ID), GenerationMode: definition.GenerationExternal, FieldBindings: []definition.FieldBinding{{OutputName: "text", Source: definition.SourceSelector{ValueKind: definition.SourceDynamicPath, DynamicPath: "payload.text", Cardinality: definition.SourceSingle}}}, DefinitionExpectedETag: parent.ETag, IdempotencyKey: "reconciled-version"}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := service.ReconcileEmbeddingTypeUsageClaims(ctx, &adminv1.ReconcileEmbeddingTypeUsageClaimsRequest{EmbeddingTypeId: string(typeItem.ID), IdempotencyKey: "reconcile-bound"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_SUCCEEDED {
+		t.Fatalf("reconcile operation = %+v", response.GetOperation())
+	}
+	claim, err = global.GetUsageClaim(context.Background(), claim.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.State != catalogmodel.ClaimBound {
+		t.Fatalf("reconciled claim state = %s, want BOUND", claim.State)
+	}
+
+	abandonedRoot := catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: string(parent.ID), VersionID: uuid.NewString(), SpaceID: scope.SpaceID, DomainID: scope.DomainID.String()}
+	abandoned, err := global.ReserveUsageClaim(context.Background(), catalogservice.ReserveUsageClaimInput{EmbeddingTypeID: typeItem.ID, OwnerPartitionID: domain.CatalogOwnerPartitionID(scope.DomainID), Root: abandonedRoot, RootClass: catalogmodel.ClaimRootDefinitionVersion, OperationIdentity: "reconcile-abandoned-reservation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.RecordAbandonedEmbeddingDefinitionClaim(context.Background(), scope, catalogmodel.LocalClaimTombstone{UsageClaimID: string(abandoned.ID), EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, Root: abandonedRoot}, "record-reconcile-abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ReconcileEmbeddingTypeUsageClaims(ctx, &adminv1.ReconcileEmbeddingTypeUsageClaimsRequest{EmbeddingTypeId: string(typeItem.ID), IdempotencyKey: "reconcile-abandoned"}); err != nil {
+		t.Fatal(err)
+	}
+	abandoned, err = global.GetUsageClaim(context.Background(), abandoned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if abandoned.State != catalogmodel.ClaimReleased {
+		t.Fatalf("abandoned claim state = %s, want RELEASED", abandoned.State)
+	}
+
+	missing, err := global.ReserveUsageClaim(context.Background(), catalogservice.ReserveUsageClaimInput{EmbeddingTypeID: typeItem.ID, OwnerPartitionID: "missing-partition", Root: catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString(), SpaceID: scope.SpaceID, DomainID: scope.DomainID.String()}, RootClass: catalogmodel.ClaimRootDefinitionVersion, OperationIdentity: "reconcile-missing-reservation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.ReconcileEmbeddingTypeUsageClaims(ctx, &adminv1.ReconcileEmbeddingTypeUsageClaimsRequest{EmbeddingTypeId: string(typeItem.ID), OwnerPartitionIds: []string{"missing-partition"}, IdempotencyKey: "reconcile-missing"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("missing-root reconciliation code = %v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
+	}
+	missing, err = global.GetUsageClaim(context.Background(), missing.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.State != catalogmodel.ClaimUnresolved || missing.Diagnostic == "" {
+		t.Fatalf("missing-root claim = %+v", missing)
 	}
 }
 

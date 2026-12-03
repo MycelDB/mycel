@@ -56,8 +56,12 @@ Phase 2 is complete under
 The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting
-across restart/snapshot until partition acknowledgements reconcile them. Domain
-catalogs and revision-bound schema apply remain in progress. The replacement
+across restart/snapshot until partition acknowledgements reconcile them. Operator
+reconciliation now verifies linearizable authoritative definition/profile roots,
+repairs lost bind/release acknowledgements from local `BOUND`, `ABANDONED`, and
+`DELETED` evidence, and converts missing or contradictory roots into durable
+`UNRESOLVED` retirement fences. Domain catalogs and revision-bound schema apply
+remain in progress. The replacement
 inference authority now includes system-Raft-replicated endpoint/model/capability,
 immutable capability-bound price-definition versions, profile-version,
 budget-policy-version, and write-only credential resources with

@@ -67,6 +67,10 @@ func TestDomainCatalogDefinitionLifecycleAndClaimTombstone(t *testing.T) {
 	if version.Version != 1 || version.StructuralFingerprint == "" || version.ClaimBindingState != catalogmodel.LocalClaimBound || version.Readiness != catalogmodel.ReadinessReady {
 		t.Fatalf("definition version = %+v", version)
 	}
+	claim, err := manager.GetEmbeddingDefinitionClaim(ctx, scope, version.EmbeddingTypeUsageClaimID)
+	if err != nil || claim.State != catalogmodel.LocalClaimBound || claim.Root.VersionID != string(version.ID) {
+		t.Fatalf("bound definition claim = %+v, %v", claim, err)
+	}
 	activeDefinition, activeVersion, err := manager.ActivateEmbeddingDefinitionVersion(ctx, scope, version.ID, version.ETag, "activate-version")
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +99,10 @@ func TestDomainCatalogDefinitionLifecycleAndClaimTombstone(t *testing.T) {
 	}
 	if deleted.DeleteTime.IsZero() || len(tombstones) != 1 || tombstones[0].UsageClaimID != version.EmbeddingTypeUsageClaimID || tombstones[0].State != catalogmodel.LocalClaimDeleted {
 		t.Fatalf("deleted definition/tombstones = %+v / %+v", deleted, tombstones)
+	}
+	claim, err = manager.GetEmbeddingDefinitionClaim(ctx, scope, version.EmbeddingTypeUsageClaimID)
+	if err != nil || claim.State != catalogmodel.LocalClaimDeleted {
+		t.Fatalf("deleted definition claim = %+v, %v", claim, err)
 	}
 	persisted, err := manager.GetDomainSchema(ctx, scope.DomainID)
 	if err != nil {

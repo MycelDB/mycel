@@ -40,6 +40,7 @@ type ManagedInferenceAuthority interface {
 	ActivateInferenceProfileVersion(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceProfile, domaininference.InferenceProfileVersion, error)
 	SetInferenceProfileVersionLifecycle(context.Context, domaininference.ResourceScope, string, catalogmodel.Lifecycle, string, string) (domaininference.InferenceProfileVersion, error)
 	DeleteInferenceProfile(context.Context, domaininference.ResourceScope, string, string, string) (domaininference.InferenceProfile, []catalogmodel.LocalClaimTombstone, error)
+	GetInferenceProfileClaim(context.Context, domaininference.ResourceScope, string) (catalogmodel.LocalClaimTombstone, error)
 	RecordAbandonedInferenceProfileClaim(context.Context, domaininference.ResourceScope, catalogmodel.LocalClaimTombstone, string) error
 	ListInferenceProfileUsage(context.Context, domaininference.ResourceScope, string, string) ([]catalogmodel.UsageReference, error)
 	CreateInferenceBudgetPolicy(context.Context, daemoninference.CreateInferenceBudgetPolicyInput) (domaininference.InferenceBudgetPolicy, error)
@@ -95,6 +96,7 @@ type DomainCatalogManager interface {
 	ActivateEmbeddingDefinitionVersion(context.Context, schemaservice.DomainCatalogScope, definition.VersionID, string, string) (definition.Definition, definition.Version, error)
 	SetEmbeddingDefinitionVersionLifecycle(context.Context, schemaservice.DomainCatalogScope, definition.VersionID, catalogmodel.Lifecycle, string, string) (definition.Version, error)
 	DeleteEmbeddingDefinition(context.Context, schemaservice.DomainCatalogScope, definition.ID, string, string) (definition.Definition, []catalogmodel.LocalClaimTombstone, error)
+	GetEmbeddingDefinitionClaim(context.Context, schemaservice.DomainCatalogScope, string) (catalogmodel.LocalClaimTombstone, error)
 	RecordAbandonedEmbeddingDefinitionClaim(context.Context, schemaservice.DomainCatalogScope, catalogmodel.LocalClaimTombstone, string) error
 	ListEmbeddingDefinitionUsage(context.Context, schemaservice.DomainCatalogScope, definition.ID, definition.VersionID) ([]catalogmodel.UsageReference, error)
 	CatalogOwnerPartitionID(graph.DomainID) string

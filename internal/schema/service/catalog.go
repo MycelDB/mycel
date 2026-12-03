@@ -491,6 +491,39 @@ func (m *SchemaManager) ClearEmbeddingDefinitionActiveVersion(ctx context.Contex
 	return m.GetEmbeddingDefinition(ctx, scope, id)
 }
 
+func (m *SchemaManager) GetEmbeddingDefinitionClaim(ctx context.Context, scope DomainCatalogScope, claimID string) (catalogmodel.LocalClaimTombstone, error) {
+	if err := validateDomainCatalogScope(scope); err != nil {
+		return catalogmodel.LocalClaimTombstone{}, err
+	}
+	claimID = strings.TrimSpace(claimID)
+	if claimID == "" {
+		return catalogmodel.LocalClaimTombstone{}, status.Error(codes.InvalidArgument, "usage claim id is required")
+	}
+	if err := m.EnsureLinearizableRead(ctx, scope.DomainID); err != nil {
+		return catalogmodel.LocalClaimTombstone{}, err
+	}
+	value, err := m.store.GetDomainSchema(ctx, scope.DomainID)
+	if errors.Is(err, schema.ErrNotFound) {
+		return catalogmodel.LocalClaimTombstone{}, status.Error(codes.NotFound, "embedding definition usage claim root not found")
+	}
+	if err != nil {
+		return catalogmodel.LocalClaimTombstone{}, err
+	}
+	if tombstone, ok := value.Catalog.ClaimTombstones[claimID]; ok {
+		if tombstone.Root.SpaceID != strings.TrimSpace(scope.SpaceID) || tombstone.Root.DomainID != scope.DomainID.String() {
+			return catalogmodel.LocalClaimTombstone{}, status.Error(codes.NotFound, "embedding definition usage claim root not found")
+		}
+		return tombstone, nil
+	}
+	for _, version := range value.Catalog.EmbeddingDefinitionVersions {
+		if version.EmbeddingTypeUsageClaimID != claimID || version.SpaceID != strings.TrimSpace(scope.SpaceID) || version.DomainID != scope.DomainID.String() {
+			continue
+		}
+		return catalogmodel.LocalClaimTombstone{UsageClaimID: claimID, EmbeddingTypeID: version.EmbeddingTypeID, EmbeddingTypeFingerprint: version.EmbeddingTypeFingerprint, Root: catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: string(version.DefinitionID), VersionID: string(version.ID), SpaceID: version.SpaceID, DomainID: version.DomainID}, State: version.ClaimBindingState, CreateTime: version.CreateTime, UpdateTime: version.UpdateTime}, nil
+	}
+	return catalogmodel.LocalClaimTombstone{}, status.Error(codes.NotFound, "embedding definition usage claim root not found")
+}
+
 func (m *SchemaManager) RecordAbandonedEmbeddingDefinitionClaim(ctx context.Context, scope DomainCatalogScope, tombstone catalogmodel.LocalClaimTombstone, idempotencyKey string) error {
 	if strings.TrimSpace(tombstone.UsageClaimID) == "" || strings.TrimSpace(tombstone.EmbeddingTypeID) == "" || strings.TrimSpace(tombstone.EmbeddingTypeFingerprint) == "" {
 		return status.Error(codes.InvalidArgument, "abandoned claim tombstone identities are required")

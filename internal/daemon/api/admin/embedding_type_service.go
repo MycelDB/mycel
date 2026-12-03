@@ -14,7 +14,10 @@ import (
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
+	graph "github.com/myceldb/mycel/internal/graph/model"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
+	domaininference "github.com/myceldb/mycel/internal/inference/model"
+	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -232,6 +235,10 @@ func (s *AdminInferenceService) ReconcileEmbeddingTypeUsageClaims(ctx context.Co
 	if _, err := s.requireInferenceCapability(ctx, capEmbeddingTypeManage, principalservice.AccessScope{Type: "system"}); err != nil {
 		return nil, err
 	}
+	idempotencyKey := strings.TrimSpace(req.GetIdempotencyKey())
+	if idempotencyKey == "" {
+		return nil, status.Error(codes.InvalidArgument, "idempotency_key is required")
+	}
 	catalog, err := s.requireEmbeddingTypeCatalog()
 	if err != nil {
 		return nil, err
@@ -246,17 +253,89 @@ func (s *AdminInferenceService) ReconcileEmbeddingTypeUsageClaims(ctx context.Co
 	}
 	partitionFilter := map[string]bool{}
 	for _, partitionID := range req.GetOwnerPartitionIds() {
-		partitionFilter[strings.TrimSpace(partitionID)] = true
+		if partitionID = strings.TrimSpace(partitionID); partitionID != "" {
+			partitionFilter[partitionID] = true
+		}
 	}
+	blocked := false
 	for _, claim := range claims {
 		if len(partitionFilter) > 0 && !partitionFilter[claim.OwnerPartitionID] {
 			continue
 		}
-		if claim.State == catalogmodel.ClaimUnresolved {
-			return nil, status.Error(codes.FailedPrecondition, "embedding type usage claim reconciliation remains blocked")
+		target, diagnostic := s.reconcileEmbeddingTypeUsageClaimRoot(ctx, item, claim)
+		if target == catalogmodel.ClaimUnresolved {
+			blocked = true
+		}
+		if claim.State == target && (target != catalogmodel.ClaimUnresolved || claim.Diagnostic == diagnostic) {
+			continue
+		}
+		operationIdentity := strings.Join([]string{idempotencyKey, string(claim.ID), string(target)}, ":")
+		if _, err := catalog.ReconcileUsageClaim(ctx, claim.ID, target, diagnostic, operationIdentity); err != nil {
+			return nil, err
 		}
 	}
-	return &adminv1.ReconcileEmbeddingTypeUsageClaimsResponse{Operation: completedEmbeddingTypeOperation("embedding_type.reconcile_claims", item, req.GetIdempotencyKey())}, nil
+	if blocked {
+		return nil, status.Error(codes.FailedPrecondition, "embedding type usage claim reconciliation remains blocked")
+	}
+	item, err = catalog.GetEmbeddingType(ctx, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &adminv1.ReconcileEmbeddingTypeUsageClaimsResponse{Operation: completedEmbeddingTypeOperation("embedding_type.reconcile_claims", item, idempotencyKey)}, nil
+}
+
+func (s *AdminInferenceService) reconcileEmbeddingTypeUsageClaimRoot(ctx context.Context, item catalogmodel.EmbeddingType, claim catalogmodel.UsageClaim) (catalogmodel.ClaimState, string) {
+	local, err := s.getLocalEmbeddingTypeUsageClaim(ctx, claim)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return catalogmodel.ClaimUnresolved, "authoritative usage claim root is missing"
+		}
+		return catalogmodel.ClaimUnresolved, "authoritative usage claim root could not be verified"
+	}
+	if local.UsageClaimID != string(claim.ID) || local.EmbeddingTypeID != string(claim.EmbeddingTypeID) || local.EmbeddingTypeFingerprint != claim.EmbeddingTypeFingerprint || local.Root != claim.Root {
+		return catalogmodel.ClaimUnresolved, "authoritative usage claim root does not match the global claim"
+	}
+	switch local.State {
+	case catalogmodel.LocalClaimBound:
+		if claim.State == catalogmodel.ClaimReleased {
+			return catalogmodel.ClaimUnresolved, "global usage claim was released while its authoritative root remains bound"
+		}
+		if item.Lifecycle != catalogmodel.LifecycleActive && item.Lifecycle != catalogmodel.LifecycleDeprecated {
+			return catalogmodel.ClaimUnresolved, "authoritative usage claim root remains bound after embedding type retirement"
+		}
+		return catalogmodel.ClaimBound, ""
+	case catalogmodel.LocalClaimAbandoned, catalogmodel.LocalClaimDeleted:
+		return catalogmodel.ClaimReleased, ""
+	default:
+		return catalogmodel.ClaimUnresolved, "authoritative usage claim root has an invalid state"
+	}
+}
+
+func (s *AdminInferenceService) getLocalEmbeddingTypeUsageClaim(ctx context.Context, claim catalogmodel.UsageClaim) (catalogmodel.LocalClaimTombstone, error) {
+	switch claim.RootClass {
+	case catalogmodel.ClaimRootDefinitionVersion:
+		if claim.Root.ResourceType != "embedding_definition_version" || s.domainCatalog == nil {
+			return catalogmodel.LocalClaimTombstone{}, status.Error(codes.FailedPrecondition, "embedding definition claim authority is unavailable")
+		}
+		domainID, err := uuid.Parse(strings.TrimSpace(claim.Root.DomainID))
+		if err != nil || strings.TrimSpace(claim.Root.SpaceID) == "" {
+			return catalogmodel.LocalClaimTombstone{}, status.Error(codes.FailedPrecondition, "embedding definition claim scope is invalid")
+		}
+		return s.domainCatalog.GetEmbeddingDefinitionClaim(ctx, schemaservice.DomainCatalogScope{SpaceID: claim.Root.SpaceID, DomainID: graph.DomainID(domainID)}, string(claim.ID))
+	case catalogmodel.ClaimRootInferenceProfileVersion:
+		if claim.Root.ResourceType != "inference_profile_version" {
+			return catalogmodel.LocalClaimTombstone{}, status.Error(codes.FailedPrecondition, "inference profile claim root is invalid")
+		}
+		authority, ok := s.inference.(interface {
+			GetInferenceProfileClaim(context.Context, domaininference.ResourceScope, string) (catalogmodel.LocalClaimTombstone, error)
+		})
+		if !ok || authority == nil {
+			return catalogmodel.LocalClaimTombstone{}, status.Error(codes.FailedPrecondition, "inference profile claim authority is unavailable")
+		}
+		return authority.GetInferenceProfileClaim(ctx, domaininference.ResourceScope{SpaceID: claim.Root.SpaceID, DomainID: claim.Root.DomainID}, string(claim.ID))
+	default:
+		return catalogmodel.LocalClaimTombstone{}, status.Error(codes.FailedPrecondition, "usage claim root reconciliation is unsupported")
+	}
 }
 
 func (s *AdminInferenceService) requireEmbeddingTypeCatalog() (*catalogservice.Module, error) {

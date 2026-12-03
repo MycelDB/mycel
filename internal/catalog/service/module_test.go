@@ -164,6 +164,69 @@ func TestRetirementOperationSurvivesRestartAndLostAcknowledgement(t *testing.T) 
 	}
 }
 
+func TestUsageClaimReconciliationRecoversAuthoritativeLocalState(t *testing.T) {
+	ctx := context.Background()
+	module := newTestModule(t)
+	created, err := module.CreateEmbeddingType(ctx, typeInput("claim-reconciliation", "space-a", 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := module.ReserveUsageClaim(ctx, ReserveUsageClaimInput{EmbeddingTypeID: created.ID, OwnerPartitionID: "partition-1", Root: model.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString(), DomainID: uuid.NewString()}, RootClass: model.ClaimRootDefinitionVersion, OperationIdentity: "reconcile-reserve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := module.ReconcileUsageClaim(ctx, claim.ID, model.ClaimUnresolved, "partition response was ambiguous", "reconcile-unresolved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unresolved.State != model.ClaimUnresolved || unresolved.Diagnostic == "" {
+		t.Fatalf("unresolved claim = %+v", unresolved)
+	}
+	bound, err := module.ReconcileUsageClaim(ctx, claim.ID, model.ClaimBound, "", "reconcile-bound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.State != model.ClaimBound || bound.Diagnostic != "" || bound.RetirementAcknowledged || bound.PartitionFence != 0 {
+		t.Fatalf("bound reconciliation = %+v", bound)
+	}
+	deprecated, err := module.DeprecateEmbeddingType(ctx, created.ID, created.ETag, "migration", "reconcile-deprecate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, waiting, err := module.RequestRetireEmbeddingType(ctx, created.ID, deprecated.ETag, "reconcile-retire")
+	if err != nil || waiting.State != model.CatalogOperationWaitingForConfirmation {
+		t.Fatalf("retirement before release = %+v, %v", waiting, err)
+	}
+	released, err := module.ReconcileUsageClaim(ctx, claim.ID, model.ClaimReleased, "", "reconcile-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.State != model.ClaimReleased || released.ReleasedAt.IsZero() {
+		t.Fatalf("released reconciliation = %+v", released)
+	}
+	retired, err := module.GetEmbeddingType(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := module.GetCatalogOperation(ctx, waiting.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retired.Lifecycle != model.LifecycleRetired || operation.State != model.CatalogOperationSucceeded {
+		t.Fatalf("retirement after release = type %+v operation %+v", retired, operation)
+	}
+	unresolvedAgain, err := module.ReconcileUsageClaim(ctx, claim.ID, model.ClaimUnresolved, "authoritative root remains bound", "reconcile-released-mismatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unresolvedAgain.State != model.ClaimUnresolved || unresolvedAgain.Diagnostic == "" {
+		t.Fatalf("released-to-unresolved reconciliation = %+v", unresolvedAgain)
+	}
+	if _, err := module.DeleteEmbeddingType(ctx, created.ID, retired.ETag, "delete-after-unresolved"); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unresolved claim did not restore deletion fence: code=%v err=%v", status.Code(err), err)
+	}
+}
+
 func TestCreateEmbeddingTypeIdempotencyReplaysOriginalIdentity(t *testing.T) {
 	ctx := context.Background()
 	module := newTestModule(t)

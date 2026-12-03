@@ -213,6 +213,34 @@ func (m *Module) DeleteInferenceProfile(ctx context.Context, scope inference.Res
 	return profile, tombstones, nil
 }
 
+func (m *Module) GetInferenceProfileClaim(ctx context.Context, scope inference.ResourceScope, claimID string) (catalogmodel.LocalClaimTombstone, error) {
+	if err := validateInferenceScope(scope); err != nil {
+		return catalogmodel.LocalClaimTombstone{}, err
+	}
+	claimID = strings.TrimSpace(claimID)
+	if claimID == "" {
+		return catalogmodel.LocalClaimTombstone{}, status.Error(codes.InvalidArgument, "usage claim id is required")
+	}
+	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+		return catalogmodel.LocalClaimTombstone{}, err
+	}
+	m.controlMu.RLock()
+	defer m.controlMu.RUnlock()
+	if tombstone, ok := m.controlState.ClaimTombstones[claimID]; ok {
+		if tombstone.Root.SpaceID != scope.SpaceID || tombstone.Root.DomainID != scope.DomainID {
+			return catalogmodel.LocalClaimTombstone{}, status.Error(codes.NotFound, "inference profile usage claim root not found")
+		}
+		return tombstone, nil
+	}
+	for _, version := range m.controlState.ProfileVersions {
+		if version.EmbeddingTypeUsageClaimID != claimID || version.Scope != scope {
+			continue
+		}
+		return catalogmodel.LocalClaimTombstone{UsageClaimID: claimID, EmbeddingTypeID: version.EmbeddingTypeID, EmbeddingTypeFingerprint: version.EmbeddingTypeFingerprint, Root: catalogmodel.ResourceIdentity{ResourceType: "inference_profile_version", ResourceID: version.ProfileID, VersionID: version.ID, SpaceID: version.Scope.SpaceID, DomainID: version.Scope.DomainID}, State: catalogmodel.LocalClaimBound, CreateTime: version.CreateTime, UpdateTime: version.UpdateTime}, nil
+	}
+	return catalogmodel.LocalClaimTombstone{}, status.Error(codes.NotFound, "inference profile usage claim root not found")
+}
+
 func (m *Module) RecordAbandonedInferenceProfileClaim(ctx context.Context, scope inference.ResourceScope, tombstone catalogmodel.LocalClaimTombstone, idempotencyKey string) error {
 	tombstone.State = catalogmodel.LocalClaimAbandoned
 	if tombstone.CreateTime.IsZero() {
