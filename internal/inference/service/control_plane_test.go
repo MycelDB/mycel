@@ -101,6 +101,59 @@ func TestInferenceControlPlaneCatalogLifecycleAndPersistence(t *testing.T) {
 	_ = model
 }
 
+func TestInferenceControlPlaneRejectsStaleCatalogRootETagWithoutPartialVersion(t *testing.T) {
+	ctx := context.Background()
+	module := newControlPlaneTestModule(t, t.TempDir())
+	scope := inference.ResourceScope{}
+	root, initial, err := module.CreateInferenceCatalogResource(ctx, endpointCatalogInput(scope, "stale-etag"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := module.CreateInferenceCatalogVersion(ctx, CreateInferenceCatalogVersionInput{
+		Kind:           inference.CatalogResourceEndpoint,
+		ResourceID:     root.ID,
+		Scope:          scope,
+		ExpectedETag:   root.ETag,
+		IdempotencyKey: "stale-etag:v2",
+		Endpoint: &inference.EndpointVersionContract{
+			ConnectorType:       "openai-compatible",
+			EndpointURL:         "https://inference-2.example.test/v1",
+			NetworkClass:        "PUBLIC_INTERNET",
+			PrivacyClass:        "THIRD_PARTY",
+			CredentialAuthTypes: []string{"BEARER"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := module.ActivateInferenceCatalogVersion(ctx, scope, second.ID, second.ETag, "stale-etag:activate-v2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := module.CreateInferenceCatalogVersion(ctx, CreateInferenceCatalogVersionInput{
+		Kind:           inference.CatalogResourceEndpoint,
+		ResourceID:     root.ID,
+		Scope:          scope,
+		ExpectedETag:   root.ETag,
+		IdempotencyKey: "stale-etag:v3",
+		Endpoint: &inference.EndpointVersionContract{
+			ConnectorType:       "openai-compatible",
+			EndpointURL:         "https://inference-3.example.test/v1",
+			NetworkClass:        "PUBLIC_INTERNET",
+			PrivacyClass:        "THIRD_PARTY",
+			CredentialAuthTypes: []string{"BEARER"},
+		},
+	}); status.Code(err) != codes.Aborted {
+		t.Fatalf("stale catalog root etag code = %v, want ABORTED (err=%v)", status.Code(err), err)
+	}
+	versions, err := module.ListInferenceCatalogVersions(ctx, scope, inference.CatalogResourceEndpoint, root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 2 || versions[0].ID != initial.ID || versions[1].ID != second.ID {
+		t.Fatalf("catalog versions after stale write = %+v", versions)
+	}
+}
+
 func TestInferenceControlPlaneIdempotencyAndSecretParameterRejection(t *testing.T) {
 	ctx := context.Background()
 	module := newControlPlaneTestModule(t, t.TempDir())

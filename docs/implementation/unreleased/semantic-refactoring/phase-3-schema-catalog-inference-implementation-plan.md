@@ -238,8 +238,13 @@ preconditions. Model drafts carry only an exact server contract-source version
 and editable provider metadata; Rust installs model kind, embedding-type evidence,
 preprocessing/output contracts, and fingerprints. TypeScript receives no etags
 or fingerprints, sensitive parameter values are scrubbed, and version, token
-limit, and integer-micros values remain decimal strings. Executable Lab scenario
-drivers and cross-repository exit evidence remain pending.
+limit, and integer-micros values remain decimal strings. Lab now provides
+allowlisted non-destructive drivers for `SR-CATALOG-001`,
+`SR-CATALOG-RECOVERY-001`, `SR-INFERENCE-MIGRATION-001`, and
+`SR-CLIENT-OPERABILITY-001`. The drivers bind exact source revisions, optionally
+require clean trees, record command-output digests and completed checks, and fail
+closed when forbidden artifact tokens appear. Cross-repository exit evidence
+and review remain pending.
 
 Go and Rust SDKs:
 

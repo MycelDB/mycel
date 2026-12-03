@@ -97,6 +97,58 @@ func TestLegacyInferenceMigrationAutoDiscoversSpaceScopedAliasBlockers(t *testin
 	}
 }
 
+func TestLegacyInferenceMigrationBlocksSecretsAndCredentialsWithoutPartialWrites(t *testing.T) {
+	ctx := context.Background()
+	module := newControlPlaneTestModule(t, t.TempDir())
+	endpoint, err := module.GlobalManager().UpsertEndpoint(ctx, inference.Endpoint{
+		Key:           "legacy-secret-endpoint",
+		ConnectorType: inference.ConnectorOpenAICompatible,
+		NetworkClass:  inference.NetworkClassPublicInternet,
+		PrivacyClass:  inference.PrivacyClassThirdParty,
+		Operations:    []inference.Operation{inference.OperationChat},
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := module.GlobalManager().UpsertSecret(ctx, inference.Secret{
+		OwnerType:    inference.CredentialOwnerSystem,
+		OwnerID:      "system",
+		Kind:         "inline_encrypted",
+		Ciphertext:   &inference.EncryptedSecretPayload{Algorithm: "MYCEL-ENVELOPE-V1", CipherB64: "cipher"},
+		SecretSuffix: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := module.GlobalManager().UpsertCredential(ctx, inference.Credential{
+		Key:        "legacy-secret-credential",
+		EndpointID: endpoint.ID,
+		OwnerType:  inference.CredentialOwnerSystem,
+		OwnerID:    "system",
+		AuthType:   inference.CredentialAuthAPIKey,
+		SecretID:   secret.ID,
+		Status:     inference.CredentialStatusActive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := module.MigrateLegacyInferenceResources(ctx, nil)
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("secret migration code=%v, want FAILED_PRECONDITION (err=%v)", status.Code(err), err)
+	}
+	blockers := map[string]string{}
+	for _, blocker := range report.Blockers {
+		blockers[blocker.ResourceType] = blocker.ResourceID
+	}
+	if blockers["secret"] != secret.ID.String() || blockers["credential"] != credential.ID.String() {
+		t.Fatalf("secret migration blockers=%+v", report.Blockers)
+	}
+	if revision, revisionErr := module.InferenceControlPlaneRevision(ctx); revisionErr != nil || revision != 0 {
+		t.Fatalf("partial secret migration revision=%d err=%v", revision, revisionErr)
+	}
+}
+
 func TestLegacyInferenceMigrationFailsClosedBeforePartialWrites(t *testing.T) {
 	ctx := context.Background()
 	module := newControlPlaneTestModule(t, t.TempDir())
