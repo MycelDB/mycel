@@ -173,6 +173,20 @@ qualified for transition to 3F under
 
 ### Tranche 3F — SDKs, Console and Lab
 
+Status: in progress. The API/descriptor audit is green against the Phase 3 target
+service registry; no generated contract change was required. Go and Rust now
+provide shared lifecycle/etag helpers, request-preserving pagination across the
+replacement catalogs, schema plan handles, effective-capability views,
+reconnectable inference-attempt and long-running-operation cursor models, and
+write-only managed credential helpers. The Phase 3 API intentionally exposes
+usage claims through bounded pagination and returns operation cursors from owning
+RPCs; it does not define a standalone claim-watch or common-operation-watch
+service in this tranche. Console now has a capability-gated replacement control
+plane overview plus write-only create/rotate forms and authoritative attempt
+diagnostics. Lab has a non-destructive client-operability/recovery/migration
+contract matrix. Full catalog/analyzer/schema lifecycle controls, executable Lab
+scenario drivers, and cross-repository exit evidence remain pending.
+
 Go and Rust SDKs:
 
 - lifecycle helpers for types, definitions, analyzers and inference resources;
