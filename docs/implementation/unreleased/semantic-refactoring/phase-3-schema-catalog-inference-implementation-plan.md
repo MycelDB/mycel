@@ -202,9 +202,15 @@ management now also covers parent/version creation, exact
 embedding-type claim identities, dynamic/stable source bindings, managed/query
 profile and budget dependencies, parameter values, activation,
 deprecation/reactivation, retirement, deletion, diagnostics, and usage references.
-Remaining managed inference profile, budget, grant, and policy lifecycle controls,
-executable Lab scenario drivers, and cross-repository exit evidence remain
-pending.
+Managed inference-profile management now also covers parent/version creation,
+server-copied immutable model preprocessing/output contracts, operation and usage
+modes, exact route targets and credentials, privacy requirements, embedding-type
+claims, budget dependencies, parameter definitions/defaults, activation,
+deprecation/reactivation, retirement, deletion, diagnostics, dependencies, and
+usage references. Tauri never accepts model fingerprints or profile etags from
+TypeScript. Remaining managed inference budget, grant, policy, and catalog
+lifecycle controls, executable Lab scenario drivers, and cross-repository exit
+evidence remain pending.
 
 Go and Rust SDKs:
 

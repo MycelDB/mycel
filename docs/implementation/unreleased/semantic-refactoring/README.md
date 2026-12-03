@@ -30,7 +30,7 @@ reopen Gates 1–12.
 | Phase 3 schema, catalogs and inference control plane | In progress | [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md) defines the API, global claim authority, domain catalogs, schema planning, managed inference, SDK, Console and Lab tranches |
 | Phase 3D schema planning and distributed backfills | Qualified | [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md) records split-leader claim reconciliation, retirement fences, leased worker failover, crash/reclaim, canonical node/edge promotion and restart evidence |
 | Phase 3E managed inference control plane | Qualified | [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md) records scheduled attempt reconciliation, provider lost-response handling, deterministic failover, watch resume, restart and fail-closed legacy migration evidence |
-| Phase 3F SDK, Console and Lab clients | In progress | Go/Rust lifecycle, opaque-etag, pagination, schema-plan, capability, cursor and write-only credential helpers are implemented; Console exposes a capability-gated replacement overview, secret-safe credential forms, managed schema validate/plan/review/apply, and complete embedding-type, embedding-definition, and analyzer lifecycle controls. Remaining managed inference profile/budget/authorization controllers plus executable Lab scenarios remain pending. |
+| Phase 3F SDK, Console and Lab clients | In progress | Go/Rust lifecycle, opaque-etag, pagination, schema-plan, capability, cursor and write-only credential helpers are implemented; Console exposes a capability-gated replacement overview, secret-safe credential forms, managed schema validate/plan/review/apply, and complete embedding-type, embedding-definition, analyzer, and inference-profile lifecycle controls. Remaining managed inference budget/authorization/catalog controllers plus executable Lab scenarios remain pending. |
 
 ## Baseline rules
 
@@ -147,9 +147,14 @@ read server resources and publishes revisions as decimal strings.
 Embedding-definition management now covers exact embedding-type selection,
 source bindings, managed/query profile and budget dependencies, parameter values,
 active-version selection, lifecycle operations, usage references, and the durable
-usage-claim identity without exposing etags or structural fingerprints. Remaining
-managed inference profile/budget/authorization lifecycle controllers, executable
-Lab drivers, and the full cross-repository Phase 3 exit review remain in progress.
+usage-claim identity without exposing etags or structural fingerprints. Managed
+inference-profile management now covers parent/version creation, exact immutable
+model preprocessing/output contracts copied inside Rust, route and credential
+selection, privacy requirements, embedding-type claims, budget dependencies,
+default parameters, activation, lifecycle operations, deletion, diagnostics,
+dependency rendering, and usage references. Remaining managed inference budget,
+authorization, and catalog lifecycle controllers, executable Lab drivers, and the
+full cross-repository Phase 3 exit review remain in progress.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated
