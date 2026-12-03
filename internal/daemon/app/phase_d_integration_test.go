@@ -254,6 +254,101 @@ func TestPhaseDSchemaPlanStaleReplayFailoverAndRestart(t *testing.T) {
 	}
 }
 
+func TestPhaseDSchemaBackfillLeaseFailoverReclaimAndRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	cluster := newPhaseDIntegrationCluster(t, 1)
+	cluster.start(ctx, t)
+	defer cluster.close()
+	cluster.waitForLeaders(ctx, t)
+
+	created, err := cluster.nodes[1].space.CreateSpaceWithResult(ctx, spaceservice.CreateSpaceInput{Name: "schema backfill lease", OwnerPrincipalID: identity.PrincipalID(uuid.NewString())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaceID := created.Space.SpaceID.String()
+	domainID := created.Domain.ID
+	cluster.waitForSpace(ctx, t, spaceID)
+	leader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[leader].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
+		t.Fatal(err)
+	}
+	cluster.waitForSchema(ctx, t, domainID)
+	plannedSource := fmt.Sprintf("schema \"phase-d\" version \"v2\" mode strict domain %s\nnode Person {\n  firstName: string required\n  summary?: string promote properties.summary backfill\n}", domainID)
+	base := uint64(1)
+	plan, err := cluster.nodes[leader].schema.PlanSchema(ctx, domainID, plannedSource, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "phase-d-backfill-plan"); err != nil {
+		t.Fatal(err)
+	}
+	scope := schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}
+	actions, err := cluster.nodes[leader].schema.ListSchemaBackfillActions(ctx, scope, schemamodel.SchemaBackfillPending)
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("pending backfills=%+v err=%v", actions, err)
+	}
+	first, err := cluster.nodes[leader].schema.AcquireSchemaBackfillAction(ctx, schemaservice.AcquireSchemaBackfillInput{Scope: scope, ID: actions[0].ID, WorkerID: "worker-a", LeaseDuration: 5 * time.Second, IdempotencyKey: "phase-d-lease-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, node := range cluster.nodes {
+			value, _, _, err := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+			item := value.Catalog.BackfillActions[first.ID]
+			if err != nil || item.LeaseGeneration != 1 || item.LeaseOwner != "worker-a" {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("first lease did not converge: %v", err)
+	}
+
+	nextLeader := leader%3 + 1
+	leader = promoteClusteredLexicalNodeForTest(t, ctx, cluster, spaceID, leader, nextLeader)
+	if _, err := cluster.nodes[leader].schema.AcquireSchemaBackfillAction(ctx, schemaservice.AcquireSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-b", LeaseDuration: 5 * time.Second, IdempotencyKey: "phase-d-lease-b-early"}); status.Code(err) != codes.Aborted {
+		t.Fatalf("early failover acquire error=%v, want ABORTED", err)
+	}
+	if delay := time.Until(first.LeaseExpireTime.Add(100 * time.Millisecond)); delay > 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(delay):
+		}
+	}
+	second, err := cluster.nodes[leader].schema.AcquireSchemaBackfillAction(ctx, schemaservice.AcquireSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-b", LeaseDuration: 5 * time.Second, IdempotencyKey: "phase-d-lease-b-reclaim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.LeaseGeneration != 2 || second.LeaseOwner != "worker-b" {
+		t.Fatalf("reclaimed lease=%+v", second)
+	}
+	if _, err := cluster.nodes[leader].schema.CheckpointSchemaBackfillAction(ctx, schemaservice.CheckpointSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-a", ExpectedLeaseGeneration: first.LeaseGeneration, LeaseDuration: 5 * time.Second, Checkpoint: "stale", IdempotencyKey: "phase-d-stale-worker"}); status.Code(err) != codes.Aborted {
+		t.Fatalf("stale worker checkpoint error=%v, want ABORTED", err)
+	}
+	completed, err := cluster.nodes[leader].schema.CompleteSchemaBackfillAction(ctx, schemaservice.FinishSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-b", ExpectedLeaseGeneration: second.LeaseGeneration, Checkpoint: "complete", ProcessedCount: 11, IdempotencyKey: "phase-d-complete-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.State != schemamodel.SchemaBackfillComplete || completed.ProcessedCount != 11 {
+		t.Fatalf("completed=%+v", completed)
+	}
+
+	cluster.restart(ctx, t)
+	cluster.waitForLeaders(ctx, t)
+	cluster.waitForSpace(ctx, t, spaceID)
+	cluster.waitForSchema(ctx, t, domainID)
+	leader = cluster.leaderForSpace(ctx, t, spaceID)
+	restored, err := cluster.nodes[leader].schema.GetSchemaBackfillAction(ctx, scope, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.State != schemamodel.SchemaBackfillComplete || restored.LeaseGeneration != 2 || restored.ProcessedCount != 11 || restored.LeaseOwner != "" {
+		t.Fatalf("restored backfill=%+v", restored)
+	}
+}
+
 func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

@@ -113,9 +113,16 @@ Implementation status: exact default resolution and apply-time fingerprint
 revalidation, affected-index compilation, schema-issued definition/version claims,
 atomic local `BOUND` evidence, durable `ABANDONED` cleanup, dynamic-field promotion,
 and resumable embedding/dynamic backfill records are implemented. Managed schema
-directives are fenced from direct compatibility writes. Remaining 3D work is
-broader distributed scheduling, failover and ambiguity qualification rather than
-provider or physical-index execution inside schema apply.
+directives are fenced from direct compatibility writes. Backfill records now use
+bounded owner/generation leases, heartbeats, retry fencing and idempotent progress;
+a daemon worker reclaims expired work and executes dynamic-field canonicalization
+through ordinary graph transactions. Automatic claim reconciliation repairs
+`BOUND`/release acknowledgement loss and persists verified contradictions as
+`UNRESOLVED`. Multi-node tests cover lease convergence, partition-leader failover,
+stale-worker rejection, reclaim, completion and restart. Schema-issued embedding
+backfills intentionally remain pending until the Phase 4 physical executor exists;
+remaining 3D work is broader operational qualification, not provider work inside
+schema apply.
 
 ### Tranche 3E — Managed inference control plane
 

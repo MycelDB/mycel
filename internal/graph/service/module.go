@@ -1264,6 +1264,41 @@ func (m *Module) UpdateNode(ctx context.Context, tx sessionmodel.GraphTransactio
 	return cloneNode(n), nil
 }
 
+// RecanonicalizeNodeFields rewrites one existing node through the current
+// stable-field resolver without changing its public values. It is used by the
+// asynchronous schema promotion worker so dynamic data references become
+// stable field references outside deterministic schema/Raft apply.
+func (m *Module) RecanonicalizeNodeFields(ctx context.Context, tx sessionmodel.GraphTransaction, nodeID string) (domaingraph.Node, error) {
+	lockedCtx, releaseMutation, lockErr := m.lockActiveTransactionMutation(ctx, tx)
+	if lockErr != nil {
+		return domaingraph.Node{}, lockErr
+	}
+	ctx = lockedCtx
+	defer releaseMutation()
+	if err := ensureWritable(tx); err != nil {
+		return domaingraph.Node{}, err
+	}
+	if err := m.requireRaftGraphWriteRoute(tx.SpaceID); err != nil {
+		return domaingraph.Node{}, err
+	}
+	id, err := parseUUID[domaingraph.NodeID](nodeID, "node_id")
+	if err != nil {
+		return domaingraph.Node{}, err
+	}
+	node, err := m.node(ctx, tx, id)
+	if err != nil {
+		return domaingraph.Node{}, err
+	}
+	node.UpdatedAt = time.Now().UTC()
+	if err := m.validateSchemaNode(ctx, node); err != nil {
+		return domaingraph.Node{}, err
+	}
+	if err := m.stageNodeWithFence(ctx, tx, node, false); err != nil {
+		return domaingraph.Node{}, err
+	}
+	return cloneNode(node), nil
+}
+
 func (m *Module) UpsertNode(ctx context.Context, tx sessionmodel.GraphTransaction, input domaingraph.NodeInput) (domaingraph.Node, error) {
 	lockedCtx, releaseMutation, lockErr := m.lockActiveTransactionMutation(ctx, tx)
 	if lockErr != nil {
@@ -1542,6 +1577,47 @@ func (m *Module) UpdateEdge(ctx context.Context, tx sessionmodel.GraphTransactio
 		return domaingraph.Edge{}, err
 	}
 	return cloneEdge(e), nil
+}
+
+// RecanonicalizeEdgeFields rewrites one existing edge through the current
+// stable-field resolver without changing its public values.
+func (m *Module) RecanonicalizeEdgeFields(ctx context.Context, tx sessionmodel.GraphTransaction, edgeID string) (domaingraph.Edge, error) {
+	lockedCtx, releaseMutation, lockErr := m.lockActiveTransactionMutation(ctx, tx)
+	if lockErr != nil {
+		return domaingraph.Edge{}, lockErr
+	}
+	ctx = lockedCtx
+	defer releaseMutation()
+	if err := ensureWritable(tx); err != nil {
+		return domaingraph.Edge{}, err
+	}
+	if err := m.requireRaftGraphWriteRoute(tx.SpaceID); err != nil {
+		return domaingraph.Edge{}, err
+	}
+	id, err := parseUUID[domaingraph.EdgeID](edgeID, "edge_id")
+	if err != nil {
+		return domaingraph.Edge{}, err
+	}
+	edge, err := m.edge(ctx, tx, id)
+	if err != nil {
+		return domaingraph.Edge{}, err
+	}
+	from, err := m.node(ctx, tx, edge.FromID)
+	if err != nil {
+		return domaingraph.Edge{}, fmt.Errorf("%w: from node: %v", ErrInvalidInput, err)
+	}
+	to, err := m.node(ctx, tx, edge.ToID)
+	if err != nil {
+		return domaingraph.Edge{}, fmt.Errorf("%w: to node: %v", ErrInvalidInput, err)
+	}
+	edge.UpdatedAt = time.Now().UTC()
+	if err := m.validateSchemaEdge(ctx, edge, from, to); err != nil {
+		return domaingraph.Edge{}, err
+	}
+	if err := m.stageEdgeWithFence(ctx, tx, edge, false); err != nil {
+		return domaingraph.Edge{}, err
+	}
+	return cloneEdge(edge), nil
 }
 
 func (m *Module) DeleteEdge(ctx context.Context, tx sessionmodel.GraphTransaction, edgeID string) (string, error) {

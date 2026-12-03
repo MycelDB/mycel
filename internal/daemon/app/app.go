@@ -372,6 +372,8 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		},
 	})
 	semanticService.WithAuthorizationRevisionSink(automationService)
+	schemaBackfillWorker := schemaservice.NewSchemaBackfillWorker(schemaservice.SchemaBackfillWorkerConfig{Enabled: true, Interval: 5 * time.Second, LeaseDuration: 30 * time.Second, RetryDelay: 30 * time.Second, BatchSize: 100, WorkerID: identity.NodeID}, schemaService, schemaBackfillScopeLister{spaces: spaceService}, schemaBackfillLeaderGate{graph: graphService}, schemaBackfillGraphExecutor{graph: graphService})
+	catalogClaimReconciler := catalogservice.NewClaimReconciler(catalogservice.ClaimReconcilerConfig{Enabled: true, Interval: 5 * time.Second}, catalogService, catalogClaimRootReader{schema: schemaService, inference: inferenceService})
 	if cfg.Cluster.RaftRuntimeConfigured() {
 		rt.ProjectionRegistries = projection.NewRegistryManager(uint32(cfg.Cluster.RaftPartitionCount))
 		semanticService.WithProjectionRegistryManager(rt.ProjectionRegistries)
@@ -448,7 +450,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			return artifacts, nil
 		})
 	}
-	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService}); err != nil {
+	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService, catalogClaimReconciler, schemaBackfillWorker}); err != nil {
 		_ = rt.Close()
 		return nil, err
 	}

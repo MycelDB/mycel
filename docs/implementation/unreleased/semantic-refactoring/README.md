@@ -76,10 +76,22 @@ release, and lost binding acknowledgement remains conservatively reserved for th
 existing reconciliation path. The schema DSL and planner now emit deterministic
 `PROMOTE_DYNAMIC_FIELD` and `BACKFILL` actions; the authoritative domain aggregate
 persists idempotent pending work plus resumable state, counters and opaque
-checkpoints without running scans or providers in Raft apply. Direct compatibility
-writes reject these managed directives so they cannot bypass planning or claim
-coordination. Broader distributed failover/ambiguity and operational scheduling
-evidence remains in progress. The replacement inference authority now includes
+checkpoints without running scans or providers in Raft apply. Bounded worker leases
+now carry an owner, fencing generation, expiry, heartbeat, retry time and exact
+progress preconditions; expired work is reclaimed after partition-leader failover
+and stale workers cannot checkpoint or complete it. A daemon worker executes
+bounded dynamic-field batches through ordinary graph transactions, migrates dynamic
+data references to stable field identities, resumes after cursor expiry by safely
+rescanning already-idempotent work, and preserves fixed read-snapshot lease
+semantics. Embedding backfill intent remains pending for the Phase 4 physical
+executor rather than introducing a replacement vector service early. Automatic
+claim reconciliation now repairs lost bind/release acknowledgements from
+linearizable local-root evidence, skips transiently unavailable roots, and persists
+missing or contradictory roots as `UNRESOLVED` retirement fences. Direct
+compatibility writes reject managed directives so they cannot bypass planning or
+claim coordination. Multi-node evidence covers lease convergence, leader failover,
+stale-worker fencing, reclaim, completion and restart. Broader embedding-executor
+and destructive operational qualification remains in progress. The replacement inference authority now includes
 system-Raft-replicated endpoint/model/capability,
 immutable capability-bound price-definition versions, profile-version,
 budget-policy-version, and write-only credential resources with

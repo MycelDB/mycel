@@ -187,15 +187,16 @@ func TestSchemaPlanResolvesDefaultsCreatesClaimedDefinitionAndDurableBackfills(t
 		t.Fatalf("pending backfills=%+v err=%v", pending, err)
 	}
 	selected := pending[0]
-	running, err := manager.UpdateSchemaBackfillAction(ctx, UpdateSchemaBackfillInput{Scope: DomainCatalogScope{SpaceID: domain.SpaceID.String(), DomainID: domain.ID}, ID: selected.ID, ExpectedState: schemamodel.SchemaBackfillPending, TargetState: schemamodel.SchemaBackfillRunning, Checkpoint: "start", IdempotencyKey: "start-backfill"})
-	if err != nil || running.State != schemamodel.SchemaBackfillRunning || running.AttemptCount != 1 || running.UpdateRevision != 3 {
+	scope := DomainCatalogScope{SpaceID: domain.SpaceID.String(), DomainID: domain.ID}
+	running, err := manager.AcquireSchemaBackfillAction(ctx, AcquireSchemaBackfillInput{Scope: scope, ID: selected.ID, WorkerID: "worker-a", LeaseDuration: time.Minute, IdempotencyKey: "start-backfill"})
+	if err != nil || running.State != schemamodel.SchemaBackfillRunning || running.AttemptCount != 1 || running.LeaseOwner != "worker-a" || running.LeaseGeneration != 1 || running.UpdateRevision != 3 {
 		t.Fatalf("running backfill=%+v err=%v", running, err)
 	}
-	progress, err := manager.UpdateSchemaBackfillAction(ctx, UpdateSchemaBackfillInput{Scope: DomainCatalogScope{SpaceID: domain.SpaceID.String(), DomainID: domain.ID}, ID: selected.ID, ExpectedState: schemamodel.SchemaBackfillRunning, TargetState: schemamodel.SchemaBackfillRunning, Checkpoint: "cursor-100", ProcessedCount: 100, FailedCount: 2, IdempotencyKey: "progress-backfill-100"})
+	progress, err := manager.CheckpointSchemaBackfillAction(ctx, CheckpointSchemaBackfillInput{Scope: scope, ID: selected.ID, WorkerID: "worker-a", ExpectedLeaseGeneration: running.LeaseGeneration, LeaseDuration: time.Minute, Checkpoint: "cursor-100", ProcessedCount: 100, FailedCount: 2, IdempotencyKey: "progress-backfill-100"})
 	if err != nil || progress.Checkpoint != "cursor-100" || progress.ProcessedCount != 100 || progress.FailedCount != 2 || progress.UpdateRevision != 4 {
 		t.Fatalf("progress backfill=%+v err=%v", progress, err)
 	}
-	replayedProgress, err := manager.UpdateSchemaBackfillAction(ctx, UpdateSchemaBackfillInput{Scope: DomainCatalogScope{SpaceID: domain.SpaceID.String(), DomainID: domain.ID}, ID: selected.ID, ExpectedState: schemamodel.SchemaBackfillRunning, TargetState: schemamodel.SchemaBackfillRunning, Checkpoint: "cursor-100", ProcessedCount: 100, FailedCount: 2, IdempotencyKey: "progress-backfill-100"})
+	replayedProgress, err := manager.CheckpointSchemaBackfillAction(ctx, CheckpointSchemaBackfillInput{Scope: scope, ID: selected.ID, WorkerID: "worker-a", ExpectedLeaseGeneration: running.LeaseGeneration, LeaseDuration: time.Minute, Checkpoint: "cursor-100", ProcessedCount: 100, FailedCount: 2, IdempotencyKey: "progress-backfill-100"})
 	if err != nil || replayedProgress.UpdateRevision != progress.UpdateRevision {
 		t.Fatalf("replayed progress=%+v err=%v", replayedProgress, err)
 	}

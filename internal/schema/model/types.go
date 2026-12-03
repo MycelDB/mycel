@@ -108,6 +108,18 @@ func (c DomainCatalog) Normalize() DomainCatalog {
 	if c.BackfillActions == nil {
 		c.BackfillActions = map[string]SchemaBackfillAction{}
 	}
+	for id, action := range c.BackfillActions {
+		// Backfill actions persisted before bounded leases existed represented
+		// RUNNING with no owner/generation/expiry. Deterministically make only
+		// that exact legacy shape reclaimable; partial/corrupt lease shapes still
+		// fail validation closed.
+		if action.State == SchemaBackfillRunning && action.LeaseOwner == "" && action.LeaseGeneration == 0 && action.LeaseExpireTime.IsZero() {
+			action.State = SchemaBackfillFailed
+			action.Diagnostic = "legacy running backfill requires lease reacquisition"
+			action.NextAttemptTime = time.Time{}
+			c.BackfillActions[id] = action
+		}
+	}
 	if c.ClaimTombstones == nil {
 		c.ClaimTombstones = map[string]catalogmodel.LocalClaimTombstone{}
 	}
@@ -160,6 +172,10 @@ type SchemaBackfillAction struct {
 	FailedCount         uint64
 	AttemptCount        uint32
 	Diagnostic          string
+	LeaseOwner          string
+	LeaseGeneration     uint64
+	LeaseExpireTime     time.Time
+	NextAttemptTime     time.Time
 	CreateRevision      uint64
 	UpdateRevision      uint64
 	CreateTime          time.Time

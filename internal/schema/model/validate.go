@@ -319,6 +319,16 @@ func validateSchemaBackfillActions(actions map[string]SchemaBackfillAction) erro
 		if action.Kind == SchemaBackfillEmbedding && strings.TrimSpace(action.DefinitionVersionID) == "" {
 			return fmt.Errorf("schema backfill action %q definition version is required", key)
 		}
+		if action.State == SchemaBackfillRunning {
+			if strings.TrimSpace(action.LeaseOwner) == "" || action.LeaseGeneration == 0 || action.LeaseExpireTime.IsZero() {
+				return fmt.Errorf("schema backfill action %q running lease is incomplete", key)
+			}
+		} else if action.LeaseOwner != "" || !action.LeaseExpireTime.IsZero() {
+			return fmt.Errorf("schema backfill action %q non-running lease must be clear", key)
+		}
+		if action.State != SchemaBackfillFailed && !action.NextAttemptTime.IsZero() {
+			return fmt.Errorf("schema backfill action %q retry time is only valid for failed work", key)
+		}
 		if action.UpdateRevision < action.CreateRevision || len(action.Checkpoint) > 4096 || len(action.Diagnostic) > 4096 {
 			return fmt.Errorf("schema backfill action %q progress metadata is invalid", key)
 		}
