@@ -188,9 +188,14 @@ opaque schema-plan handle, while Tauri retains it server-side for the reviewed U
 plan and never accepts a generated fingerprint from TypeScript. Draft changes
 invalidate the reviewed plan, destructive actions require explicit confirmation,
 and apply remains capability gated. Lab has a non-destructive
-client-operability/recovery/migration contract matrix. Remaining catalog,
-analyzer, and inference lifecycle controls, executable Lab scenario drivers, and
-cross-repository exit evidence remain pending.
+client-operability/recovery/migration contract matrix. Console now also provides
+complete embedding-type creation, metadata, deprecation/reactivation,
+retirement/deletion operation, usage-claim inspection, and reconciliation
+controls. Tauri fetches the current server resource before every optimistic
+mutation, so TypeScript never receives or constructs an etag or structural
+fingerprint. Remaining embedding-definition, analyzer, and inference lifecycle
+controls, executable Lab scenario drivers, and cross-repository exit evidence
+remain pending.
 
 Go and Rust SDKs:
 
