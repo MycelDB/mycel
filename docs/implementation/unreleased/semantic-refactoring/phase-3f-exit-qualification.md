@@ -60,21 +60,21 @@ The clean-source Lab qualification bound these revisions:
 
 | Repository | Qualified revision |
 |---|---|
-| `mycel-api` | `72e1069ba1f0529eee55ce1a9b75b5596ef59a1c` |
-| `mycel` | `470540445012f5f2eee5c13670d7db84c620cd65` |
-| `mycel-go-sdk` | `8f9bee8828119b805505b50ead92357f3dc6bf38` |
-| `mycel-rust-sdk` | `7bd9618f29b7570e3b79b8f85dfe7c01ff063e10` |
+| `mycel-api` | `d005c602a1e1d6ae698a05b06ff368b7f7becaf4` |
+| `mycel` | `cfb8b800139123e80aca29aab1a162f5afafb7f3` |
+| `mycel-go-sdk` | `afaaa6449fea77f0044b9d548040a82e5797d27a` |
+| `mycel-rust-sdk` | `754901220d91e35f81a04ae074ab9ff02e83e459` |
 | `mycel-console` | `dcecaf62b01d72fa7687e822769815383895a7ac` |
-| `mycel-lab` | `59e6e2bba953ad3648510127af21e4d2d37b3efb` |
+| `mycel-lab` | `d4ffc625de53ce6a2756edf1cb9d8c6d14244d7b` |
 
 Every participating checkout was clean before and after each scenario.
 
 | Scenario | Result | Checks | Report SHA-256 |
 |---|---:|---:|---|
-| `SR-CATALOG-001` | passed | 8 | `sha256:10f2e40d1ed6d3a9ae54966b17a336e19224689170697df24da1848ad2c0930e` |
-| `SR-CATALOG-RECOVERY-001` | passed | 5 | `sha256:952912ec7f8e9050ddd8f5b1621206ca9541648c6f3a4efbe4ad0a8565f61501` |
-| `SR-INFERENCE-MIGRATION-001` | passed | 6 | `sha256:3fe79ef93dea01567ceb8983aa55196b6c291704cced2b1f701d438abc42f6aa` |
-| `SR-CLIENT-OPERABILITY-001` | passed | 8 | `sha256:ac03304ccc3b687417708bd069f1c3bcf5b66cbe89b631b44495c4c30306b37e` |
+| `SR-CATALOG-001` | passed | 8 | `sha256:0725a26450f55b76c852cec38bdd359f470bc7558b0cdf1426f7d82aa5d2b34a` |
+| `SR-CATALOG-RECOVERY-001` | passed | 5 | `sha256:757d80b88ab4c5bd5f2068a3402771e288e1de50811ea6742c9a8845114ab149` |
+| `SR-INFERENCE-MIGRATION-001` | passed | 6 | `sha256:a27b5f49945e254ccb32ada4333df3cbac0a5a484fedad540de83852e76d0856` |
+| `SR-CLIENT-OPERABILITY-001` | passed | 8 | `sha256:45b3cf536ff2b3e0fe0d0a0c74cf64feb0b9c394f61b193de1675cfdc3af8262` |
 
 All four reports recorded `nonDestructive=true`, `requireClean=true`,
 `sourceStable=true` and `redactionPassed=true`.
