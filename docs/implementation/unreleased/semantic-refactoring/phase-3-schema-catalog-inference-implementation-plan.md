@@ -179,7 +179,8 @@ provide shared lifecycle/etag helpers, request-preserving pagination across the
 replacement catalogs, schema plan handles, effective-capability views,
 reconnectable inference-attempt and long-running-operation cursor models, and
 write-only managed credential helpers with current status and deletion lifecycle
-operations. The Phase 3 API intentionally exposes
+operations, plus replacement endpoint/model/capability/price-definition root and
+catalog-version lifecycle helpers. The Phase 3 API intentionally exposes
 usage claims through bounded pagination and returns operation cursors from owning
 RPCs; it does not define a standalone claim-watch or common-operation-watch
 service in this tranche. Console now has a capability-gated replacement control
@@ -227,12 +228,18 @@ that erases retained secret versions. Tauri re-reads current metadata before eac
 optimistic mutation and TypeScript supplies no etag or authorization-revision
 evidence. Go mutation helpers also re-read current metadata and reject
 caller-supplied credential preconditions. Console clears secret form state
-immediately, zeroes transient byte
-arrays, and requires explicit review for status changes and deletion. Limit,
-usage, secret-version, and resource-revision values that exceed JavaScript's safe
-integer range remain decimal strings. Remaining managed
-inference catalog lifecycle controls, executable Lab scenario drivers, and
-cross-repository exit evidence remain pending.
+immediately, zeroes transient byte arrays, and requires explicit review for
+status changes and deletion. Replacement inference catalog management now covers
+root creation, immutable version creation, active selection, retirement,
+dependencies, readiness, and diagnostics across endpoints, models, capabilities,
+and price definitions. Go helpers fetch current roots or versions and reject
+caller etags. Tauri performs the same fresh reads before Rust derives mandatory
+preconditions. Model drafts carry only an exact server contract-source version
+and editable provider metadata; Rust installs model kind, embedding-type evidence,
+preprocessing/output contracts, and fingerprints. TypeScript receives no etags
+or fingerprints, sensitive parameter values are scrubbed, and version, token
+limit, and integer-micros values remain decimal strings. Executable Lab scenario
+drivers and cross-repository exit evidence remain pending.
 
 Go and Rust SDKs:
 
@@ -242,7 +249,8 @@ Go and Rust SDKs:
 - schema validate/plan/apply builders;
 - usage-claim and common-operation watchers with reconnectable cursors;
 - typed editor/introspection models and effective-capability checks;
-- write-only credential create/rotate requests plus server-fenced status and deletion lifecycle helpers.
+- write-only credential create/rotate requests plus server-fenced status and deletion lifecycle helpers;
+- replacement endpoint, model, capability, price-definition and catalog-version lifecycle helpers with server-fenced mutations.
 
 Console:
 
