@@ -30,7 +30,7 @@ reopen Gates 1–12.
 | Phase 3 schema, catalogs and inference control plane | In progress | [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md) defines the API, global claim authority, domain catalogs, schema planning, managed inference, SDK, Console and Lab tranches |
 | Phase 3D schema planning and distributed backfills | Qualified | [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md) records split-leader claim reconciliation, retirement fences, leased worker failover, crash/reclaim, canonical node/edge promotion and restart evidence |
 | Phase 3E managed inference control plane | Qualified | [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md) records scheduled attempt reconciliation, provider lost-response handling, deterministic failover, watch resume, restart and fail-closed legacy migration evidence |
-| Phase 3F SDK, Console and Lab clients | In progress | Go/Rust lifecycle, opaque-etag, pagination, schema-plan, capability, cursor and write-only credential helpers are implemented; Console exposes a capability-gated replacement overview and secret-safe credential forms; Lab pins the non-destructive client/recovery/migration matrix. Full lifecycle controllers and executable Lab scenarios remain pending. |
+| Phase 3F SDK, Console and Lab clients | In progress | Go/Rust lifecycle, opaque-etag, pagination, schema-plan, capability, cursor and write-only credential helpers are implemented; Console exposes a capability-gated replacement overview, secret-safe credential forms, and a managed schema validate/plan/review/apply controller with server-retained opaque plan evidence. Remaining catalog/analyzer/inference lifecycle controllers and executable Lab scenarios remain pending. |
 
 ## Baseline rules
 
@@ -134,9 +134,10 @@ partial replacement write. Tranche 3E is qualified under
 has aligned Go/Rust pagination and opaque evidence helpers, typed schema-plan and
 capability models, reconnectable inference-attempt cursors, write-only credential
 operations, a capability-gated Console replacement control-plane overview, and a
-non-destructive Lab client/recovery/migration fixture. Catalog/analyzer/schema
-lifecycle controllers, executable Lab drivers and the full cross-repository Phase
-3 exit review remain in progress.
+managed schema validate/plan/review/apply controller with server-retained opaque
+plan evidence. A non-destructive Lab client/recovery/migration fixture is also
+pinned. Remaining catalog/analyzer/inference lifecycle controllers, executable
+Lab drivers and the full cross-repository Phase 3 exit review remain in progress.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated

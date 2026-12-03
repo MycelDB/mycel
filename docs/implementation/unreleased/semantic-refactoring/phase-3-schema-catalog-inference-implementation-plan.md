@@ -182,10 +182,15 @@ write-only managed credential helpers. The Phase 3 API intentionally exposes
 usage claims through bounded pagination and returns operation cursors from owning
 RPCs; it does not define a standalone claim-watch or common-operation-watch
 service in this tranche. Console now has a capability-gated replacement control
-plane overview plus write-only create/rotate forms and authoritative attempt
-diagnostics. Lab has a non-destructive client-operability/recovery/migration
-contract matrix. Full catalog/analyzer/schema lifecycle controls, executable Lab
-scenario drivers, and cross-repository exit evidence remain pending.
+plane overview, write-only create/rotate forms, authoritative attempt diagnostics,
+and a managed schema validate/plan/review/apply controller. The Rust SDK owns the
+opaque schema-plan handle, while Tauri retains it server-side for the reviewed UI
+plan and never accepts a generated fingerprint from TypeScript. Draft changes
+invalidate the reviewed plan, destructive actions require explicit confirmation,
+and apply remains capability gated. Lab has a non-destructive
+client-operability/recovery/migration contract matrix. Remaining catalog,
+analyzer, and inference lifecycle controls, executable Lab scenario drivers, and
+cross-repository exit evidence remain pending.
 
 Go and Rust SDKs:
 
