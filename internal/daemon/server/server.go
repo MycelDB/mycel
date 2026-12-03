@@ -125,6 +125,13 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		validator.graphs, _ = cfg.GraphManager.(graphSecurityRevisionProvider)
 		setter.SetRevisionFenceDependencyValidator(validator)
 	}
+	if cfg.CatalogManager != nil {
+		if setter, ok := cfg.InferenceManager.(interface {
+			SetEmbeddingTypeResolver(daemoninference.EmbeddingTypeResolver)
+		}); ok {
+			setter.SetEmbeddingTypeResolver(cfg.CatalogManager)
+		}
+	}
 	if cfg.TokenManager == nil {
 		var err error
 		cfg.TokenManager, err = daemonauth.NewRandomTokenManager(daemonauth.DefaultAccessTokenTTL)

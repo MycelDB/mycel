@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	"google.golang.org/grpc/codes"
@@ -38,8 +39,14 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	if err != nil {
 		return ExecuteInferenceAttemptResult{}, err
 	}
+	embeddingDimensions := 0
 	switch inference.Operation(pending.Operation) {
-	case inference.OperationEmbeddings, inference.OperationChat, inference.OperationSummarize, inference.OperationClassify, inference.OperationImageAnalysis:
+	case inference.OperationEmbeddings:
+		embeddingDimensions, err = m.managedEmbeddingDimensions(ctx, pending)
+		if err != nil {
+			return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), pending, "route_contract_unavailable", err)
+		}
+	case inference.OperationChat, inference.OperationSummarize, inference.OperationClassify, inference.OperationImageAnalysis:
 	default:
 		return m.failInferenceAttemptBeforeProvider(context.WithoutCancel(ctx), pending, "connector_error", fmt.Errorf("unsupported inference operation %q", pending.Operation))
 	}
@@ -84,7 +91,7 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	modelID, _ := uuid.Parse(modelVersion.ID)
 	capabilityID, _ := uuid.Parse(capabilityVersion.ID)
 	endpoint := inference.Endpoint{ID: endpointID, ConnectorType: connectorType, BaseURL: endpointVersion.Endpoint.EndpointURL, NetworkClass: inference.NetworkClass(strings.ToLower(endpointVersion.Endpoint.NetworkClass)), PrivacyClass: inference.PrivacyClass(strings.ToLower(endpointVersion.Endpoint.PrivacyClass)), Enabled: true}
-	model := inference.Model{ID: modelID, Kind: inference.ModelKind(strings.ToLower(modelVersion.Model.Kind)), ProviderModelName: modelVersion.Model.ProviderModelName, MaxOutputTokens: int(modelVersion.Model.MaximumOutputTokens), EmbeddingDims: 0, Enabled: true}
+	model := inference.Model{ID: modelID, Kind: inference.ModelKind(strings.ToLower(modelVersion.Model.Kind)), ProviderModelName: modelVersion.Model.ProviderModelName, MaxOutputTokens: int(modelVersion.Model.MaximumOutputTokens), EmbeddingDims: embeddingDimensions, Enabled: true}
 	capability := inference.Capability{ID: capabilityID, EndpointID: endpointID, ModelID: modelID, Operation: inference.Operation(capabilityVersion.Capability.Operation), SupportsJSONMode: capabilityVersion.Capability.SupportsJSONMode, SupportsToolCalls: capabilityVersion.Capability.SupportsToolCalls, BatchingMode: inference.BatchingMode(strings.ToLower(capabilityVersion.Capability.BatchingMode)), MaxBatchItems: int(capabilityVersion.Capability.MaximumBatchItems), MaxInputTokens: int(capabilityVersion.Capability.MaximumInputTokens), MaxOutputTokens: int(capabilityVersion.Capability.MaximumOutputTokens), Enabled: true}
 	credential := inference.Credential{EndpointID: endpointID, AuthType: inference.CredentialAuthNone, Status: inference.CredentialStatusActive}
 	if attempt.CredentialID != "" {
@@ -109,10 +116,14 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 	switch inference.Operation(attempt.Operation) {
 	case inference.OperationEmbeddings:
 		result, invokeErr := connector.Embed(providerCtx, connectors.EmbeddingRequest{Endpoint: endpoint, Model: model, Capability: capability, Credential: credential, Secret: string(secret), Input: input.Input})
+		embedding := result.Vector
 		if invokeErr == nil {
-			invokeErr = validateEmbeddingResponse(result.Vector, model.EmbeddingDims)
+			invokeErr = validateEmbeddingResponse(embedding, model.EmbeddingDims)
 		}
-		response = connectorResponse{ProviderRequestID: result.ProviderRequestID, Embedding: result.Vector, Usage: result.Usage}
+		if invokeErr != nil {
+			embedding = nil
+		}
+		response = connectorResponse{ProviderRequestID: result.ProviderRequestID, Embedding: embedding, Usage: result.Usage}
 		err = invokeErr
 	case inference.OperationChat, inference.OperationSummarize, inference.OperationClassify, inference.OperationImageAnalysis:
 		messages := managedExecutionMessages(input)
@@ -138,6 +149,27 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 		return out, completionErr
 	}
 	return out, err
+}
+
+func (m *Module) managedEmbeddingDimensions(ctx context.Context, attempt inference.InferenceAttempt) (int, error) {
+	m.controlMu.RLock()
+	profile, ok := m.controlState.ProfileVersions[attempt.ProfileVersionID]
+	m.controlMu.RUnlock()
+	if !ok || profile.Scope != attempt.ResourceScope || profile.Operation != string(inference.OperationEmbeddings) || profile.EmbeddingTypeID == "" || profile.EmbeddingTypeFingerprint == "" {
+		return 0, status.Error(codes.FailedPrecondition, "managed embedding profile type contract is unavailable")
+	}
+	resolver := m.embeddingTypeResolver()
+	if resolver == nil {
+		return 0, status.Error(codes.FailedPrecondition, "embedding type authority is unavailable")
+	}
+	item, err := resolver.GetEmbeddingType(ctx, catalogmodel.EmbeddingTypeID(profile.EmbeddingTypeID))
+	if err != nil {
+		return 0, status.Error(codes.FailedPrecondition, "embedding type authority could not resolve the profile contract")
+	}
+	if item.StructuralFingerprint != profile.EmbeddingTypeFingerprint || item.Dimensions == 0 || (item.Lifecycle != catalogmodel.LifecycleActive && item.Lifecycle != catalogmodel.LifecycleDeprecated) {
+		return 0, status.Error(codes.FailedPrecondition, "managed embedding profile type contract changed")
+	}
+	return int(item.Dimensions), nil
 }
 
 func managedProviderStartFailureReason(err error) string {
@@ -168,7 +200,7 @@ func managedInferenceAttemptCompletion(attempt inference.InferenceAttempt, conne
 		state = inference.InferenceAttemptFailed
 		reason = budgetOutcome(providerErr)
 		var connectorErr connectors.ConnectorError
-		outcomeKnown = errors.As(providerErr, &connectorErr) && connectorErr.StatusCode > 0
+		outcomeKnown = errors.As(providerErr, &connectorErr) && (connectorErr.StatusCode > 0 || connectorErr.Code == "invalid_embedding" || connectorErr.Code == "invalid_embedding_dimensions")
 		if !outcomeKnown {
 			state = inference.InferenceAttemptAmbiguous
 			reason = "provider_outcome_ambiguous"

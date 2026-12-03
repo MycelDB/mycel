@@ -70,8 +70,9 @@ encrypted immutable secret versions, opaque authorization revisions, revocation 
 erasure, revisioned credential grants and authorization policies with exact scoped
 selectors and retirement fences, atomic admission and budget reservation,
 provider-start authorization fences before secret access, duplicate-attempt
-suppression, authoritative integer-micro cost reservation and reconciliation,
-conservative ambiguous charging, append-only sanitized attempt evidence,
+suppression, start-time linearizable embedding-type fingerprint/dimension checks,
+authoritative integer-micro cost reservation and reconciliation, conservative
+ambiguous charging, append-only sanitized attempt evidence,
 budget-usage projection, encrypted local projection persistence, replay, restart,
 and snapshot coverage. Inference control state version 6 migrates earlier formats
 while preserving their existing catalog and budget fingerprints. Go and Rust SDK helpers preserve opaque attempt evidence,

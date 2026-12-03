@@ -10,12 +10,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type staticEmbeddingTypeResolver struct {
+	item catalogmodel.EmbeddingType
+	err  error
+}
+
+func (r staticEmbeddingTypeResolver) GetEmbeddingType(_ context.Context, id catalogmodel.EmbeddingTypeID) (catalogmodel.EmbeddingType, error) {
+	if r.err != nil {
+		return catalogmodel.EmbeddingType{}, r.err
+	}
+	if r.item.ID != id {
+		return catalogmodel.EmbeddingType{}, status.Error(codes.NotFound, "embedding type not found")
+	}
+	return r.item, nil
+}
 
 type managedAttemptFixture struct {
 	module     *Module
@@ -84,6 +100,63 @@ func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContrac
 		t.Fatal(err)
 	}
 	return managedAttemptFixture{module: module, scope: scope, actorID: actorID, credential: credential, profile: profile, budget: budget, grant: grant, policy: policy, price: price}
+}
+
+func newManagedEmbeddingAttemptFixture(t *testing.T, dimensions uint32) managedAttemptFixture {
+	t.Helper()
+	ctx := context.Background()
+	module := newControlPlaneTestModule(t, t.TempDir())
+	scope := inference.ResourceScope{SpaceID: uuid.NewString()}
+	typeItem := catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(uuid.NewString()), Dimensions: dimensions, StructuralFingerprint: "managed-embedding-type-fingerprint", Lifecycle: catalogmodel.LifecycleActive}
+	module.SetEmbeddingTypeResolver(staticEmbeddingTypeResolver{item: typeItem})
+	endpointInput := endpointCatalogInput(scope, "embedding-attempt-endpoint")
+	endpointInput.InitialVersion.Endpoint.CredentialAuthTypes = []string{"NONE"}
+	_, endpoint, err := module.CreateInferenceCatalogResource(ctx, endpointInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelInput := modelCatalogInput(scope, "embedding-attempt-model")
+	modelInput.InitialVersion.Model.Kind = string(inference.ModelKindEmbedding)
+	modelInput.InitialVersion.Model.EmbeddingTypeID = string(typeItem.ID)
+	modelInput.InitialVersion.Model.EmbeddingTypeFingerprint = typeItem.StructuralFingerprint
+	modelInput.InitialVersion.Model.Output = inference.OutputContract{EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, StructuralFingerprint: "embedding-output-fingerprint"}
+	_, model, err := module.CreateInferenceCatalogResource(ctx, modelInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, capability, err := module.CreateInferenceCatalogResource(ctx, CreateInferenceCatalogResourceInput{Kind: inference.CatalogResourceCapability, Scope: scope, Key: "embedding-attempt-capability", DisplayName: "Embedding attempt capability", IdempotencyKey: "embedding-attempt-capability", InitialVersion: inference.InferenceCatalogVersion{Capability: &inference.CapabilityVersionContract{EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, Operation: string(inference.OperationEmbeddings), BatchingMode: "SINGLE"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	budgetRoot, err := module.CreateInferenceBudgetPolicy(ctx, CreateInferenceBudgetPolicyInput{Scope: scope, Key: "embedding-attempt-budget", DisplayName: "Embedding attempt budget", IdempotencyKey: "embedding-attempt-budget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := defaultManagedAttemptLimits()
+	limits.MaximumOutputTokensPerRequest = 0
+	limits.MaximumOutputTokens = 0
+	budget, err := module.CreateInferenceBudgetPolicyVersion(ctx, CreateInferenceBudgetPolicyVersionInput{PolicyID: budgetRoot.ID, Scope: scope, Operations: []string{string(inference.OperationEmbeddings)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, Limits: limits, ExpectedETag: budgetRoot.ETag, IdempotencyKey: "embedding-attempt-budget-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileRoot, err := module.CreateInferenceProfile(ctx, CreateInferenceProfileInput{Scope: scope, Key: "embedding-attempt-profile", DisplayName: "Embedding attempt profile", IdempotencyKey: "embedding-attempt-profile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := module.CreateInferenceProfileVersion(ctx, CreateInferenceProfileVersionInput{ProfileID: profileRoot.ID, Scope: scope, Operation: string(inference.OperationEmbeddings), UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, EmbeddingTypeUsageClaimID: uuid.NewString(), ModelVersionID: model.ID, Preprocessing: model.Model.Preprocessing, Output: model.Model.Output, RoutePolicy: inference.RoutePolicyContract{MaximumAttempts: 1, OrderedTargets: []inference.RouteTarget{{EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, CapabilityVersionID: capability.ID, Priority: 1}}}, BudgetPolicyVersionID: budget.ID, ExpectedETag: profileRoot.ETag, IdempotencyKey: "embedding-attempt-profile-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorID := uuid.NewString()
+	policy, err := module.CreateInferenceAuthorizationPolicy(ctx, CreateInferenceAuthorizationPolicyInput{ResourceScope: scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: actorID}, Operations: []string{string(inference.OperationEmbeddings)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, Action: inference.InferencePolicyRestrict, MaximumInputTokens: 100, IdempotencyKey: "embedding-attempt-policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return managedAttemptFixture{module: module, scope: scope, actorID: actorID, profile: profile, budget: budget, policy: policy}
+}
+
+func embeddingManagedAttemptInput(f managedAttemptFixture) AdmitInferenceAttemptInput {
+	return AdmitInferenceAttemptInput{AttemptID: uuid.NewString(), RequestID: uuid.NewString(), ResourceScope: f.scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: f.scope, PrincipalID: f.actorID, RunID: uuid.NewString()}, ActorPrincipalID: f.actorID, Operation: string(inference.OperationEmbeddings), UsageMode: inference.WorkloadInteractive, ProfileVersionID: f.profile.ID, BatchItems: 1, ReservedInputTokens: 20, ReservedProviderMillis: 1000}
 }
 
 func defaultManagedAttemptLimits() inference.BudgetLimitsContract {
@@ -201,6 +274,68 @@ func TestExecuteInferenceAttemptFencesProviderAndSuppressesDuplicateExecution(t 
 	}
 	if strings.Contains(string(encoded), "content that must not persist") || strings.Contains(string(encoded), "managed attempt response") || strings.Contains(string(encoded), "attempt-provider-secret") {
 		t.Fatalf("attempt evidence contains sensitive request, response or secret material: %s", encoded)
+	}
+}
+
+func TestManagedEmbeddingAttemptValidatesExactTypeDimensions(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedEmbeddingAttemptFixture(t, 4)
+	connector := &connectors.FakeConnector{Vector: []float64{0.1, 0.2, 0.3, 0.4}}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	attempt, _, err := fixture.module.AdmitInferenceAttempt(ctx, embeddingManagedAttemptInput(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := fixture.module.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: fixture.scope, AttemptID: attempt.ID, Input: "embed this"})
+	if err != nil || result.Attempt.State != inference.InferenceAttemptSucceeded || len(result.Embedding) != 4 {
+		t.Fatalf("valid embedding execution = %+v, %v", result, err)
+	}
+
+	mismatch := newManagedEmbeddingAttemptFixture(t, 4)
+	mismatchConnector := &connectors.FakeConnector{Vector: []float64{0.1, 0.2, 0.3}}
+	mismatch.module.SetConnector(inference.ConnectorOpenAICompatible, mismatchConnector)
+	mismatchAttempt, _, err := mismatch.module.AdmitInferenceAttempt(ctx, embeddingManagedAttemptInput(mismatch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatchResult, err := mismatch.module.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: mismatch.scope, AttemptID: mismatchAttempt.ID, Input: "wrong dimensions"})
+	if err == nil || mismatchResult.Attempt.State != inference.InferenceAttemptFailed || !mismatchResult.Attempt.ProviderStartFenced || mismatchResult.Attempt.ErrorReason != "connector_error" {
+		t.Fatalf("dimension mismatch execution = %+v, %v", mismatchResult, err)
+	}
+	if calls, _ := mismatchConnector.Calls(); calls != 1 {
+		t.Fatalf("dimension mismatch provider calls = %d, want 1", calls)
+	}
+
+	unresolved := newManagedEmbeddingAttemptFixture(t, 4)
+	unresolved.module.SetEmbeddingTypeResolver(nil)
+	unresolvedConnector := &connectors.FakeConnector{Vector: []float64{0.1, 0.2, 0.3, 0.4}}
+	unresolved.module.SetConnector(inference.ConnectorOpenAICompatible, unresolvedConnector)
+	unresolvedAttempt, _, err := unresolved.module.AdmitInferenceAttempt(ctx, embeddingManagedAttemptInput(unresolved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unresolvedResult, err := unresolved.module.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: unresolved.scope, AttemptID: unresolvedAttempt.ID, Input: "must not reach provider"})
+	if status.Code(err) != codes.FailedPrecondition || unresolvedResult.Attempt.State != inference.InferenceAttemptFailed || unresolvedResult.Attempt.ProviderStartFenced || unresolvedResult.Attempt.ErrorReason != "route_contract_unavailable" {
+		t.Fatalf("unresolved type execution = %+v, %v", unresolvedResult, err)
+	}
+	if calls, _ := unresolvedConnector.Calls(); calls != 0 {
+		t.Fatalf("unresolved type provider calls = %d, want 0", calls)
+	}
+
+	changed := newManagedEmbeddingAttemptFixture(t, 4)
+	changed.module.SetEmbeddingTypeResolver(staticEmbeddingTypeResolver{item: catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(changed.profile.EmbeddingTypeID), Dimensions: 4, StructuralFingerprint: "changed-fingerprint", Lifecycle: catalogmodel.LifecycleActive}})
+	changedConnector := &connectors.FakeConnector{Vector: []float64{0.1, 0.2, 0.3, 0.4}}
+	changed.module.SetConnector(inference.ConnectorOpenAICompatible, changedConnector)
+	changedAttempt, _, err := changed.module.AdmitInferenceAttempt(ctx, embeddingManagedAttemptInput(changed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedResult, err := changed.module.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: changed.scope, AttemptID: changedAttempt.ID, Input: "changed type contract"})
+	if status.Code(err) != codes.FailedPrecondition || changedResult.Attempt.State != inference.InferenceAttemptFailed || changedResult.Attempt.ProviderStartFenced || changedResult.Attempt.ErrorReason != "route_contract_unavailable" {
+		t.Fatalf("changed type execution = %+v, %v", changedResult, err)
+	}
+	if calls, _ := changedConnector.Calls(); calls != 0 {
+		t.Fatalf("changed type provider calls = %d, want 0", calls)
 	}
 }
 

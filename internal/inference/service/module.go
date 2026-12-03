@@ -51,6 +51,7 @@ type Module struct {
 	connectors           map[domaininference.ConnectorType]connectors.Connector
 	secretResolver       SecretResolver
 	principals           PrincipalStatusChecker
+	embeddingTypes       EmbeddingTypeResolver
 	authorizationSource  AuthorizationRevisionSource
 	derivedProjectionErr string
 	faults               *faultinject.Controller
@@ -71,6 +72,18 @@ func (m *Module) WithPrincipalStatusChecker(checker PrincipalStatusChecker) *Mod
 	defer m.mu.Unlock()
 	m.principals = checker
 	return m
+}
+
+func (m *Module) SetEmbeddingTypeResolver(resolver EmbeddingTypeResolver) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.embeddingTypes = resolver
+}
+
+func (m *Module) embeddingTypeResolver() EmbeddingTypeResolver {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.embeddingTypes
 }
 
 func (m *Module) WithAuthorizationRevisionSource(source AuthorizationRevisionSource) *Module {
