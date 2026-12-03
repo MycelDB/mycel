@@ -212,10 +212,17 @@ TypeScript. Managed inference-budget management now also covers parent/version
 creation, operation and workload-mode applicability, request/attempt/concurrency,
 batching, token, duration, and integer-micros cost limits, exact price-version
 dependencies, active-version selection, diagnostics, and scoped authoritative
-usage. Limit, usage, and revision values that exceed JavaScript's safe integer
-range remain decimal strings. Remaining managed inference grant, policy, and
-catalog lifecycle controls, executable Lab scenario drivers, and cross-repository
-exit evidence remain pending.
+usage. Managed credential-grant and authorization-policy management now covers
+exact owner/workload scopes, operations, usage modes, actor/on-behalf-of
+principals, profile/endpoint/model/capability version selectors, privacy and data
+classes, token/request caps, priority, expiration, revocation, and policy
+expiration. Restrictive policy creation and current authorization invalidation
+require explicit review. Rust derives optimistic preconditions from freshly read
+server resources; TypeScript receives neither etags nor opaque authorization
+revision tokens. Limit, usage, and resource-revision values that exceed
+JavaScript's safe integer range remain decimal strings. Remaining managed
+inference catalog lifecycle controls, executable Lab scenario drivers, and
+cross-repository exit evidence remain pending.
 
 Go and Rust SDKs:
 
