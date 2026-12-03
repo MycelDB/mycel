@@ -140,32 +140,33 @@ func (r *ClaimReconciler) RunOnce(ctx context.Context) error {
 	if !r.config.Enabled {
 		return nil
 	}
-	types, err := r.catalog.ListEmbeddingTypes(ctx, true)
+	candidates, err := r.catalog.ListUsageClaimReconciliationCandidates(ctx)
 	if err != nil {
 		return err
 	}
 	var joined error
-	for _, item := range types {
-		claims, err := r.catalog.ListUsageClaims(ctx, item.ID)
-		if err != nil {
-			joined = errors.Join(joined, err)
+	for _, candidate := range candidates {
+		claim := candidate.Claim
+		target, diagnostic, evidence, verified := r.resolve(ctx, candidate.EmbeddingType, claim)
+		if !verified {
 			continue
 		}
-		for _, claim := range claims {
-			target, diagnostic, evidence, verified := r.resolve(ctx, item, claim)
-			if !verified {
+		if claim.State == target && (target != model.ClaimUnresolved || claim.Diagnostic == diagnostic) {
+			continue
+		}
+		operationIdentity := strings.Join([]string{"catalog-claim-reconcile", string(claim.ID), string(target), hashJSON(struct {
+			Evidence   model.LocalClaimTombstone
+			Diagnostic string
+		}{evidence, diagnostic})}, ":")
+		if _, err := r.catalog.ReconcileUsageClaim(ctx, claim.ID, target, diagnostic, operationIdentity); err != nil {
+			// A root-authority leader may be a system-Raft follower. Its proposal
+			// is deterministic and may already be committed even when the
+			// leader-only response read is unavailable; the next pass observes
+			// locally applied state and safely retries if necessary.
+			if status.Code(err) == codes.Unavailable {
 				continue
 			}
-			if claim.State == target && (target != model.ClaimUnresolved || claim.Diagnostic == diagnostic) {
-				continue
-			}
-			operationIdentity := strings.Join([]string{"catalog-claim-reconcile", string(claim.ID), string(target), hashJSON(struct {
-				Evidence   model.LocalClaimTombstone
-				Diagnostic string
-			}{evidence, diagnostic})}, ":")
-			if _, err := r.catalog.ReconcileUsageClaim(ctx, claim.ID, target, diagnostic, operationIdentity); err != nil {
-				joined = errors.Join(joined, err)
-			}
+			joined = errors.Join(joined, err)
 		}
 	}
 	return joined

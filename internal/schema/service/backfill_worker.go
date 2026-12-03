@@ -19,6 +19,8 @@ import (
 
 const SchemaBackfillWorkerModuleName = "schema-backfill-worker"
 
+var errSchemaBackfillLeadershipLost = errors.New("schema backfill leadership changed")
+
 type SchemaBackfillWorkerConfig struct {
 	Enabled       bool
 	Interval      time.Duration
@@ -238,12 +240,27 @@ func (w *SchemaBackfillWorker) runScope(ctx context.Context, scope DomainCatalog
 		if !ready {
 			continue
 		}
+		if err := w.leaders.RequireSchemaBackfillLeader(ctx, scope); err != nil {
+			if !expectedSchemaBackfillStandbyError(err) {
+				joined = errors.Join(joined, err)
+			}
+			continue
+		}
 		value, err := w.manager.GetDomainSchema(ctx, scope.DomainID)
 		if err != nil {
 			joined = errors.Join(joined, w.fail(ctx, scope, leased, SchemaBackfillExecutionResult{}, err))
 			continue
 		}
 		result, executeErr := w.executeWithHeartbeat(ctx, scope, value, leased)
+		if errors.Is(executeErr, errSchemaBackfillLeadershipLost) {
+			continue
+		}
+		if err := w.leaders.RequireSchemaBackfillLeader(ctx, scope); err != nil {
+			if !expectedSchemaBackfillStandbyError(err) {
+				joined = errors.Join(joined, err)
+			}
+			continue
+		}
 		if executeErr != nil {
 			joined = errors.Join(joined, w.fail(ctx, scope, leased, result, executeErr))
 			continue
@@ -293,6 +310,11 @@ func (w *SchemaBackfillWorker) executeWithHeartbeat(ctx context.Context, scope D
 		case result := <-outcomes:
 			return result.result, result.err
 		case <-ticker.C:
+			if err := w.leaders.RequireSchemaBackfillLeader(ctx, scope); err != nil {
+				cancel()
+				result := <-outcomes
+				return result.result, errors.Join(errSchemaBackfillLeadershipLost, err, result.err)
+			}
 			heartbeat++
 			_, err := w.manager.HeartbeatSchemaBackfillAction(ctx, HeartbeatSchemaBackfillInput{Scope: scope, ID: leased.ID, WorkerID: w.config.WorkerID, ExpectedLeaseGeneration: leased.LeaseGeneration, LeaseDuration: w.config.LeaseDuration, IdempotencyKey: strings.Join([]string{"schema-backfill", leased.ID, fmt.Sprintf("%d", leased.LeaseGeneration), fmt.Sprintf("%d", leased.UpdateRevision), "heartbeat", fmt.Sprintf("%d", heartbeat)}, ":")})
 			if err != nil {

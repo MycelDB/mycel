@@ -28,6 +28,7 @@ reopen Gates 1–12.
 | Phase 1 authoritative transaction foundation | Complete | [`phase-1-authoritative-transaction-implementation-plan.md`](phase-1-authoritative-transaction-implementation-plan.md) and [`phase-1-exit-review.md`](phase-1-exit-review.md) record the commit protocol, recovery, journal, snapshot, failover and repository-validation evidence |
 | Phase 2 MVCC, canonical data and dependencies | Complete | [`phase-2-mvcc-canonical-data-dependencies-implementation-plan.md`](phase-2-mvcc-canonical-data-dependencies-implementation-plan.md) and [`phase-2-exit-review.md`](phase-2-exit-review.md) record the public contracts, stable identities, MVCC/retention, security overlays, dependencies, transaction-local rejection and cross-repository validation |
 | Phase 3 schema, catalogs and inference control plane | In progress | [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md) defines the API, global claim authority, domain catalogs, schema planning, managed inference, SDK, Console and Lab tranches |
+| Phase 3D schema planning and distributed backfills | Qualified | [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md) records split-leader claim reconciliation, retirement fences, leased worker failover, crash/reclaim, canonical node/edge promotion and restart evidence |
 
 ## Baseline rules
 
@@ -87,11 +88,17 @@ semantics. Embedding backfill intent remains pending for the Phase 4 physical
 executor rather than introducing a replacement vector service early. Automatic
 claim reconciliation now repairs lost bind/release acknowledgements from
 linearizable local-root evidence, skips transiently unavailable roots, and persists
-missing or contradictory roots as `UNRESOLVED` retirement fences. Direct
-compatibility writes reject managed directives so they cannot bypass planning or
-claim coordination. Multi-node evidence covers lease convergence, leader failover,
-stale-worker fencing, reclaim, completion and restart. Broader embedding-executor
-and destructive operational qualification remains in progress. The replacement inference authority now includes
+missing or contradictory roots as `UNRESOLVED` retirement fences. Reconciliation
+runs from each root authority leader even when system-Raft and partition-Raft
+leaders are split; locally applied global state is scheduling evidence only and the
+system-Raft mutation revalidates the authoritative transition. Direct compatibility
+writes reject managed directives so they cannot bypass planning or claim
+coordination. Multi-node evidence covers split-leader claim convergence, durable
+retirement fences, lease convergence, leadership-loss checkpoint fencing, crash
+after graph commit, idempotent reclaim, canonical node/edge promotion, completion
+and restart. Tranche 3D is qualified under
+[`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md). The Phase 4
+embedding executor and destructive operational qualification remain deferred. The replacement inference authority now includes
 system-Raft-replicated endpoint/model/capability,
 immutable capability-bound price-definition versions, profile-version,
 budget-policy-version, and write-only credential resources with

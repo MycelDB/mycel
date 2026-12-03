@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +92,17 @@ func (allowSchemaBackfillLeader) RequireSchemaBackfillLeader(context.Context, Do
 	return nil
 }
 
+type switchingSchemaBackfillLeader struct {
+	allowed atomic.Bool
+}
+
+func (g *switchingSchemaBackfillLeader) RequireSchemaBackfillLeader(context.Context, DomainCatalogScope) error {
+	if !g.allowed.Load() {
+		return status.Error(codes.Unavailable, "schema backfill partition leadership changed")
+	}
+	return nil
+}
+
 type sequenceSchemaBackfillExecutor struct {
 	results []SchemaBackfillExecutionResult
 	calls   int
@@ -168,6 +180,36 @@ func TestSchemaBackfillWorkerHeartbeatsLongRunningBatch(t *testing.T) {
 	}
 	if completed.State != schemamodel.SchemaBackfillComplete {
 		t.Fatalf("completed=%+v", completed)
+	}
+}
+
+func TestSchemaBackfillWorkerDoesNotCheckpointAfterLeadershipLoss(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	manager, _, domain := newAuthoritativeSchemaManager(t)
+	scope, action := createDynamicBackfillAction(t, manager, domain)
+	executor := &blockingSchemaBackfillExecutor{started: make(chan struct{}), release: make(chan struct{})}
+	leaders := &switchingSchemaBackfillLeader{}
+	leaders.allowed.Store(true)
+	worker := NewSchemaBackfillWorker(SchemaBackfillWorkerConfig{Enabled: true, WorkerID: "worker-a", LeaseDuration: 5 * time.Second, RetryDelay: time.Minute, BatchSize: 10}, manager, fixedSchemaBackfillScopes{scopes: []DomainCatalogScope{scope}}, leaders, executor)
+	done := make(chan error, 1)
+	go func() { done <- worker.RunOnce(ctx) }()
+	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-executor.started:
+	}
+	leaders.allowed.Store(false)
+	close(executor.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	leased, err := manager.GetSchemaBackfillAction(ctx, scope, action.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leased.State != schemamodel.SchemaBackfillRunning || leased.LeaseOwner != "worker-a" || leased.Checkpoint != "" {
+		t.Fatalf("leadership-lost action=%+v", leased)
 	}
 }
 

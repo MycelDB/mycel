@@ -118,11 +118,14 @@ bounded owner/generation leases, heartbeats, retry fencing and idempotent progre
 a daemon worker reclaims expired work and executes dynamic-field canonicalization
 through ordinary graph transactions. Automatic claim reconciliation repairs
 `BOUND`/release acknowledgement loss and persists verified contradictions as
-`UNRESOLVED`. Multi-node tests cover lease convergence, partition-leader failover,
-stale-worker rejection, reclaim, completion and restart. Schema-issued embedding
-backfills intentionally remain pending until the Phase 4 physical executor exists;
-remaining 3D work is broader operational qualification, not provider work inside
-schema apply.
+`UNRESOLVED`. Multi-node tests cover split system/partition leaders, lost bind/release
+acknowledgements, durable unresolved retirement fences, leadership-loss checkpoint
+fencing, crash after graph commit, lease reclaim, idempotent canonical node/edge
+promotion, completion and restart. Tranche 3D is qualified for transition to 3E
+under [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md).
+Schema-issued embedding backfills intentionally remain pending until the Phase 4
+physical executor exists; destructive operational qualification remains separately
+approval-bound.
 
 ### Tranche 3E — Managed inference control plane
 

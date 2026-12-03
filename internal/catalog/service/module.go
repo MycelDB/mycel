@@ -115,6 +115,15 @@ type ReserveUsageClaimInput struct {
 	OperationIdentity string
 }
 
+// UsageClaimReconciliationCandidate is locally applied system-Raft evidence
+// consumed only by root-authority leaders. The subsequent global mutation
+// revalidates lifecycle, fingerprint, and claim-state constraints in system
+// Raft; callers must not expose this replica-local view as a client read.
+type UsageClaimReconciliationCandidate struct {
+	EmbeddingType model.EmbeddingType
+	Claim         model.UsageClaim
+}
+
 type Module struct {
 	mu           sync.RWMutex
 	applyMu      sync.Mutex
@@ -228,6 +237,29 @@ func (m *Module) ListEmbeddingTypes(ctx context.Context, includeDeleted bool) ([
 		items = append(items, cloneType(item))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return items, nil
+}
+
+// ListUsageClaimReconciliationCandidates intentionally avoids a leader-only
+// system ReadIndex. Every node receives the same system-Raft state, while only
+// the node that can establish the authoritative root's linearizable barrier is
+// allowed to act on a candidate. This lets partition-owned schema roots
+// reconcile when system and partition leaders are on different nodes.
+func (m *Module) ListUsageClaimReconciliationCandidates(ctx context.Context) ([]UsageClaimReconciliationCandidate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := make([]UsageClaimReconciliationCandidate, 0, len(m.state.Claims))
+	for _, claim := range m.state.Claims {
+		typeItem, ok := m.state.Types[claim.EmbeddingTypeID]
+		if !ok {
+			continue
+		}
+		items = append(items, UsageClaimReconciliationCandidate{EmbeddingType: cloneType(typeItem), Claim: claim})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Claim.ID < items[j].Claim.ID })
 	return items, nil
 }
 

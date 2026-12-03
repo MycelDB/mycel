@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
+	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
@@ -29,6 +30,7 @@ import (
 	spacemodel "github.com/myceldb/mycel/internal/space/model"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	"github.com/myceldb/mycel/internal/wal"
+	"go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -67,6 +69,7 @@ func (b *phaseDLogBuffer) String() string {
 type phaseDIntegrationNode struct {
 	id          consensus.NodeID
 	dataDir     string
+	catalog     *catalogservice.Module
 	space       *spaceservice.Module
 	schema      *schemaservice.Module
 	graph       *graphservice.Module
@@ -548,6 +551,7 @@ func (c *phaseDIntegrationCluster) start(ctx context.Context, t *testing.T) {
 }
 
 func (c *phaseDIntegrationCluster) enableRaftForNode(id consensus.NodeID, node *phaseDIntegrationNode) {
+	node.catalog.EnableExperimentalRaft(node.groups)
 	node.space.EnableExperimentalRaft(node.groups, id, nil, "")
 	node.schema.EnableExperimentalRaft(node.groups, c.partitionCount)
 	node.graph.EnableExperimentalRaft(node.groups, c.partitionCount)
@@ -560,7 +564,7 @@ func (c *phaseDIntegrationCluster) enableRaftForNode(id consensus.NodeID, node *
 func (c *phaseDIntegrationCluster) startGroupsForNode(ctx context.Context, t *testing.T, node *phaseDIntegrationNode, recoverEmptyStorageRejoin bool) {
 	t.Helper()
 	mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: node.id, PeerNodeIDs: c.peers, PartitionCount: c.partitionCount, Transport: c.transport, StorageDir: filepath.Join(node.dataDir, "meta", "raft"), StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine {
-		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
+		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), catalogservice.RaftStateMachine{Module: node.catalog}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
 	}, Partition: func(partitionID uint32) consensus.StateMachine {
 		return compositePartitionStateMachine{spaceservice.RaftStateMachine{Module: node.space, PartitionID: partitionID, PartitionCount: c.partitionCount}, schemaservice.RaftStateMachine{Manager: node.schema.SchemaManager, PartitionID: partitionID, PartitionCount: c.partitionCount}, graphservice.RaftStateMachine{Module: node.graph, PartitionID: partitionID, PartitionCount: c.partitionCount}, blobservice.RaftStateMachine{Module: node.blob, PartitionID: partitionID, PartitionCount: c.partitionCount}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionID: partitionID, PartitionCount: c.partitionCount}, node.projections.NewRaftStateMachine(partitionID)}
 	}}, ElectionTick: 20, HeartbeatTick: 1, RecoverEmptyStorageRejoin: recoverEmptyStorageRejoin})
@@ -613,7 +617,7 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 		logger = slog.New(slog.NewJSONHandler(buffer, nil))
 	}
 	host := &runtimetest.Runtime{Config: runtimetest.Config{DataDir: dataDir, Cluster: runtimetest.ClusterConfig{RaftPartitionCount: int(c.partitionCount)}}, LoggerValue: logger}
-	node := &phaseDIntegrationNode{id: id, dataDir: dataDir, space: spaceservice.NewModule(), schema: schemaservice.NewModule(""), graph: graphservice.NewModule(), blob: blobservice.NewModule(nil)}
+	node := &phaseDIntegrationNode{id: id, dataDir: dataDir, catalog: catalogservice.NewModule(), space: spaceservice.NewModule(), schema: schemaservice.NewModule(""), graph: graphservice.NewModule(), blob: blobservice.NewModule(nil)}
 	semanticConfig := c.semanticConfig
 	semanticConfig.SchemaReader = node.schema
 	semanticConfig.GraphReader = node.graph
@@ -621,6 +625,9 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 	node.semantic = semanticservice.NewModule(semanticConfig)
 	node.projections = projection.NewRegistryManager(c.partitionCount)
 	node.graph.WithProjectionRegistryManager(node.projections)
+	if result := node.catalog.Init(ctx, host); !result.OK {
+		t.Fatalf("catalog Init(%d): %v", id, result.Error)
+	}
 	if result := node.space.Init(ctx, host); !result.OK {
 		t.Fatalf("space Init(%d): %v", id, result.Error)
 	}
@@ -638,6 +645,8 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 	}
 	node.schema.SetDomainSpaceResolver(node.space)
 	node.schema.SetDomainTransactionAuthority(node.graph)
+	node.schema.SetEmbeddingTypeAuthority(node.catalog)
+	node.schema.SetSchemaClaimAuthority(schemaClaimAuthorityAdapter{catalog: node.catalog})
 	if err := node.schema.MigrateLegacyDomainSchemas(ctx); err != nil {
 		t.Fatalf("schema authority migration(%d): %v", id, err)
 	}
@@ -810,6 +819,83 @@ func (c *phaseDIntegrationCluster) leaderForSpace(ctx context.Context, t *testin
 		t.Fatalf("space partition leader unavailable or inconsistent: %v", err)
 	}
 	return leader
+}
+
+func (c *phaseDIntegrationCluster) systemLeader(ctx context.Context, t *testing.T) consensus.NodeID {
+	t.Helper()
+	var leader consensus.NodeID
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		leader = 0
+		for _, node := range c.nodes {
+			group, ok := node.groups.Group(consensus.SystemGroupID)
+			if !ok || group.Leader() == 0 {
+				return false
+			}
+			if leader == 0 {
+				leader = group.Leader()
+				continue
+			}
+			if group.Leader() != leader {
+				return false
+			}
+		}
+		return leader != 0
+	}); err != nil {
+		t.Fatalf("system leader unavailable or inconsistent: %v", err)
+	}
+	return leader
+}
+
+func (c *phaseDIntegrationCluster) promoteGroup(ctx context.Context, t *testing.T, groupID consensus.GroupID, target consensus.NodeID) consensus.NodeID {
+	t.Helper()
+	current := c.systemLeader(ctx, t)
+	if groupID != consensus.SystemGroupID {
+		current = 0
+		for _, node := range c.nodes {
+			group, ok := node.groups.Group(groupID)
+			if ok && group.Leader() != 0 {
+				current = group.Leader()
+				break
+			}
+		}
+	}
+	if current == target {
+		return target
+	}
+	promoteCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	oldGroup, ok := c.nodes[current].groups.Group(groupID)
+	if !ok {
+		t.Fatalf("old leader %d has no group %s", current, groupID)
+	}
+	_, leaderCommit, _ := oldGroup.Progress()
+	if err := consensus.WaitUntil(promoteCtx, 10*time.Millisecond, func() bool {
+		candidate, ok := c.nodes[target].groups.Group(groupID)
+		if !ok {
+			return false
+		}
+		_, targetCommit, targetApplied := candidate.Progress()
+		return targetCommit >= leaderCommit && targetApplied >= leaderCommit
+	}); err != nil {
+		t.Fatalf("target %d did not catch up for group %s: %v", target, groupID, err)
+	}
+	candidate, _ := c.nodes[target].groups.Group(groupID)
+	term, _, _ := candidate.Progress()
+	if err := candidate.Step(promoteCtx, raftpb.Message{Type: raftpb.MsgTimeoutNow, From: uint64(current), To: uint64(target), Term: term}); err != nil {
+		t.Fatalf("promote group %s to node %d: %v", groupID, target, err)
+	}
+	if err := consensus.WaitUntil(promoteCtx, 10*time.Millisecond, func() bool {
+		for _, node := range c.nodes {
+			group, ok := node.groups.Group(groupID)
+			if !ok || group.Leader() != target {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("group %s did not promote to node %d: %v", groupID, target, err)
+	}
+	return target
 }
 
 func (c *phaseDIntegrationCluster) waitForSpace(ctx context.Context, t *testing.T, spaceID string) {
