@@ -29,6 +29,7 @@ reopen Gates 1–12.
 | Phase 2 MVCC, canonical data and dependencies | Complete | [`phase-2-mvcc-canonical-data-dependencies-implementation-plan.md`](phase-2-mvcc-canonical-data-dependencies-implementation-plan.md) and [`phase-2-exit-review.md`](phase-2-exit-review.md) record the public contracts, stable identities, MVCC/retention, security overlays, dependencies, transaction-local rejection and cross-repository validation |
 | Phase 3 schema, catalogs and inference control plane | In progress | [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md) defines the API, global claim authority, domain catalogs, schema planning, managed inference, SDK, Console and Lab tranches |
 | Phase 3D schema planning and distributed backfills | Qualified | [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md) records split-leader claim reconciliation, retirement fences, leased worker failover, crash/reclaim, canonical node/edge promotion and restart evidence |
+| Phase 3E managed inference control plane | Qualified | [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md) records scheduled attempt reconciliation, provider lost-response handling, deterministic failover, watch resume, restart and fail-closed legacy migration evidence |
 
 ## Baseline rules
 
@@ -120,7 +121,16 @@ reserve through the authoritative attempt state machine, fence provider access, 
 retain legacy policy/usage projections only as compatibility evidence. Missing price
 authority still fails closed, while cost-limited budgets that pin an exact active
 price-definition version now reserve and charge through authoritative attempt state.
-Broader distributed and operational attempt evidence remains in progress.
+A system-leader-only runtime reconciler now finalizes expired pre-start attempts and
+conservatively marks post-start lost responses `AMBIGUOUS`. Multi-node evidence
+covers one-call terminal-publication loss, duplicate suppression after failover,
+deterministic route failover and retry limits, terminal replay, watch resume and
+restart. Deterministic legacy endpoint, non-embedding model and capability mappings
+create stable version-one replacement resources; ambiguous types, credentials,
+mutable aliases, accounting evidence and target conflicts fail closed before any
+partial replacement write. Tranche 3E is qualified under
+[`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md); Tranche 3F and
+the full cross-repository Phase 3 exit review remain in progress.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated

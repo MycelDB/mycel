@@ -43,6 +43,8 @@ import (
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	usageservice "github.com/myceldb/mycel/internal/usage/service"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const LogFilename = "myceld.log"
@@ -374,6 +376,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 	semanticService.WithAuthorizationRevisionSink(automationService)
 	schemaBackfillWorker := schemaservice.NewSchemaBackfillWorker(schemaservice.SchemaBackfillWorkerConfig{Enabled: true, Interval: 5 * time.Second, LeaseDuration: 30 * time.Second, RetryDelay: 30 * time.Second, BatchSize: 100, WorkerID: identity.NodeID}, schemaService, schemaBackfillScopeLister{spaces: spaceService}, schemaBackfillLeaderGate{graph: graphService}, schemaBackfillGraphExecutor{graph: graphService})
 	catalogClaimReconciler := catalogservice.NewClaimReconciler(catalogservice.ClaimReconcilerConfig{Enabled: true, Interval: 5 * time.Second}, catalogService, catalogClaimRootReader{schema: schemaService, inference: inferenceService})
+	inferenceAttemptReconciler := inferenceservice.NewInferenceAttemptReconciler(inferenceservice.InferenceAttemptReconcilerConfig{Enabled: true, Interval: 5 * time.Second, BatchSize: 100}, inferenceService)
 	if cfg.Cluster.RaftRuntimeConfigured() {
 		rt.ProjectionRegistries = projection.NewRegistryManager(uint32(cfg.Cluster.RaftPartitionCount))
 		semanticService.WithProjectionRegistryManager(rt.ProjectionRegistries)
@@ -450,7 +453,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			return artifacts, nil
 		})
 	}
-	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService, catalogClaimReconciler, schemaBackfillWorker}); err != nil {
+	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService, catalogClaimReconciler, inferenceAttemptReconciler, schemaBackfillWorker}); err != nil {
 		_ = rt.Close()
 		return nil, err
 	}
@@ -533,6 +536,27 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			return nil, fmt.Errorf("recover wal: %w", err)
 		}
 		logger.Info("wal recovery complete", "applied_lsn", applied, "last_committed_lsn", rt.WAL.LastCommittedLSN(), "duration", time.Since(started))
+	}
+	inferenceMigrationDeadline := time.Now().Add(30 * time.Second)
+	for {
+		_, err := inferenceService.MigrateLegacyInferenceResources(ctx, nil)
+		if err == nil {
+			break
+		}
+		if !cfg.Cluster.RaftRuntimeConfigured() || status.Code(err) != codes.Unavailable {
+			_ = rt.Close()
+			return nil, fmt.Errorf("migrate authoritative inference resources: %w", err)
+		}
+		if time.Now().After(inferenceMigrationDeadline) {
+			_ = rt.Close()
+			return nil, fmt.Errorf("migrate authoritative inference resources: timed out waiting for the system-Raft leader")
+		}
+		select {
+		case <-ctx.Done():
+			_ = rt.Close()
+			return nil, fmt.Errorf("migrate authoritative inference resources: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
 		_ = rt.Close()

@@ -20,6 +20,7 @@ import (
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/identity/model"
+	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	"github.com/myceldb/mycel/internal/projection"
 	runtimetest "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
@@ -74,6 +75,7 @@ type phaseDIntegrationNode struct {
 	schema      *schemaservice.Module
 	graph       *graphservice.Module
 	blob        *blobservice.Module
+	inference   *inferenceservice.Module
 	semantic    *semanticservice.Module
 	projections *projection.RegistryManager
 	groups      *consensus.MultiGroup
@@ -558,13 +560,14 @@ func (c *phaseDIntegrationCluster) enableRaftForNode(id consensus.NodeID, node *
 	node.graph.EnableProjectionLifecycle(node.groups, id, c.partitionCount)
 	node.graph.EnableExperimentalRaftNetworking(id, nil, "")
 	node.blob.EnableExperimentalRaft(node.groups, c.partitionCount)
+	node.inference.EnableExperimentalAuthorizationRaft(node.groups)
 	node.semantic.EnableExperimentalRaft(node.groups, c.partitionCount)
 }
 
 func (c *phaseDIntegrationCluster) startGroupsForNode(ctx context.Context, t *testing.T, node *phaseDIntegrationNode, recoverEmptyStorageRejoin bool) {
 	t.Helper()
 	mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: node.id, PeerNodeIDs: c.peers, PartitionCount: c.partitionCount, Transport: c.transport, StorageDir: filepath.Join(node.dataDir, "meta", "raft"), StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine {
-		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), catalogservice.RaftStateMachine{Module: node.catalog}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
+		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), catalogservice.RaftStateMachine{Module: node.catalog}, inferenceservice.AuthorizationRaftStateMachine{Module: node.inference}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
 	}, Partition: func(partitionID uint32) consensus.StateMachine {
 		return compositePartitionStateMachine{spaceservice.RaftStateMachine{Module: node.space, PartitionID: partitionID, PartitionCount: c.partitionCount}, schemaservice.RaftStateMachine{Manager: node.schema.SchemaManager, PartitionID: partitionID, PartitionCount: c.partitionCount}, graphservice.RaftStateMachine{Module: node.graph, PartitionID: partitionID, PartitionCount: c.partitionCount}, blobservice.RaftStateMachine{Module: node.blob, PartitionID: partitionID, PartitionCount: c.partitionCount}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionID: partitionID, PartitionCount: c.partitionCount}, node.projections.NewRaftStateMachine(partitionID)}
 	}}, ElectionTick: 20, HeartbeatTick: 1, RecoverEmptyStorageRejoin: recoverEmptyStorageRejoin})
@@ -617,7 +620,7 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 		logger = slog.New(slog.NewJSONHandler(buffer, nil))
 	}
 	host := &runtimetest.Runtime{Config: runtimetest.Config{DataDir: dataDir, Cluster: runtimetest.ClusterConfig{RaftPartitionCount: int(c.partitionCount)}}, LoggerValue: logger}
-	node := &phaseDIntegrationNode{id: id, dataDir: dataDir, catalog: catalogservice.NewModule(), space: spaceservice.NewModule(), schema: schemaservice.NewModule(""), graph: graphservice.NewModule(), blob: blobservice.NewModule(nil)}
+	node := &phaseDIntegrationNode{id: id, dataDir: dataDir, catalog: catalogservice.NewModule(), space: spaceservice.NewModule(), schema: schemaservice.NewModule(""), graph: graphservice.NewModule(), blob: blobservice.NewModule(nil), inference: inferenceservice.NewModule()}
 	semanticConfig := c.semanticConfig
 	semanticConfig.SchemaReader = node.schema
 	semanticConfig.GraphReader = node.graph
@@ -639,6 +642,9 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 	}
 	if result := node.blob.Init(ctx, host); !result.OK {
 		t.Fatalf("blob Init(%d): %v", id, result.Error)
+	}
+	if result := node.inference.Init(ctx, host); !result.OK {
+		t.Fatalf("inference Init(%d): %v", id, result.Error)
 	}
 	if result := node.semantic.Init(ctx, host); !result.OK {
 		t.Fatalf("semantic Init(%d): %v", id, result.Error)

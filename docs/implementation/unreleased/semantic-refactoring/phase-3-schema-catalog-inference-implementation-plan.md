@@ -156,6 +156,21 @@ Make `internal/inference` the sole authoritative provider control plane:
 
 Endpoint or credential rotation may preserve a definition only when the pinned model, preprocessing and output contract is unchanged. A changed model or preprocessing contract requires a new profile version, embedding type and definition transition.
 
+Implementation status: the replacement inference authority, exact resource/version
+contracts, encrypted credentials, authorization revisions, price-bound budget
+admission, provider-start fencing, duplicate suppression, conservative ambiguity,
+sanitized attempt evidence, replay and snapshot support are implemented. A runtime
+service now reconciles expired attempts only on the local system-Raft leader.
+Multi-node evidence covers terminal-publication loss after one provider call,
+duplicate suppression after failover, conservative ambiguous settlement,
+deterministic configured failover, retry limits, terminal replay, reconnectable
+watch cursors and restart persistence. Deterministic legacy endpoint,
+non-embedding model and capability mappings create stable version-one replacement
+resources; ambiguous embedding types, credentials, mutable aliases, old accounting
+evidence and target conflicts fail closed before partial writes. Tranche 3E is
+qualified for transition to 3F under
+[`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md).
+
 ### Tranche 3F — SDKs, Console and Lab
 
 Go and Rust SDKs:

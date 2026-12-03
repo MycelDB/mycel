@@ -70,9 +70,8 @@ git diff --check
 - Destructive Compose and k3d disruption qualification remains separately
   approval-bound and was not required or executed for this non-destructive
   tranche exit.
-- Tranche 3E retains managed inference attempt reconciliation, provider
-  lost-response/failover evidence, watch resume, and deterministic legacy
-  resource migration.
+- Tranche 3E managed inference follow-on work is qualified separately under
+  [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md).
 
 ## Verdict
 
