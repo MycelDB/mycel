@@ -208,9 +208,14 @@ modes, exact route targets and credentials, privacy requirements, embedding-type
 claims, budget dependencies, parameter definitions/defaults, activation,
 deprecation/reactivation, retirement, deletion, diagnostics, dependencies, and
 usage references. Tauri never accepts model fingerprints or profile etags from
-TypeScript. Remaining managed inference budget, grant, policy, and catalog
-lifecycle controls, executable Lab scenario drivers, and cross-repository exit
-evidence remain pending.
+TypeScript. Managed inference-budget management now also covers parent/version
+creation, operation and workload-mode applicability, request/attempt/concurrency,
+batching, token, duration, and integer-micros cost limits, exact price-version
+dependencies, active-version selection, diagnostics, and scoped authoritative
+usage. Limit, usage, and revision values that exceed JavaScript's safe integer
+range remain decimal strings. Remaining managed inference grant, policy, and
+catalog lifecycle controls, executable Lab scenario drivers, and cross-repository
+exit evidence remain pending.
 
 Go and Rust SDKs:
 
