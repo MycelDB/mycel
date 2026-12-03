@@ -29,6 +29,8 @@ import (
 	spacemodel "github.com/myceldb/mycel/internal/space/model"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type phaseDIntegrationCluster struct {
@@ -133,6 +135,123 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	cluster.waitForSchema(ctx, t, domainID)
 	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 	cluster.waitForNoVectorStore(ctx, t, "phase-d-store")
+}
+
+func TestPhaseDSchemaPlanStaleReplayFailoverAndRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cluster := newPhaseDIntegrationCluster(t, 1)
+	cluster.start(ctx, t)
+	defer cluster.close()
+	cluster.waitForLeaders(ctx, t)
+
+	ownerID := uuid.NewString()
+	created, err := cluster.nodes[1].space.CreateSpaceWithResult(ctx, spaceservice.CreateSpaceInput{Name: "schema authority", OwnerPrincipalID: identity.PrincipalID(ownerID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaceID := created.Space.SpaceID.String()
+	domainID := created.Domain.ID
+	cluster.waitForSpace(ctx, t, spaceID)
+	leader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[leader].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
+		t.Fatal(err)
+	}
+	cluster.waitForSchema(ctx, t, domainID)
+
+	plannedSource := fmt.Sprintf("schema \"phase-d\" version \"v2\" mode strict domain %s\nnode Person {\n  firstName: string required\n  lastName?: string\n}", domainID)
+	base := uint64(1)
+	stalePlan, err := cluster.nodes[leader].schema.PlanSchema(ctx, domainID, plannedSource, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
+	if _, err := cluster.nodes[leader].graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Concurrent"}}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := cluster.nodes[leader].graph.CommitTransactionGraph(ctx, tx); err != nil {
+		t.Fatal(err)
+	} else if result.CommittedRevision != 2 {
+		t.Fatalf("concurrent revision=%d, want 2", result.CommittedRevision)
+	}
+	if _, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, stalePlan.ID, stalePlan.StructuralFingerprint, stalePlan.BaseRevision, "stale-after-graph"); status.Code(err) != codes.Aborted {
+		t.Fatalf("stale schema plan error=%v, want ABORTED", err)
+	}
+
+	base = 2
+	plan, err := cluster.nodes[leader].schema.PlanSchema(ctx, domainID, plannedSource, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "apply-after-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Revision != 3 {
+		t.Fatalf("schema apply revision=%d, want 3", applied.Revision)
+	}
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, node := range cluster.nodes {
+			value, domainRevision, schemaRevision, err := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+			if err != nil || domainRevision != 3 || schemaRevision != 3 || len(value.NodeTypes) != 1 || len(value.NodeTypes[0].Properties) != 2 || value.Catalog.AppliedSchemaPlans[plan.ID].AppliedRevision != 3 {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("schema plan did not converge atomically: %v", err)
+	}
+
+	nextLeader := leader%3 + 1
+	leader = promoteClusteredLexicalNodeForTest(t, ctx, cluster, spaceID, leader, nextLeader)
+	replayed, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "apply-after-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Revision != 3 {
+		t.Fatalf("failover replay revision=%d, want 3", replayed.Revision)
+	}
+	catalogDefinition, err := cluster.nodes[leader].schema.CreateEmbeddingDefinition(ctx, schemaservice.CreateEmbeddingDefinitionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Key: "documents", DisplayName: "Documents", IdempotencyKey: "schema-failover-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if catalogDefinition.CreateRevision != 4 || catalogDefinition.UpdateRevision != 4 {
+		t.Fatalf("catalog definition revisions=%d/%d, want 4", catalogDefinition.CreateRevision, catalogDefinition.UpdateRevision)
+	}
+	duplicateDefinition, err := cluster.nodes[leader].schema.CreateEmbeddingDefinition(ctx, schemaservice.CreateEmbeddingDefinitionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Key: "documents", DisplayName: "Documents", IdempotencyKey: "schema-failover-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicateDefinition.ID != catalogDefinition.ID || duplicateDefinition.CreateRevision != 4 {
+		t.Fatalf("catalog replay=%+v, want id=%s revision=4", duplicateDefinition, catalogDefinition.ID)
+	}
+
+	cluster.restart(ctx, t)
+	cluster.waitForLeaders(ctx, t)
+	cluster.waitForSpace(ctx, t, spaceID)
+	cluster.waitForSchema(ctx, t, domainID)
+	leader = cluster.leaderForSpace(ctx, t, spaceID)
+	duplicateDefinition, err = cluster.nodes[leader].schema.CreateEmbeddingDefinition(ctx, schemaservice.CreateEmbeddingDefinitionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Key: "documents", DisplayName: "Documents", IdempotencyKey: "schema-failover-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicateDefinition.ID != catalogDefinition.ID || duplicateDefinition.CreateRevision != 4 {
+		t.Fatalf("restart catalog replay=%+v, want id=%s revision=4", duplicateDefinition, catalogDefinition.ID)
+	}
+	replayed, err = cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "apply-after-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Revision != 3 {
+		t.Fatalf("restart replay revision=%d, want 3", replayed.Revision)
+	}
+	_, domainRevision, schemaRevision, err := cluster.nodes[leader].graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if domainRevision != 4 || schemaRevision != 4 {
+		t.Fatalf("replay advanced authority domain=%d schema=%d", domainRevision, schemaRevision)
+	}
 }
 
 func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
