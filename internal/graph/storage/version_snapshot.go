@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
 // NodeVersionSnapshot and EdgeVersionSnapshot preserve authoritative graph
@@ -19,6 +20,14 @@ type EdgeVersionSnapshot struct {
 	Revision uint64     `json:"revision"`
 	Edge     graph.Edge `json:"edge"`
 	Deleted  bool       `json:"deleted,omitempty"`
+}
+
+// DomainSchemaVersionSnapshot preserves authoritative schema/catalog history
+// across Raft snapshot installation.
+type DomainSchemaVersionSnapshot struct {
+	Revision uint64              `json:"revision"`
+	Schema   schema.DomainSchema `json:"schema"`
+	Deleted  bool                `json:"deleted,omitempty"`
 }
 
 func (s *LocalStore) VersionSnapshots(ctx context.Context) ([]NodeVersionSnapshot, []EdgeVersionSnapshot, error) {
@@ -63,4 +72,20 @@ func (s *LocalStore) VersionSnapshots(ctx context.Context) ([]NodeVersionSnapsho
 		return edges[i].Revision < edges[j].Revision
 	})
 	return nodes, edges, nil
+}
+
+func (s *LocalStore) DomainSchemaVersionSnapshots(ctx context.Context) ([]DomainSchemaVersionSnapshot, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]DomainSchemaVersionSnapshot, 0, len(s.domainSchemaHistory))
+	for _, version := range s.domainSchemaHistory {
+		out = append(out, DomainSchemaVersionSnapshot{Revision: version.Revision, Schema: cloneDomainSchema(version.Schema), Deleted: version.Deleted})
+	}
+	return out, nil
 }

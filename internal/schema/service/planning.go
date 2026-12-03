@@ -190,13 +190,19 @@ func (m *SchemaManager) buildSchemaPlan(ctx context.Context, domainID graph.Doma
 	if err := ctx.Err(); err != nil {
 		return SchemaPlan{}, err
 	}
-	current, err := m.store.GetDomainSchema(ctx, domainID)
+	if err := m.EnsureLinearizableRead(ctx, domainID); err != nil {
+		return SchemaPlan{}, err
+	}
+	current, domainRevision, _, err := m.readDomainSchemaState(ctx, "", domainID)
 	if errors.Is(err, schema.ErrNotFound) {
 		current = schema.DomainSchema{DomainID: domainID, Mode: schema.SchemaModePermissive}.Normalize()
 	} else if err != nil {
 		return SchemaPlan{}, err
 	}
 	baseRevision := current.Catalog.Revision
+	if m.domainAuthority != nil {
+		baseRevision = domainRevision
+	}
 	if expectedBaseRevision != nil && *expectedBaseRevision != baseRevision {
 		return SchemaPlan{}, status.Error(codes.Aborted, "schema plan base revision changed")
 	}
@@ -286,7 +292,7 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan belongs to another domain")
 	}
 	if !retained {
-		item, err := m.store.GetDomainSchema(ctx, expectedDomainID)
+		item, _, _, err := m.readDomainSchemaState(ctx, "", expectedDomainID)
 		if err == nil {
 			if applied, ok := item.Catalog.AppliedSchemaPlans[planID]; ok {
 				return replayAppliedSchemaPlan(applied, item.DomainID, expectedFingerprint, expectedBaseRevision, idempotencyKey)
@@ -296,7 +302,7 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 		}
 		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan is unavailable or expired")
 	}
-	current, err := m.store.GetDomainSchema(ctx, domainID)
+	current, domainRevision, _, err := m.readDomainSchemaState(ctx, "", domainID)
 	if err != nil {
 		if errors.Is(err, schema.ErrNotFound) {
 			current = schema.DomainSchema{DomainID: domainID, Mode: schema.SchemaModePermissive}.Normalize()
@@ -314,7 +320,11 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 	if expectedFingerprint != plan.StructuralFingerprint {
 		return ApplySchemaPlanResult{}, status.Error(codes.Aborted, "schema plan fingerprint changed")
 	}
-	if expectedBaseRevision != plan.BaseRevision || current.Catalog.Revision != plan.BaseRevision {
+	currentBaseRevision := current.Catalog.Revision
+	if m.domainAuthority != nil {
+		currentBaseRevision = domainRevision
+	}
+	if expectedBaseRevision != plan.BaseRevision || currentBaseRevision != plan.BaseRevision {
 		return ApplySchemaPlanResult{}, status.Error(codes.Aborted, "schema plan base revision changed")
 	}
 	if !plan.Applicable {
@@ -332,9 +342,14 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 	idempotencyDigest := catalogDigest([]string{planID, expectedFingerprint, fmt.Sprintf("%d", expectedBaseRevision), idempotencyKey})
 	applied := schema.AppliedSchemaPlan{PlanID: planID, BaseRevision: plan.BaseRevision, AppliedRevision: planned.Catalog.Revision, PlanFingerprint: plan.StructuralFingerprint, ActiveSchemaFingerprint: activeSchemaFingerprint(planned), IdempotencyDigest: idempotencyDigest, CreatedResources: created, ResolvedDependencies: append([]catalogmodel.ResolvedDependency(nil), plan.ResolvedDependencies...), ApplyTime: planned.UpdatedAt}
 	planned.Catalog.AppliedSchemaPlans[planID] = applied
-	expected := plan.BaseRevision
-	if err := m.commitDomainSchemaExpected(ctx, planned, &expected); err != nil {
+	expectedCatalogRevision := current.Catalog.Revision
+	commandID := "schema-plan-apply:" + planID + ":" + idempotencyDigest
+	committedRevision, err := m.commitDomainSchemaExpectedAt(ctx, "", planned, &expectedCatalogRevision, plan.BaseRevision, commandID)
+	if err != nil {
 		return ApplySchemaPlanResult{}, err
+	}
+	if committedRevision != applied.AppliedRevision {
+		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan committed at an unexpected domain revision")
 	}
 	m.planCache.remove(planID)
 	return applyResultFromRecord(applied, domainID), nil

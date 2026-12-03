@@ -62,6 +62,13 @@ func (m *SchemaManager) EnableExperimentalRaft(groups *consensus.MultiGroup, par
 }
 
 func (m *SchemaManager) EnsureLinearizableRead(ctx context.Context, domainID graph.DomainID) error {
+	if m.domainAuthority != nil {
+		spaceID, err := m.resolveDomainSpace(ctx, "", domainID)
+		if err != nil {
+			return err
+		}
+		return m.domainAuthority.EnsureLinearizableDomainSchemaRead(ctx, spaceID)
+	}
 	if m.raftGroups == nil {
 		return nil
 	}

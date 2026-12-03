@@ -452,6 +452,8 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		_ = rt.Close()
 		return nil, err
 	}
+	schemaService.SetDomainSpaceResolver(spaceService)
+	schemaService.SetDomainTransactionAuthority(graphService)
 	if err := catalogService.SeedBuiltinsBootstrap(ctx); err != nil {
 		_ = rt.Close()
 		return nil, fmt.Errorf("seed embedding catalog: %w", err)
@@ -526,6 +528,10 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			return nil, fmt.Errorf("recover wal: %w", err)
 		}
 		logger.Info("wal recovery complete", "applied_lsn", applied, "last_committed_lsn", rt.WAL.LastCommittedLSN(), "duration", time.Since(started))
+	}
+	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("migrate authoritative domain schemas: %w", err)
 	}
 	if err := principalService.EnsureBootstrapPrincipals(ctx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger); err != nil {
 		_ = rt.Close()

@@ -165,6 +165,14 @@ func normalizeGraphCommitRecordDomain(record *graphCommitRecord) error {
 			return fmt.Errorf("%w: edge domain_id %s does not match transaction domain_id %s", ErrInvalidInput, edge.DomainID, record.DomainID)
 		}
 	}
+	if record.DomainSchema != nil {
+		if record.DeleteDomainSchema || record.DomainSchema.DomainID.String() != record.DomainID {
+			return fmt.Errorf("%w: domain schema identity does not match transaction domain_id", ErrInvalidInput)
+		}
+	}
+	if record.DeleteDomainSchema && strings.TrimSpace(record.DomainID) == "" {
+		return fmt.Errorf("%w: deleted domain schema requires transaction domain_id", ErrInvalidInput)
+	}
 	return nil
 }
 
@@ -178,6 +186,9 @@ func firstRecordDomainID(record graphCommitRecord) string {
 		if edge.DomainID != uuid.Nil {
 			return edge.DomainID.String()
 		}
+	}
+	if record.DomainSchema != nil && record.DomainSchema.DomainID != uuid.Nil {
+		return record.DomainSchema.DomainID.String()
 	}
 	return ""
 }

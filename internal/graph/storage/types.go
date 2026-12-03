@@ -49,6 +49,8 @@ const (
 	RecordKindEdgePut                 RecordKind = 20
 	RecordKindEdgeTombstone           RecordKind = 21
 	RecordKindJournalChangeBatch      RecordKind = 30
+	RecordKindDomainSchemaPut         RecordKind = 40
+	RecordKindDomainSchemaTombstone   RecordKind = 41
 )
 
 type SegmentKind uint8
@@ -58,6 +60,7 @@ const (
 	SegmentKindNode    SegmentKind = 2
 	SegmentKindEdge    SegmentKind = 3
 	SegmentKindJournal SegmentKind = 4
+	SegmentKindSchema  SegmentKind = 5
 )
 
 type RecordLocation struct {
@@ -126,6 +129,7 @@ type Store interface {
 	ScanAdjacency(ctx context.Context, scan AdjacencyScan) ([]graph.EdgeID, string, error)
 	IndexStatuses(ctx context.Context) ([]IndexMetadata, error)
 	BlobRefCount(ctx context.Context, id graph.BlobID) (int, error)
+	GetDomainSchema(ctx context.Context) (schema.DomainSchema, uint64, error)
 }
 
 // IdempotencyRecord is transaction metadata persisted atomically with a graph
@@ -175,17 +179,21 @@ type CommitTiming struct {
 	TxnBeginAppend  time.Duration
 	NodeAppend      time.Duration
 	EdgeAppend      time.Duration
+	SchemaAppend    time.Duration
 	JournalAppend   time.Duration
 	TxnCommitAppend time.Duration
 	NodeSync        time.Duration
 	EdgeSync        time.Duration
 	JournalSync     time.Duration
+	SchemaSync      time.Duration
 	TxnSync         time.Duration
 	InMemoryApply   time.Duration
 	NodePuts        int
 	NodeDeletes     int
 	EdgePuts        int
 	EdgeDeletes     int
+	SchemaPuts      int
+	SchemaDeletes   int
 	TouchedDomains  int
 }
 
@@ -195,6 +203,7 @@ type Txn interface {
 	ExpectRevision(revision uint64)
 	ExpectRevisionFence(fence RevisionFence)
 	ExpectDataRevision(fence DataRevisionFence)
+	ExpectDomainSchemaCatalogRevision(revision uint64)
 	SetIdentity(commandID string, transactionID uuid.UUID) error
 	SetChangeBatch(input ChangeBatchInput) error
 	SetCommitHook(hook CommitHook)
@@ -204,6 +213,8 @@ type Txn interface {
 	DeleteNode(id graph.NodeID) error
 	PutEdge(edge graph.Edge) error
 	DeleteEdge(id graph.EdgeID) error
+	PutDomainSchema(value schema.DomainSchema) error
+	DeleteDomainSchema(domainID graph.DomainID) error
 	Commit() error
 	CommitWithInfo() (CommitInfo, error)
 	Rollback() error

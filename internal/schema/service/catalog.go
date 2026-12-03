@@ -15,6 +15,7 @@ import (
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	schemacompile "github.com/myceldb/mycel/internal/schema/compile"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 	"google.golang.org/grpc/codes"
@@ -502,7 +503,7 @@ func (m *SchemaManager) GetEmbeddingDefinitionClaim(ctx context.Context, scope D
 	if err := m.EnsureLinearizableRead(ctx, scope.DomainID); err != nil {
 		return catalogmodel.LocalClaimTombstone{}, err
 	}
-	value, err := m.store.GetDomainSchema(ctx, scope.DomainID)
+	value, _, _, err := m.readDomainSchemaState(ctx, scope.SpaceID, scope.DomainID)
 	if errors.Is(err, schema.ErrNotFound) {
 		return catalogmodel.LocalClaimTombstone{}, status.Error(codes.NotFound, "embedding definition usage claim root not found")
 	}
@@ -959,12 +960,16 @@ func (m *SchemaManager) mutateDomainCatalog(ctx context.Context, scope DomainCat
 	}
 	m.catalogMu.Lock()
 	defer m.catalogMu.Unlock()
-	value, err := m.store.GetDomainSchema(ctx, scope.DomainID)
+	value, domainRevision, _, err := m.readDomainSchemaState(ctx, scope.SpaceID, scope.DomainID)
+	var previous *schema.DomainSchema
 	if err != nil {
 		if !errors.Is(err, schema.ErrNotFound) {
 			return err
 		}
 		value = schema.DomainSchema{DomainID: scope.DomainID, Mode: schema.SchemaModePermissive}
+	} else {
+		cloned := value
+		previous = &cloned
 	}
 	value = value.Normalize()
 	if prior, ok := value.Catalog.Idempotency[commandID]; ok {
@@ -973,7 +978,11 @@ func (m *SchemaManager) mutateDomainCatalog(ctx context.Context, scope DomainCat
 		}
 		return nil
 	}
-	nextRevision := value.Catalog.Revision + 1
+	expectedCatalogRevision := value.Catalog.Revision
+	nextRevision := expectedCatalogRevision + 1
+	if m.domainAuthority != nil {
+		nextRevision = domainRevision + 1
+	}
 	now := m.now()
 	if err := mutate(&value, nextRevision, now); err != nil {
 		return err
@@ -981,14 +990,30 @@ func (m *SchemaManager) mutateDomainCatalog(ctx context.Context, scope DomainCat
 	value.Catalog.Revision = nextRevision
 	value.Catalog.Idempotency[commandID] = digest
 	value.ID = uuid.New()
-	return m.putDomainSchema(ctx, value, false)
+	if value.CreatedAt.IsZero() {
+		value.CreatedAt = now
+	}
+	value.UpdatedAt = now
+	value, err = schemacompile.AssignStableIDs(value, previous)
+	if err != nil {
+		return err
+	}
+	compiled, err := schemacompile.Compile(value)
+	if err != nil {
+		return err
+	}
+	_, err = m.commitDomainSchemaExpectedAt(ctx, scope.SpaceID, compiled.Schema, &expectedCatalogRevision, domainRevision, "domain-catalog:"+commandID)
+	return err
 }
 
 func (m *SchemaManager) domainCatalogSchema(ctx context.Context, scope DomainCatalogScope) (schema.DomainSchema, error) {
 	if err := validateDomainCatalogScope(scope); err != nil {
 		return schema.DomainSchema{}, err
 	}
-	value, err := m.store.GetDomainSchema(ctx, scope.DomainID)
+	if err := m.EnsureLinearizableRead(ctx, scope.DomainID); err != nil {
+		return schema.DomainSchema{}, err
+	}
+	value, _, _, err := m.readDomainSchemaState(ctx, scope.SpaceID, scope.DomainID)
 	if err != nil {
 		if errors.Is(err, schema.ErrNotFound) {
 			return schema.DomainSchema{}, status.Error(codes.NotFound, "domain catalog not found")

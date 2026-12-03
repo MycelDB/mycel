@@ -23,6 +23,7 @@ import (
 
 // Manager exposes schema lookup, resolution, and graph validation.
 type Manager interface {
+	EnsureLinearizableRead(ctx context.Context, domainID graph.DomainID) error
 	GetDomainSchema(ctx context.Context, domainID graph.DomainID) (schema.DomainSchema, error)
 	PutDomainSchema(ctx context.Context, schema schema.DomainSchema) error
 	DeleteDomainSchema(ctx context.Context, domainID graph.DomainID) error
@@ -46,6 +47,8 @@ type SchemaManager struct {
 	catalogMu          sync.Mutex
 	planMu             sync.Mutex
 	planCache          *schemaPlanCache
+	domainAuthority    DomainTransactionAuthority
+	domainResolver     DomainSpaceResolver
 }
 
 func NewManager(store storage.Store) *SchemaManager {
@@ -79,7 +82,8 @@ func (m *SchemaManager) WarmCache(ctx context.Context) error {
 }
 
 func (m *SchemaManager) GetDomainSchema(ctx context.Context, domainID graph.DomainID) (schema.DomainSchema, error) {
-	return m.store.GetDomainSchema(ctx, domainID)
+	value, _, _, err := m.readDomainSchemaState(ctx, "", domainID)
+	return value, err
 }
 
 func (m *SchemaManager) PutDomainSchemaGWL(ctx context.Context, domainID graph.DomainID, source string) error {
@@ -106,18 +110,27 @@ func (m *SchemaManager) putDomainSchema(ctx context.Context, value schema.Domain
 	value = value.Normalize()
 	var previous *schema.DomainSchema
 	expectedCatalogRevision := uint64(0)
-	if current, getErr := m.store.GetDomainSchema(ctx, value.DomainID); getErr == nil {
+	current, domainRevision, _, getErr := m.readDomainSchemaState(ctx, "", value.DomainID)
+	if getErr == nil {
 		previous = &current
 		expectedCatalogRevision = current.Catalog.Revision
 		if preserveCatalog {
 			value.Catalog = current.Catalog
-			value.Catalog.Revision = expectedCatalogRevision + 1
+			if m.domainAuthority != nil {
+				value.Catalog.Revision = domainRevision + 1
+			} else {
+				value.Catalog.Revision = expectedCatalogRevision + 1
+			}
 		}
 	} else if !errors.Is(getErr, schema.ErrNotFound) {
 		return getErr
 	}
 	if preserveCatalog && previous == nil {
-		value.Catalog.Revision = 1
+		if m.domainAuthority != nil {
+			value.Catalog.Revision = domainRevision + 1
+		} else {
+			value.Catalog.Revision = 1
+		}
 	}
 	value, err = schemacompile.AssignStableIDs(value, previous)
 	if err != nil {
@@ -138,7 +151,8 @@ func (m *SchemaManager) putDomainSchema(ctx context.Context, value schema.Domain
 	if err != nil {
 		return err
 	}
-	return m.commitDomainSchemaExpected(ctx, compiled.Schema, &expectedCatalogRevision)
+	_, err = m.commitDomainSchemaExpectedAt(ctx, "", compiled.Schema, &expectedCatalogRevision, domainRevision, "schema-put-"+value.DomainID.String()+"-"+uuid.NewString())
+	return err
 }
 
 func (m *SchemaManager) DeleteDomainSchema(ctx context.Context, domainID graph.DomainID) error {
@@ -147,13 +161,18 @@ func (m *SchemaManager) DeleteDomainSchema(ctx context.Context, domainID graph.D
 		return err
 	}
 	defer release()
-	current, getErr := m.store.GetDomainSchema(ctx, domainID)
+	current, domainRevision, _, getErr := m.readDomainSchemaState(ctx, "", domainID)
 	if getErr == nil && !current.Catalog.Empty() {
 		now := m.now()
 		preserved := schema.DomainSchema{ID: uuid.New(), DomainID: domainID, Mode: schema.SchemaModePermissive, Catalog: current.Catalog, CreatedAt: now, UpdatedAt: now}
 		expectedCatalogRevision := current.Catalog.Revision
-		preserved.Catalog.Revision = expectedCatalogRevision + 1
-		return m.commitDomainSchemaExpected(ctx, preserved, &expectedCatalogRevision)
+		if m.domainAuthority != nil {
+			preserved.Catalog.Revision = domainRevision + 1
+		} else {
+			preserved.Catalog.Revision = expectedCatalogRevision + 1
+		}
+		_, err := m.commitDomainSchemaExpectedAt(ctx, "", preserved, &expectedCatalogRevision, domainRevision, "schema-delete-preserve-catalog-"+domainID.String()+"-"+uuid.NewString())
+		return err
 	}
 	if getErr != nil && !errors.Is(getErr, schema.ErrNotFound) {
 		return getErr
@@ -194,7 +213,7 @@ func (m *SchemaManager) applyDeleteDomainSchema(ctx context.Context, domainID gr
 }
 
 func (m *SchemaManager) ResolveNodeLabel(ctx context.Context, domainID graph.DomainID, label string) ([]schema.NodeType, error) {
-	value, err := m.store.GetDomainSchema(ctx, domainID)
+	value, err := m.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +228,7 @@ func (m *SchemaManager) ResolveNodeLabel(ctx context.Context, domainID graph.Dom
 }
 
 func (m *SchemaManager) ResolveEdgeLabel(ctx context.Context, domainID graph.DomainID, label string) ([]schema.EdgeType, error) {
-	value, err := m.store.GetDomainSchema(ctx, domainID)
+	value, err := m.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, err
 	}
@@ -224,10 +243,12 @@ func (m *SchemaManager) ResolveEdgeLabel(ctx context.Context, domainID graph.Dom
 }
 
 func (m *SchemaManager) compiledFor(ctx context.Context, domainID graph.DomainID) (*schemacompile.CompiledSchema, error) {
-	if compiled, ok := m.cache.get(domainID); ok {
-		return compiled, nil
+	if m.domainAuthority == nil {
+		if compiled, ok := m.cache.get(domainID); ok {
+			return compiled, nil
+		}
 	}
-	value, err := m.store.GetDomainSchema(ctx, domainID)
+	value, err := m.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, err
 	}

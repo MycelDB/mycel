@@ -60,9 +60,17 @@ across restart/snapshot until partition acknowledgements reconcile them. Operato
 reconciliation now verifies linearizable authoritative definition/profile roots,
 repairs lost bind/release acknowledgements from local `BOUND`, `ABANDONED`, and
 `DELETED` evidence, and converts missing or contradictory roots into durable
-`UNRESOLVED` retirement fences. Domain catalogs and revision-bound schema apply
-remain in progress. The replacement
-inference authority now includes system-Raft-replicated endpoint/model/capability,
+`UNRESOLVED` retirement fences. Domain schema/catalog aggregates are now a
+first-class graph transaction family: direct, WAL and Raft commits share the
+prepared-record protocol and domain watermark; stale plans/catalog writes fence on
+the same domain revision; checkpoints, graph snapshots and deterministic legacy
+migration preserve complete schema history; and corrupt or missing committed
+schema records fail closed. The legacy schema store is now a compatibility
+projection, with authoritative graph values and tombstones taking precedence.
+Resolved defaults, claim issuance/release, affected-index compilation,
+dynamic-field promotion/backfill, and broader failover/ambiguity evidence remain in
+progress. The replacement inference authority now includes
+system-Raft-replicated endpoint/model/capability,
 immutable capability-bound price-definition versions, profile-version,
 budget-policy-version, and write-only credential resources with
 exact dependency fingerprints, deterministic routing, global embedding-type claims,

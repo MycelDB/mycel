@@ -27,9 +27,10 @@ var preparedRecordMagic = []byte("KPREP1\n")
 type FamilyKind string
 
 const (
-	FamilyGraphNode FamilyKind = "graph.node"
-	FamilyGraphEdge FamilyKind = "graph.edge"
-	FamilyJournal   FamilyKind = "journal.change_batch"
+	FamilyGraphNode    FamilyKind = "graph.node"
+	FamilyGraphEdge    FamilyKind = "graph.edge"
+	FamilyJournal      FamilyKind = "journal.change_batch"
+	FamilyDomainSchema FamilyKind = "schema.domain"
 )
 
 // ChangeBatchInput is the deterministic logical journal input attached before

@@ -432,6 +432,9 @@ func (s *LocalStore) rebuildCheckpointHistory(ctx context.Context, throughRevisi
 	}
 	s.nodeHistory = map[graph.NodeID][]nodeVersion{}
 	s.edgeHistory = map[graph.EdgeID][]edgeVersion{}
+	s.domainSchema = nil
+	s.domainSchemaHistory = nil
+	s.domainSchemaModRev = 0
 	s.historyNodeOrder = map[graph.DomainID]*orderedTree[graph.NodeID, struct{}]{}
 	s.nodeModRev = map[graph.NodeID]uint64{}
 	s.edgeModRev = map[graph.EdgeID]uint64{}
@@ -547,6 +550,11 @@ func (s *LocalStore) rebuildCheckpointHistory(ctx context.Context, throughRevisi
 			current.DataRevisions = cloneRevisions(edge.DataRevisions)
 			current.CanonicalFields = cloneProps(edge.CanonicalFields)
 			s.edgeRecords[id] = current
+		}
+	}
+	for _, segmentID := range s.manifest.SchemaSegments {
+		if err := s.replaySchemaSegmentFrom(filepath.Join(s.path, segmentID), segmentHeaderLen, committed); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -721,6 +729,14 @@ func (s *LocalStore) replayCheckpointTail(ctx context.Context, state CheckpointS
 			return fmt.Errorf("%w: missing edge checkpoint offset %s", ErrInvalidRecord, seg)
 		}
 		if err := s.replayEdgeSegmentFrom(filepath.Join(s.path, seg), offset, commitRevision); err != nil {
+			return err
+		}
+	}
+	for _, seg := range s.manifest.SchemaSegments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.replaySchemaSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
 			return err
 		}
 	}

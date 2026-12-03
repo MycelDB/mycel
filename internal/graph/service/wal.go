@@ -15,6 +15,7 @@ import (
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	"github.com/myceldb/mycel/internal/wal"
 )
@@ -55,6 +56,9 @@ type graphCommitRecord struct {
 	AutomationFenceEdgeIDs    []domaingraph.EdgeID              `json:"automation_fence_edge_ids,omitempty"`
 	DependencyPublications    []derived.DerivedState            `json:"dependency_publications,omitempty"`
 	SecurityMutations         []derived.SecurityOverlayMutation `json:"security_mutations,omitempty"`
+	DomainSchema              *schemamodel.DomainSchema         `json:"domain_schema,omitempty"`
+	DeleteDomainSchema        bool                              `json:"delete_domain_schema,omitempty"`
+	ExpectedCatalogRevision   *uint64                           `json:"expected_catalog_revision,omitempty"`
 	OperationCount            int32                             `json:"operation_count"`
 	Idempotency               *graphCommitIdempotency           `json:"idempotency,omitempty"`
 	IdempotencyAcknowledgment *graphIdempotencyRecordReference  `json:"idempotency_acknowledgment,omitempty"`
@@ -263,6 +267,25 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 		}
 	}
 	timing.DeleteEdges = time.Since(stepStart)
+	if payload.ExpectedCatalogRevision != nil {
+		storageTx.ExpectDomainSchemaCatalogRevision(*payload.ExpectedCatalogRevision)
+	}
+	if payload.DomainSchema != nil {
+		if err := storageTx.PutDomainSchema(*payload.DomainSchema); err != nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+		}
+	} else if payload.DeleteDomainSchema {
+		domainID, err := uuid.Parse(payload.DomainID)
+		if err != nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, err
+		}
+		if err := storageTx.DeleteDomainSchema(domaingraph.DomainID(domainID)); err != nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+		}
+	}
 	stepStart = time.Now()
 	info, err := m.commitGraphStorageWithUsage(ctx, storageTx, payload, usageChanges)
 	timing.StorageCommit = time.Since(stepStart)

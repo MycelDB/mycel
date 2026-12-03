@@ -294,9 +294,27 @@ func (s *LocalStore) preparedFamilySegments(family FamilyKind) (SegmentKind, []s
 		return SegmentKindEdge, s.manifest.EdgeSegments, nil
 	case FamilyJournal:
 		return SegmentKindJournal, s.manifest.JournalSegments, nil
+	case FamilyDomainSchema:
+		return SegmentKindSchema, s.manifest.SchemaSegments, nil
 	default:
 		return 0, nil, fmt.Errorf("unsupported family %q", family)
 	}
+}
+
+// CommittedRevisionForCommand returns the original authoritative revision for a
+// command identity, allowing replay to return the first result after later
+// domain transactions have committed.
+func (s *LocalStore) CommittedRevisionForCommand(ctx context.Context, commandID string) (uint64, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return 0, false, err
+	}
+	commit, ok := s.commandCommits[commandID]
+	return commit.Revision, ok, nil
 }
 
 // VisibleWatermark returns the latest complete committed transaction revision.

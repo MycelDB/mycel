@@ -12,6 +12,7 @@ import (
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	walstore "github.com/myceldb/mycel/internal/wal"
 )
 
@@ -117,6 +118,141 @@ func TestDirectWALAndRaftGraphCommitsProduceEquivalentAuthoritativeState(t *test
 	}
 	if got := observe(raftModule); string(got) != string(want) {
 		t.Fatalf("Raft authoritative state differs\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func TestDirectWALAndRaftSchemaCatalogCommitsProduceEquivalentAuthoritativeState(t *testing.T) {
+	ctx := context.Background()
+	spaceID := uuid.NewString()
+	domainID := domaingraph.DomainID(uuid.New())
+	value := schemamodel.DomainSchema{DomainID: domainID, Name: "documents", Mode: schemamodel.SchemaModeStrict}
+	value.Catalog.Revision = 1
+	expectedCatalogRevision := uint64(0)
+	record := graphCommitRecord{
+		Version:                 2,
+		CommandID:               "phase-three-schema-equivalence",
+		TransactionID:           uuid.NewString(),
+		CommittedAt:             time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
+		SpaceID:                 spaceID,
+		DomainID:                domainID.String(),
+		RevisionFences:          []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 0}},
+		DomainSchema:            &value,
+		ExpectedCatalogRevision: &expectedCatalogRevision,
+		OperationCount:          1,
+	}
+
+	direct := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if _, _, _, err := direct.applyGraphCommitRecordCommand(ctx, record, record.CommandID); err != nil {
+		t.Fatal(err)
+	}
+	walModule := newTestGraphRaftModule(t, ctx, t.TempDir())
+	payload, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := walModule.applyGraphCommit(ctx, walstore.Record{Type: recordTypeGraphCommit, Payload: payload, LSN: 1, Timestamp: record.CommittedAt}); err != nil {
+		t.Fatal(err)
+	}
+	raftModule := newTestGraphRaftModule(t, ctx, t.TempDir())
+	command, err := raftModule.buildGraphCommitRaftCommand(record, 1, record.CommandID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raftModule.applyGraphRaftCommand(ctx, consensus.ApplyContext{RaftIndex: 42, RaftTerm: 7}, command, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	observe := func(module *Module) []byte {
+		store, err := module.store(ctx, spaceID, domainID.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, schemaRevision, err := store.GetDomainSchema(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batches, err := store.CommittedChangeBatches(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transactions, err := store.TransactionSnapshots(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(struct {
+			Revision       uint64
+			SchemaRevision uint64
+			Schema         schemamodel.DomainSchema
+			Batches        []graphstorage.CommittedChangeBatch
+			Transactions   []graphstorage.TransactionSnapshot
+		}{Revision: store.VisibleWatermark(), SchemaRevision: schemaRevision, Schema: stored, Batches: batches, Transactions: transactions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	want := observe(direct)
+	if got := observe(walModule); string(got) != string(want) {
+		t.Fatalf("WAL schema authority differs\n got: %s\nwant: %s", got, want)
+	}
+	if got := observe(raftModule); string(got) != string(want) {
+		t.Fatalf("Raft schema authority differs\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func TestGraphSnapshotPreservesAuthoritativeSchemaCatalogWatermark(t *testing.T) {
+	ctx := context.Background()
+	partitionCount := uint32(64)
+	spaceID := uuid.NewString()
+	domainID := domaingraph.DomainID(uuid.New())
+	module := newTestGraphRaftModule(t, ctx, t.TempDir())
+	first := schemamodel.DomainSchema{DomainID: domainID, Name: "documents-v1", Mode: schemamodel.SchemaModeStrict}
+	first.Catalog.Revision = 1
+	firstRecord := graphCommitRecord{SpaceID: spaceID, DomainID: domainID.String(), DomainSchema: &first, RevisionFences: []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 0}}, OperationCount: 1}
+	firstCommand, err := module.buildGraphCommitRaftCommand(firstRecord, partitionCount, "schema-snapshot-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := module.applyGraphRaftCommand(ctx, consensus.ApplyContext{}, firstCommand, partitionCount); err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.Name = "documents-v2"
+	second.Catalog.Revision = 2
+	secondRecord := graphCommitRecord{SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: 1, DomainSchema: &second, RevisionFences: []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 1}}, OperationCount: 1}
+	secondCommand, err := module.buildGraphCommitRaftCommand(secondRecord, partitionCount, "schema-snapshot-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := module.applyGraphRaftCommand(ctx, consensus.ApplyContext{}, secondCommand, partitionCount); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := module.snapshotRaftPartition(ctx, firstCommand.PartitionID, partitionCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if err := restored.restoreRaftPartition(ctx, snapshot, firstCommand.PartitionID, partitionCount); err != nil {
+		t.Fatal(err)
+	}
+	store, err := restored.store(ctx, spaceID, domainID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, schemaRevision, err := store.GetDomainSchema(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.VisibleWatermark() != 2 || schemaRevision != 2 || stored.Name != second.Name || stored.Catalog.Revision != 2 {
+		t.Fatalf("restored watermark=%d schema_revision=%d schema=%+v", store.VisibleWatermark(), schemaRevision, stored)
+	}
+	versions, err := store.DomainSchemaVersionSnapshots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 2 || versions[0].Revision != 1 || versions[1].Revision != 2 {
+		t.Fatalf("restored schema versions=%+v", versions)
 	}
 }
 

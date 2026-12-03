@@ -75,24 +75,42 @@ func (m *SchemaManager) commitDomainSchema(ctx context.Context, value schema.Dom
 }
 
 func (m *SchemaManager) commitDomainSchemaExpected(ctx context.Context, value schema.DomainSchema, expectedCatalogRevision *uint64) error {
+	_, domainRevision, _, err := m.readDomainSchemaState(ctx, "", value.DomainID)
+	if err != nil && !errors.Is(err, schema.ErrNotFound) {
+		return err
+	}
+	_, err = m.commitDomainSchemaExpectedAt(ctx, "", value, expectedCatalogRevision, domainRevision, "schema-put-"+value.DomainID.String()+"-"+uuid.NewString())
+	return err
+}
+
+func (m *SchemaManager) commitDomainSchemaExpectedAt(ctx context.Context, spaceID string, value schema.DomainSchema, expectedCatalogRevision *uint64, expectedDomainRevision uint64, commandID string) (uint64, error) {
+	if m.domainAuthority != nil {
+		return m.commitAuthoritativeDomainSchema(ctx, spaceID, value, false, expectedDomainRevision, expectedCatalogRevision, commandID)
+	}
 	record := schemaPutRecord{Schema: value, ExpectedCatalogRevision: expectedCatalogRevision}
 	if m.wal == nil && m.raftGroups == nil {
 		payload, err := json.Marshal(record)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return m.applySchemaPut(ctx, wal.Record{Type: recordTypeSchemaPut, SchemaVersion: 1, Encoding: wal.PayloadEncodingJSON, Payload: payload})
+		if err := m.applySchemaPut(ctx, wal.Record{Type: recordTypeSchemaPut, SchemaVersion: 1, Encoding: wal.PayloadEncodingJSON, Payload: payload}); err != nil {
+			return 0, err
+		}
+		return value.Catalog.Revision, nil
 	}
 	if m.raftGroups != nil {
-		cmd, err := m.buildSchemaPutRaftCommand(record, m.raftPartitionCount, "schema-put-"+value.DomainID.String()+"-"+uuid.NewString())
+		cmd, err := m.buildSchemaPutRaftCommand(record, m.raftPartitionCount, commandID)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return m.proposeSchemaRaftCommand(ctx, cmd)
+		if err := m.proposeSchemaRaftCommand(ctx, cmd); err != nil {
+			return 0, err
+		}
+		return value.Catalog.Revision, nil
 	}
 	payload, err := json.Marshal(record)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	timestamp := value.UpdatedAt
 	if timestamp.IsZero() {
@@ -100,26 +118,35 @@ func (m *SchemaManager) commitDomainSchemaExpected(ctx context.Context, value sc
 	}
 	lsn, err := m.wal.Append(ctx, wal.PendingRecord{Type: recordTypeSchemaPut, SchemaVersion: 1, Timestamp: timestamp, Encoding: wal.PayloadEncodingJSON, Payload: payload})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := m.wal.Sync(ctx, lsn); err != nil {
-		return err
+		return 0, err
 	}
 	if err := m.applySchemaPut(ctx, wal.Record{Type: recordTypeSchemaPut, SchemaVersion: 1, Encoding: wal.PayloadEncodingJSON, Payload: payload}); err != nil {
-		return err
+		return 0, err
 	}
 	if m.walProgress != nil {
 		if err := m.walProgress.SetAppliedLSN(ctx, lsn); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if m.walWaiter != nil {
 		m.walWaiter.SetApplied(lsn)
 	}
-	return nil
+	return value.Catalog.Revision, nil
 }
 
 func (m *SchemaManager) commitDeleteDomainSchema(ctx context.Context, domainID graph.DomainID) error {
+	current, domainRevision, _, err := m.readDomainSchemaState(ctx, "", domainID)
+	if err != nil {
+		return err
+	}
+	if m.domainAuthority != nil {
+		expectedCatalogRevision := current.Catalog.Revision
+		_, err := m.commitAuthoritativeDomainSchema(ctx, "", schema.DomainSchema{DomainID: domainID}, true, domainRevision, &expectedCatalogRevision, "schema-delete-"+domainID.String()+"-"+uuid.NewString())
+		return err
+	}
 	if m.wal == nil && m.raftGroups == nil {
 		return m.applyDeleteDomainSchema(ctx, domainID)
 	}

@@ -10,24 +10,28 @@ import (
 	derived "github.com/myceldb/mycel/internal/derived/model"
 	"github.com/myceldb/mycel/internal/graph/model"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
+	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
 type localTxn struct {
-	store              *LocalStore
-	id                 uuid.UUID
-	nodePuts           []graph.Node
-	nodePatches        map[graph.NodeID][]DataPatch
-	nodeDeletes        []graph.NodeID
-	edgePuts           []graph.Edge
-	edgeDeletes        []graph.EdgeID
-	expectedRevision   *uint64
-	revisionFences     []RevisionFence
-	dataRevisionFences []DataRevisionFence
-	commandID          string
-	changeBatch        ChangeBatchInput
-	commitHook         CommitHook
-	idempotency        *IdempotencyRecord
-	closed             bool
+	store                         *LocalStore
+	id                            uuid.UUID
+	nodePuts                      []graph.Node
+	nodePatches                   map[graph.NodeID][]DataPatch
+	nodeDeletes                   []graph.NodeID
+	edgePuts                      []graph.Edge
+	edgeDeletes                   []graph.EdgeID
+	domainSchemaPut               *schema.DomainSchema
+	domainSchemaDelete            graph.DomainID
+	expectedRevision              *uint64
+	revisionFences                []RevisionFence
+	dataRevisionFences            []DataRevisionFence
+	expectedSchemaCatalogRevision *uint64
+	commandID                     string
+	changeBatch                   ChangeBatchInput
+	commitHook                    CommitHook
+	idempotency                   *IdempotencyRecord
+	closed                        bool
 }
 
 func (t *localTxn) ExpectRevision(revision uint64) {
@@ -70,6 +74,13 @@ func (t *localTxn) ExpectDataRevision(fence DataRevisionFence) {
 		}
 	}
 	t.dataRevisionFences = append(t.dataRevisionFences, DataRevisionFence{Ref: fence.Ref.Normalize(), Revision: fence.Revision})
+}
+
+func (t *localTxn) ExpectDomainSchemaCatalogRevision(revision uint64) {
+	if t.closed {
+		return
+	}
+	t.expectedSchemaCatalogRevision = &revision
 }
 
 func (t *localTxn) SetIdentity(commandID string, transactionID uuid.UUID) error {
@@ -172,6 +183,32 @@ func (t *localTxn) DeleteEdge(id graph.EdgeID) error {
 	t.edgeDeletes = append(t.edgeDeletes, id)
 	return nil
 }
+func (t *localTxn) PutDomainSchema(value schema.DomainSchema) error {
+	if t.closed {
+		return ErrTxnClosed
+	}
+	if value.DomainID == uuid.Nil {
+		return fmt.Errorf("%w: domain schema identity is required", ErrInvalidRecord)
+	}
+	if err := schema.Validate(value); err != nil {
+		return fmt.Errorf("%w: invalid domain schema: %v", ErrInvalidRecord, err)
+	}
+	cloned := cloneDomainSchema(value)
+	t.domainSchemaPut = &cloned
+	t.domainSchemaDelete = uuid.Nil
+	return nil
+}
+func (t *localTxn) DeleteDomainSchema(domainID graph.DomainID) error {
+	if t.closed {
+		return ErrTxnClosed
+	}
+	if domainID == uuid.Nil {
+		return fmt.Errorf("%w: domain schema identity is required", ErrInvalidRecord)
+	}
+	t.domainSchemaPut = nil
+	t.domainSchemaDelete = domainID
+	return nil
+}
 func (t *localTxn) Rollback() error { t.closed = true; return nil }
 
 func (t *localTxn) Commit() error {
@@ -201,6 +238,12 @@ func (t *localTxn) touchedDomains() map[graph.DomainID]struct{} {
 			out[edge.DomainID] = struct{}{}
 		}
 	}
+	if t.domainSchemaPut != nil {
+		out[t.domainSchemaPut.DomainID] = struct{}{}
+	}
+	if t.domainSchemaDelete != uuid.Nil {
+		out[t.domainSchemaDelete] = struct{}{}
+	}
 	return out
 }
 
@@ -227,6 +270,17 @@ func (t *localTxn) syncDataSegments(timing *CommitTiming) error {
 		}
 		timing.EdgeSync = time.Since(start)
 	}
+	if t.domainSchemaPut != nil || t.domainSchemaDelete != uuid.Nil {
+		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
+			return err
+		}
+		start := time.Now()
+		if err := t.store.schemas.sync(); err != nil {
+			t.store.state = StoreStateError
+			return err
+		}
+		timing.SchemaSync = time.Since(start)
+	}
 	if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
 		return err
 	}
@@ -245,6 +299,12 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	}
 	totalStart := time.Now()
 	timing := CommitTiming{NodePuts: len(t.nodePuts), NodeDeletes: len(t.nodeDeletes), EdgePuts: len(t.edgePuts), EdgeDeletes: len(t.edgeDeletes)}
+	if t.domainSchemaPut != nil {
+		timing.SchemaPuts = 1
+	}
+	if t.domainSchemaDelete != uuid.Nil {
+		timing.SchemaDeletes = 1
+	}
 	lockStart := time.Now()
 	t.store.mu.Lock()
 	timing.WaitLock = time.Since(lockStart)
@@ -308,6 +368,15 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	}
 	if _, ok := t.writeSetConflict(); ok {
 		return CommitInfo{}, ErrConflict
+	}
+	if t.expectedSchemaCatalogRevision != nil {
+		current := uint64(0)
+		if t.store.domainSchema != nil {
+			current = t.store.domainSchema.Catalog.Revision
+		}
+		if current != *t.expectedSchemaCatalogRevision {
+			return CommitInfo{}, ErrConflict
+		}
 	}
 	if _, ok := t.revisionFenceConflict(); ok {
 		return CommitInfo{}, ErrRevisionFenceConflict
@@ -403,7 +472,7 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	edgeLocs := make([]RecordLocation, len(t.edgePuts))
 	nodeDelLocs := make([]RecordLocation, len(t.nodeDeletes))
 	edgeDelLocs := make([]RecordLocation, len(t.edgeDeletes))
-	references := make([]PreparedRecordReference, 0, len(t.nodePuts)+len(t.nodeDeletes)+len(t.edgePuts)+len(t.edgeDeletes)+1)
+	references := make([]PreparedRecordReference, 0, len(t.nodePuts)+len(t.nodeDeletes)+len(t.edgePuts)+len(t.edgeDeletes)+2)
 	ordinal := uint32(1)
 	stepStart = time.Now()
 	for i, node := range t.nodePuts {
@@ -453,6 +522,28 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 		ordinal++
 	}
 	timing.EdgeAppend = time.Since(stepStart)
+
+	stepStart = time.Now()
+	if t.domainSchemaPut != nil {
+		payload, err := encodeDomainSchema(*t.domainSchemaPut)
+		if err != nil {
+			return CommitInfo{}, err
+		}
+		_, reference, err := t.appendPreparedRecord(t.store.schemas, FamilyDomainSchema, RecordKindDomainSchemaPut, t.domainSchemaPut.DomainID, ordinal, payload)
+		if err != nil {
+			return CommitInfo{}, err
+		}
+		references = append(references, reference)
+		ordinal++
+	} else if t.domainSchemaDelete != uuid.Nil {
+		_, reference, err := t.appendPreparedRecord(t.store.schemas, FamilyDomainSchema, RecordKindDomainSchemaTombstone, t.domainSchemaDelete, ordinal, nil)
+		if err != nil {
+			return CommitInfo{}, err
+		}
+		references = append(references, reference)
+		ordinal++
+	}
+	timing.SchemaAppend = time.Since(stepStart)
 
 	stepStart = time.Now()
 	changeBatchPayload, changeBatch, err := encodeChangeBatchRecord(nextRevision, t.id, t.commandID, t.changeBatch)
@@ -539,6 +630,16 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	}
 	for i, id := range t.edgeDeletes {
 		t.store.applyEdgeDelete(id, edgeDelLocs[i])
+	}
+	if t.domainSchemaPut != nil {
+		cloned := cloneDomainSchema(*t.domainSchemaPut)
+		t.store.domainSchema = &cloned
+		t.store.domainSchemaHistory = append(t.store.domainSchemaHistory, domainSchemaVersion{Revision: nextRevision, Schema: cloneDomainSchema(cloned)})
+		t.store.domainSchemaModRev = nextRevision
+	} else if t.domainSchemaDelete != uuid.Nil {
+		t.store.domainSchema = nil
+		t.store.domainSchemaHistory = append(t.store.domainSchemaHistory, domainSchemaVersion{Revision: nextRevision, Schema: schema.DomainSchema{DomainID: t.domainSchemaDelete}, Deleted: true})
+		t.store.domainSchemaModRev = nextRevision
 	}
 	t.store.revision = nextRevision
 	if idempotency != nil {

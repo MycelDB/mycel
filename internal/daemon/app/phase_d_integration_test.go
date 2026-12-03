@@ -98,7 +98,7 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 
 	graphLeader := cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode := cluster.nodes[graphLeader]
-	tx := phaseDGraphTx(spaceID, domainID.String(), 0)
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
 	node, err := graphNode.graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada"}})
 	if err != nil {
 		t.Fatalf("CreateNode() error = %v", err)
@@ -106,7 +106,7 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, tx); err != nil {
 		t.Fatalf("CommitTransactionGraph() error = %v", err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 1, "Ada")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada")
 
 	vectorStore, err := cluster.nodes[1].semantic.GlobalManager().UpsertVectorStore(ctx, semanticmodel.VectorStoreBackend{Key: "phase-d-store", Name: "Phase D Store", Type: semanticmodel.VectorStoreMycelFile, PrivacyClass: semanticmodel.PrivacyClassLocalOnly, Enabled: true})
 	if err != nil {
@@ -114,14 +114,14 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	}
 	cluster.waitForVectorStore(ctx, t, "phase-d-store")
 
-	updateTx := phaseDGraphTx(spaceID, domainID.String(), 1)
+	updateTx := phaseDGraphTx(spaceID, domainID.String(), 2)
 	if _, err := graphNode.graph.UpdateNode(ctx, updateTx, graphmodel.UpdateNodeInput{NodeID: node.ID.String(), Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada Lovelace"}}); err != nil {
 		t.Fatalf("UpdateNode() error = %v", err)
 	}
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, updateTx); err != nil {
 		t.Fatalf("CommitTransactionGraph(update) error = %v", err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada Lovelace")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 	if err := cluster.nodes[1].semantic.GlobalManager().DeleteVectorStore(ctx, vectorStore.ID); err != nil {
 		t.Fatalf("DeleteVectorStore() error = %v", err)
 	}
@@ -131,7 +131,7 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	cluster.waitForLeaders(ctx, t)
 	cluster.waitForSpace(ctx, t, spaceID)
 	cluster.waitForSchema(ctx, t, domainID)
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada Lovelace")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 	cluster.waitForNoVectorStore(ctx, t, "phase-d-store")
 }
 
@@ -159,7 +159,7 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 	cluster.waitForSchema(ctx, t, domainID)
 	leader := cluster.leaderForSpace(ctx, t, spaceID)
 	node := cluster.nodes[leader]
-	tx := phaseDGraphTx(spaceID, domainID.String(), 0)
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
 	createdNode, err := node.graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Checkpoint"}})
 	if err != nil {
 		t.Fatal(err)
@@ -167,8 +167,8 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 	if _, err := node.graph.CommitTransactionGraph(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), createdNode.ID.String(), 1, "Checkpoint")
-	if err := node.graph.ConfigureIndexes(ctx, phaseDGraphTx(spaceID, domainID.String(), 1), "phase-d-schema-with-index", schema.Indexes); err != nil {
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), createdNode.ID.String(), 2, "Checkpoint")
+	if err := node.graph.ConfigureIndexes(ctx, phaseDGraphTx(spaceID, domainID.String(), 2), "phase-d-schema-with-index", schema.Indexes); err != nil {
 		t.Fatalf("ConfigureIndexes() error = %v", err)
 	}
 	if _, err := node.graph.CreateGraphCheckpoint(ctx, spaceID, domainID.String()); err != nil {
@@ -187,7 +187,7 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 		definition, definitionOK := reader.Definition(projectionID)
 		desired, desiredOK := reader.DesiredFrontier(projectionID)
 		checkpoint, checkpointOK := reader.Checkpoint(projectionID)
-		return definitionOK && definition.Kind == projection.KindMetadata && definition.Key == "graph-checkpoint" && desiredOK && desired.Required.Revision == 1 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 1
+		return definitionOK && definition.Kind == projection.KindMetadata && definition.Key == "graph-checkpoint" && desiredOK && desired.Required.Revision == 2 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 2
 	}); err != nil {
 		t.Fatalf("common graph checkpoint metadata did not become ready: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 		definition, definitionOK := reader.Definition(queryProjectionID)
 		desired, desiredOK := reader.DesiredFrontier(queryProjectionID)
 		checkpoint, checkpointOK := reader.Checkpoint(queryProjectionID)
-		return definitionOK && definition.Key == "query-index:person-first-name" && desiredOK && desired.Required.Revision == 1 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 1
+		return definitionOK && definition.Key == "query-index:person-first-name" && desiredOK && desired.Required.Revision == 2 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 2
 	}); err != nil {
 		t.Fatalf("common graph query-index metadata did not become ready: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 
 	graphLeader := cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode := cluster.nodes[graphLeader]
-	tx := phaseDGraphTx(spaceID, domainID.String(), 0)
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
 	node, err := graphNode.graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada"}})
 	if err != nil {
 		t.Fatalf("CreateNode() error = %v", err)
@@ -236,7 +236,7 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, tx); err != nil {
 		t.Fatalf("CommitTransactionGraph() error = %v", err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 1, "Ada")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada")
 	if _, err := graphNode.graph.CreateGraphCheckpoint(ctx, spaceID, domainID.String()); err != nil {
 		t.Fatalf("CreateGraphCheckpoint() error = %v", err)
 	}
@@ -248,14 +248,14 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 
 	graphLeader = cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode = cluster.nodes[graphLeader]
-	updateTx := phaseDGraphTx(spaceID, domainID.String(), 1)
+	updateTx := phaseDGraphTx(spaceID, domainID.String(), 2)
 	if _, err := graphNode.graph.UpdateNode(ctx, updateTx, graphmodel.UpdateNodeInput{NodeID: node.ID.String(), Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada Lovelace"}}); err != nil {
 		t.Fatalf("UpdateNode(snapshot) error = %v", err)
 	}
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, updateTx); err != nil {
 		t.Fatalf("CommitTransactionGraph(snapshot update) error = %v", err)
 	}
-	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 2, "Ada Lovelace")
+	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 
 	spacePartition := phaseDSpacePartition(t, spaceID, cluster.partitionCount)
 	snapshotIndex := cluster.createSnapshotsOn(ctx, t, activeIDs, consensus.PartitionGroupID(spacePartition))
@@ -265,19 +265,19 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 
 	graphLeader = cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode = cluster.nodes[graphLeader]
-	tailTx := phaseDGraphTx(spaceID, domainID.String(), 2)
+	tailTx := phaseDGraphTx(spaceID, domainID.String(), 3)
 	if _, err := graphNode.graph.UpdateNode(ctx, tailTx, graphmodel.UpdateNodeInput{NodeID: node.ID.String(), Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada Byron"}}); err != nil {
 		t.Fatalf("UpdateNode(tail) error = %v", err)
 	}
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, tailTx); err != nil {
 		t.Fatalf("CommitTransactionGraph(tail update) error = %v", err)
 	}
-	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 3, "Ada Byron")
+	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 4, "Ada Byron")
 
 	cluster.rejoinWipedNode(ctx, t, wipedID)
 	cluster.waitForSpaceOn(ctx, t, []consensus.NodeID{wipedID}, spaceID)
 	cluster.waitForSchemaOn(ctx, t, []consensus.NodeID{wipedID}, domainID)
-	cluster.waitForGraphNodeOn(ctx, t, []consensus.NodeID{wipedID}, spaceID, domainID.String(), node.ID.String(), 3, "Ada Byron")
+	cluster.waitForGraphNodeOn(ctx, t, []consensus.NodeID{wipedID}, spaceID, domainID.String(), node.ID.String(), 4, "Ada Byron")
 	if got := cluster.snapshotIndexForNodeGroup(t, wipedID, consensus.PartitionGroupID(spacePartition)); got < snapshotIndex {
 		t.Fatalf("rejoined node partition snapshot index=%d want at least %d", got, snapshotIndex)
 	}
@@ -291,7 +291,7 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 	}
 	definition, definitionOK := reader.Definition(projectionID)
 	checkpoint, checkpointOK := reader.Checkpoint(projectionID)
-	if !definitionOK || !checkpointOK || definition.Key != "graph-checkpoint" || checkpoint.Published.Revision != 1 {
+	if !definitionOK || !checkpointOK || definition.Key != "graph-checkpoint" || checkpoint.Published.Revision != 2 {
 		t.Fatalf("projection lifecycle metadata did not survive snapshot rejoin: definition=%+v checkpoint=%+v", definition, checkpoint)
 	}
 }
@@ -421,6 +421,11 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 	}
 	if result := node.semantic.Init(ctx, host); !result.OK {
 		t.Fatalf("semantic Init(%d): %v", id, result.Error)
+	}
+	node.schema.SetDomainSpaceResolver(node.space)
+	node.schema.SetDomainTransactionAuthority(node.graph)
+	if err := node.schema.MigrateLegacyDomainSchemas(ctx); err != nil {
+		t.Fatalf("schema authority migration(%d): %v", id, err)
 	}
 	node.graph.SetSchemaValidator(node.schema.SchemaManager)
 	node.graph.SetBlobReferenceChecker(node.blob)

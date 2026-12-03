@@ -21,7 +21,7 @@ import (
 	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
-const storeManifestVersion = 2
+const storeManifestVersion = 3
 
 type manifest struct {
 	FormatVersion        int      `json:"format_version"`
@@ -29,10 +29,12 @@ type manifest struct {
 	EdgeSegments         []string `json:"edge_segments"`
 	TxnSegments          []string `json:"txn_segments"`
 	JournalSegments      []string `json:"journal_segments,omitempty"`
+	SchemaSegments       []string `json:"schema_segments,omitempty"`
 	ActiveNodeSegment    string   `json:"active_node_segment"`
 	ActiveEdgeSegment    string   `json:"active_edge_segment"`
 	ActiveTxnSegment     string   `json:"active_txn_segment"`
 	ActiveJournalSegment string   `json:"active_journal_segment,omitempty"`
+	ActiveSchemaSegment  string   `json:"active_schema_segment,omitempty"`
 }
 
 type Options struct {
@@ -51,6 +53,7 @@ type LocalStore struct {
 	edges         *segment
 	txns          *segment
 	journal       *segment
+	schemas       *segment
 	nodeRecords   map[graph.NodeID]graph.Node
 	edgeRecords   map[graph.EdgeID]graph.Edge
 	nodeMeta      map[graph.NodeID]NodeMeta
@@ -81,6 +84,9 @@ type LocalStore struct {
 	blobRefs                  map[graph.BlobID]map[graph.NodeID]struct{}
 	nodeHistory               map[graph.NodeID][]nodeVersion
 	edgeHistory               map[graph.EdgeID][]edgeVersion
+	domainSchema              *schema.DomainSchema
+	domainSchemaHistory       []domainSchemaVersion
+	domainSchemaModRev        uint64
 	revision                  uint64
 	retentionWatermark        uint64
 	// nodeModRev/edgeModRev record the store revision at which each entity was
@@ -110,6 +116,12 @@ type entityVersion[T any] struct {
 
 type nodeVersion = entityVersion[graph.Node]
 type edgeVersion = entityVersion[graph.Edge]
+
+type domainSchemaVersion struct {
+	Revision uint64
+	Schema   schema.DomainSchema
+	Deleted  bool
+}
 
 func Open(ctx context.Context, spacePath string) (*LocalStore, error) {
 	return OpenWithOptions(ctx, spacePath, Options{})
@@ -185,6 +197,10 @@ func (s *LocalStore) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.schemas, err = openSegment(filepath.Join(s.path, m.ActiveSchemaSegment), SegmentKindSchema, s.encryption)
+	if err != nil {
+		return err
+	}
 	s.state = StoreStateRebuildingIndex
 	loaded, err := s.loadCheckpoint(ctx)
 	if err != nil {
@@ -217,10 +233,19 @@ func (s *LocalStore) loadManifest() (manifest, error) {
 		if m.FormatVersion < 1 || m.FormatVersion > storeManifestVersion {
 			return manifest{}, fmt.Errorf("%w: graph store manifest version %d", ErrUnsupported, m.FormatVersion)
 		}
+		migrated := false
 		if m.FormatVersion == 1 {
-			m.FormatVersion = storeManifestVersion
 			m.JournalSegments = []string{"segments/journal-000001.kseg"}
 			m.ActiveJournalSegment = m.JournalSegments[0]
+			migrated = true
+		}
+		if m.FormatVersion < 3 {
+			m.SchemaSegments = []string{"segments/schema-000001.kseg"}
+			m.ActiveSchemaSegment = m.SchemaSegments[0]
+			migrated = true
+		}
+		if migrated {
+			m.FormatVersion = storeManifestVersion
 			if err := writeStoreManifest(path, m); err != nil {
 				return manifest{}, err
 			}
@@ -228,12 +253,15 @@ func (s *LocalStore) loadManifest() (manifest, error) {
 		if len(m.JournalSegments) == 0 || m.ActiveJournalSegment == "" {
 			return manifest{}, fmt.Errorf("%w: graph store manifest is missing journal family", ErrInvalidRecord)
 		}
+		if len(m.SchemaSegments) == 0 || m.ActiveSchemaSegment == "" {
+			return manifest{}, fmt.Errorf("%w: graph store manifest is missing schema family", ErrInvalidRecord)
+		}
 		return m, nil
 	}
 	if !os.IsNotExist(err) {
 		return manifest{}, err
 	}
-	m := manifest{FormatVersion: storeManifestVersion, NodeSegments: []string{"segments/nodes-000001.kseg"}, EdgeSegments: []string{"segments/edges-000001.kseg"}, TxnSegments: []string{"segments/txns-000001.kseg"}, JournalSegments: []string{"segments/journal-000001.kseg"}, ActiveNodeSegment: "segments/nodes-000001.kseg", ActiveEdgeSegment: "segments/edges-000001.kseg", ActiveTxnSegment: "segments/txns-000001.kseg", ActiveJournalSegment: "segments/journal-000001.kseg"}
+	m := manifest{FormatVersion: storeManifestVersion, NodeSegments: []string{"segments/nodes-000001.kseg"}, EdgeSegments: []string{"segments/edges-000001.kseg"}, TxnSegments: []string{"segments/txns-000001.kseg"}, JournalSegments: []string{"segments/journal-000001.kseg"}, SchemaSegments: []string{"segments/schema-000001.kseg"}, ActiveNodeSegment: "segments/nodes-000001.kseg", ActiveEdgeSegment: "segments/edges-000001.kseg", ActiveTxnSegment: "segments/txns-000001.kseg", ActiveJournalSegment: "segments/journal-000001.kseg", ActiveSchemaSegment: "segments/schema-000001.kseg"}
 	return m, writeStoreManifest(path, m)
 }
 
@@ -281,6 +309,11 @@ func (s *LocalStore) rebuildIndexes(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, seg := range s.manifest.SchemaSegments {
+		if err := s.replaySchemaSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
+			return err
+		}
+	}
 	for key, meta := range s.indexMetadata {
 		if meta.BuildState == IndexBuildStateReady {
 			meta.LastIndexedGraphRevision = s.revision
@@ -317,6 +350,9 @@ func (s *LocalStore) resetIndexes() {
 	s.blobRefs = map[graph.BlobID]map[graph.NodeID]struct{}{}
 	s.nodeHistory = map[graph.NodeID][]nodeVersion{}
 	s.edgeHistory = map[graph.EdgeID][]edgeVersion{}
+	s.domainSchema = nil
+	s.domainSchemaHistory = nil
+	s.domainSchemaModRev = 0
 	s.nodeModRev = map[graph.NodeID]uint64{}
 	s.edgeModRev = map[graph.EdgeID]uint64{}
 	s.dataModRev = map[string]uint64{}
@@ -352,6 +388,11 @@ func (s *LocalStore) Close() error {
 	}
 	if s.journal != nil {
 		if e := s.journal.close(); err == nil {
+			err = e
+		}
+	}
+	if s.schemas != nil {
+		if e := s.schemas.close(); err == nil {
 			err = e
 		}
 	}

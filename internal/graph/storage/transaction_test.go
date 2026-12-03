@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
+	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
 func TestAuthoritativeTransactionCommitAndCommandReplay(t *testing.T) {
@@ -79,6 +80,183 @@ func TestAuthoritativeTransactionCommitAndCommandReplay(t *testing.T) {
 	}
 	if _, err := store.GetNode(ctx, node.ID); err != nil {
 		t.Fatalf("committed node missing after reopen: %v", err)
+	}
+}
+
+func TestAuthoritativeTransactionCommitsSchemaCatalogAndGraphAtomically(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domainID := graph.DomainID(uuid.New())
+	value := schema.DomainSchema{DomainID: domainID, Name: "documents", Mode: schema.SchemaModeStrict}
+	value.Catalog.Revision = 1
+	node := graph.Node{ID: uuid.New(), DomainID: domainID, Content: "committed with schema"}
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SetIdentity("schema-and-graph", uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindGraph, Payload: []byte(`{"change":"schema.applied"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	tx.ExpectRevisionFence(RevisionFence{Kind: "domain", ID: domainID, Revision: 0})
+	tx.ExpectDomainSchemaCatalogRevision(0)
+	if err := tx.PutDomainSchema(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.PutNode(node); err != nil {
+		t.Fatal(err)
+	}
+	info, err := tx.CommitWithInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.NextRevision != 1 || store.VisibleWatermark() != 1 {
+		t.Fatalf("commit=%+v watermark=%d", info, store.VisibleWatermark())
+	}
+	stored, schemaRevision, err := store.GetDomainSchema(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Name != value.Name || stored.Catalog.Revision != 1 || schemaRevision != 1 {
+		t.Fatalf("stored schema=%+v revision=%d", stored, schemaRevision)
+	}
+	if _, err := store.GetNode(ctx, node.ID); err != nil {
+		t.Fatalf("committed node: %v", err)
+	}
+
+	stale, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stale.SetIdentity("stale-schema-catalog", uuid.New())
+	_ = stale.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindGraph, Payload: []byte(`{}`)})
+	stale.ExpectDomainSchemaCatalogRevision(0)
+	if err := stale.PutDomainSchema(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Commit(); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale schema commit error=%v, want conflict", err)
+	}
+	if store.VisibleWatermark() != 1 {
+		t.Fatalf("stale schema commit advanced watermark to %d", store.VisibleWatermark())
+	}
+
+	snapshots, err := store.TransactionSnapshots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 1 || len(snapshots[0].Commit.Records) != 3 {
+		t.Fatalf("transaction snapshots=%+v", snapshots)
+	}
+	families := snapshots[0].Commit.ParticipatingFamilies
+	if len(families) != 3 || families[0].Family != FamilyGraphNode || families[1].Family != FamilyDomainSchema || families[2].Family != FamilyJournal {
+		t.Fatalf("participating families=%+v", families)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stored, schemaRevision, err = store.GetDomainSchema(ctx)
+	if err != nil || stored.Name != value.Name || schemaRevision != 1 {
+		t.Fatalf("recovered schema=%+v revision=%d err=%v", stored, schemaRevision, err)
+	}
+	if _, err := store.GetNode(ctx, node.ID); err != nil {
+		t.Fatalf("recovered node: %v", err)
+	}
+}
+
+func TestCheckpointRecoveryPreservesAuthoritativeDomainSchemaHistory(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domainID := graph.DomainID(uuid.New())
+	commit := func(command string, expectedDomainRevision, expectedCatalogRevision uint64, name string) {
+		t.Helper()
+		value := schema.DomainSchema{DomainID: domainID, Name: name, Mode: schema.SchemaModePermissive}
+		value.Catalog.Revision = expectedDomainRevision + 1
+		tx, err := store.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = tx.SetIdentity(command, uuid.New())
+		_ = tx.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindGraph, Payload: []byte(`{}`)})
+		tx.ExpectRevisionFence(RevisionFence{Kind: "domain", ID: domainID, Revision: expectedDomainRevision})
+		tx.ExpectDomainSchemaCatalogRevision(expectedCatalogRevision)
+		if err := tx.PutDomainSchema(value); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit("schema-checkpoint-v1", 0, 0, "v1")
+	if err := store.WriteCheckpoint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	commit("schema-checkpoint-v2", 1, 1, "v2")
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	value, revision, err := store.GetDomainSchema(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.VisibleWatermark() != 2 || revision != 2 || value.Name != "v2" || value.Catalog.Revision != 2 {
+		t.Fatalf("recovered watermark=%d schema_revision=%d schema=%+v", store.VisibleWatermark(), revision, value)
+	}
+	versions, err := store.DomainSchemaVersionSnapshots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 2 || versions[0].Revision != 1 || versions[1].Revision != 2 {
+		t.Fatalf("schema versions=%+v", versions)
+	}
+}
+
+func TestRecoveryFailsClosedForMissingCommittedDomainSchema(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domainID := graph.DomainID(uuid.New())
+	tx, _ := store.Begin(ctx)
+	_ = tx.SetIdentity("missing-domain-schema", uuid.New())
+	_ = tx.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindGraph, Payload: []byte(`{}`)})
+	if err := tx.PutDomainSchema(schema.DomainSchema{DomainID: domainID, Mode: schema.SchemaModePermissive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "segments", "schema-000001.kseg")); err != nil {
+		t.Fatal(err)
+	}
+	if reopened, err := Open(ctx, dir); err == nil {
+		_ = reopened.Close()
+		t.Fatal("Open() succeeded with a missing committed domain schema")
 	}
 }
 

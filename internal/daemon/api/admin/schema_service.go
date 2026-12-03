@@ -59,6 +59,9 @@ func (s *AdminSchemaService) GetDomainSchema(ctx context.Context, req *adminv1.G
 	if err := s.requireSchemaCapability(ctx, "schema.read", graph.DomainID(domainID)); err != nil {
 		return nil, err
 	}
+	if err := s.schemas.EnsureLinearizableRead(ctx, graph.DomainID(domainID)); err != nil {
+		return nil, mapAdminSchemaError(err)
+	}
 	value, err := s.schemas.GetDomainSchema(ctx, graph.DomainID(domainID))
 	if err != nil {
 		return nil, mapAdminSchemaError(err)
