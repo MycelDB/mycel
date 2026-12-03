@@ -178,12 +178,14 @@ service registry; no generated contract change was required. Go and Rust now
 provide shared lifecycle/etag helpers, request-preserving pagination across the
 replacement catalogs, schema plan handles, effective-capability views,
 reconnectable inference-attempt and long-running-operation cursor models, and
-write-only managed credential helpers. The Phase 3 API intentionally exposes
+write-only managed credential helpers with current status and deletion lifecycle
+operations. The Phase 3 API intentionally exposes
 usage claims through bounded pagination and returns operation cursors from owning
 RPCs; it does not define a standalone claim-watch or common-operation-watch
 service in this tranche. Console now has a capability-gated replacement control
-plane overview, write-only create/rotate forms, authoritative attempt diagnostics,
-and a managed schema validate/plan/review/apply controller. The Rust SDK owns the
+plane overview, write-only create/rotate forms, active/disabled/revoked and
+deletion controls, authoritative attempt diagnostics, and a managed schema
+validate/plan/review/apply controller. The Rust SDK owns the
 opaque schema-plan handle, while Tauri retains it server-side for the reviewed UI
 plan and never accepts a generated fingerprint from TypeScript. Draft changes
 invalidate the reviewed plan, destructive actions require explicit confirmation,
@@ -219,8 +221,16 @@ classes, token/request caps, priority, expiration, revocation, and policy
 expiration. Restrictive policy creation and current authorization invalidation
 require explicit review. Rust derives optimistic preconditions from freshly read
 server resources; TypeScript receives neither etags nor opaque authorization
-revision tokens. Limit, usage, and resource-revision values that exceed
-JavaScript's safe integer range remain decimal strings. Remaining managed
+revision tokens. Managed credential lifecycle controls now include metadata-only
+reads, write-only create/rotate, active/disabled/revoked transitions, and deletion
+that erases retained secret versions. Tauri re-reads current metadata before each
+optimistic mutation and TypeScript supplies no etag or authorization-revision
+evidence. Go mutation helpers also re-read current metadata and reject
+caller-supplied credential preconditions. Console clears secret form state
+immediately, zeroes transient byte
+arrays, and requires explicit review for status changes and deletion. Limit,
+usage, secret-version, and resource-revision values that exceed JavaScript's safe
+integer range remain decimal strings. Remaining managed
 inference catalog lifecycle controls, executable Lab scenario drivers, and
 cross-repository exit evidence remain pending.
 
@@ -232,7 +242,7 @@ Go and Rust SDKs:
 - schema validate/plan/apply builders;
 - usage-claim and common-operation watchers with reconnectable cursors;
 - typed editor/introspection models and effective-capability checks;
-- write-only credential create/rotate requests.
+- write-only credential create/rotate requests plus server-fenced status and deletion lifecycle helpers.
 
 Console:
 

@@ -30,7 +30,7 @@ reopen Gates 1–12.
 | Phase 3 schema, catalogs and inference control plane | In progress | [`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md) defines the API, global claim authority, domain catalogs, schema planning, managed inference, SDK, Console and Lab tranches |
 | Phase 3D schema planning and distributed backfills | Qualified | [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md) records split-leader claim reconciliation, retirement fences, leased worker failover, crash/reclaim, canonical node/edge promotion and restart evidence |
 | Phase 3E managed inference control plane | Qualified | [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md) records scheduled attempt reconciliation, provider lost-response handling, deterministic failover, watch resume, restart and fail-closed legacy migration evidence |
-| Phase 3F SDK, Console and Lab clients | In progress | Go/Rust lifecycle, opaque-etag, pagination, schema-plan, capability, cursor and write-only credential helpers are implemented; Console exposes a capability-gated replacement overview, secret-safe credential forms, managed schema validate/plan/review/apply, and complete embedding-type, embedding-definition, analyzer, inference-profile, inference-budget, credential-grant, and authorization-policy lifecycle controls. Remaining managed inference catalog controllers plus executable Lab scenarios remain pending. |
+| Phase 3F SDK, Console and Lab clients | In progress | Go/Rust lifecycle, opaque-etag, pagination, schema-plan, capability, cursor and write-only credential helpers are implemented; Console exposes a capability-gated replacement overview, complete secret-safe credential lifecycle controls, managed schema validate/plan/review/apply, and complete embedding-type, embedding-definition, analyzer, inference-profile, inference-budget, credential-grant, and authorization-policy lifecycle controls. Remaining managed inference catalog controllers plus executable Lab scenarios remain pending. |
 
 ## Baseline rules
 
@@ -164,8 +164,19 @@ and current policy expiration. Restrictive policy creation and current-state
 invalidation require explicit Console review. Tauri fetches the current grant or
 policy before mutation and Rust derives the mandatory opaque etag precondition;
 TypeScript receives neither etags nor opaque authorization-revision evidence.
-All JavaScript-visible 64-bit counters and resource revisions remain decimal
-strings. Remaining managed inference catalog lifecycle controllers, executable
+Managed credential controls now cover metadata-only reads, write-only creation
+and rotation, active/disabled/revoked transitions, and deletion with secret-version
+erasure. Tauri fetches current credential metadata before rotation, status, or
+deletion and Rust derives the mandatory opaque etag precondition. Go status,
+rotation, and deletion helpers likewise fetch current metadata for every mutation
+and reject caller-supplied preconditions. Console clears
+secret form state immediately, zeroes transient byte arrays, requires explicit
+review for every current-state transition, requires a bounded revocation reason,
+and permits deletion only from the server-enforced revoked state. Credential
+metadata exposed to TypeScript omits etags and opaque authorization revisions;
+secret-version numbers remain decimal strings. All JavaScript-visible 64-bit
+counters and resource revisions remain decimal strings. Remaining managed
+inference catalog lifecycle controllers, executable
 Lab drivers, and the full cross-repository Phase 3 exit review remain in
 progress.
 
