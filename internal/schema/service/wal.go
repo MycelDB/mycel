@@ -84,6 +84,8 @@ func (m *SchemaManager) commitDomainSchemaExpected(ctx context.Context, value sc
 }
 
 func (m *SchemaManager) commitDomainSchemaExpectedAt(ctx context.Context, spaceID string, value schema.DomainSchema, expectedCatalogRevision *uint64, expectedDomainRevision uint64, commandID string) (uint64, error) {
+	value = value.Normalize()
+	value.Catalog.AffectedIndexes = compileAffectedIndexes(value)
 	if m.domainAuthority != nil {
 		return m.commitAuthoritativeDomainSchema(ctx, spaceID, value, false, expectedDomainRevision, expectedCatalogRevision, commandID)
 	}

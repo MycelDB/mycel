@@ -67,9 +67,19 @@ the same domain revision; checkpoints, graph snapshots and deterministic legacy
 migration preserve complete schema history; and corrupt or missing committed
 schema records fail closed. The legacy schema store is now a compatibility
 projection, with authoritative graph values and tombstones taking precedence.
-Resolved defaults, claim issuance/release, affected-index compilation,
-dynamic-field promotion/backfill, and broader failover/ambiguity evidence remain in
-progress. The replacement inference authority now includes
+Tranche 3D now resolves schema embedding-type, analyzer, inference-profile and
+budget-policy defaults to exact immutable identities and structural fingerprints,
+compiles field/analyzer affected-index maps, and atomically installs schema-issued
+embedding definition versions with local `BOUND` claim evidence. Claim reservation
+precedes partition apply, definitive rejection persists `ABANDONED` before global
+release, and lost binding acknowledgement remains conservatively reserved for the
+existing reconciliation path. The schema DSL and planner now emit deterministic
+`PROMOTE_DYNAMIC_FIELD` and `BACKFILL` actions; the authoritative domain aggregate
+persists idempotent pending work plus resumable state, counters and opaque
+checkpoints without running scans or providers in Raft apply. Direct compatibility
+writes reject these managed directives so they cannot bypass planning or claim
+coordination. Broader distributed failover/ambiguity and operational scheduling
+evidence remains in progress. The replacement inference authority now includes
 system-Raft-replicated endpoint/model/capability,
 immutable capability-bound price-definition versions, profile-version,
 budget-policy-version, and write-only credential resources with

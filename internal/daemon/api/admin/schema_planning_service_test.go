@@ -53,6 +53,18 @@ node Document {
 	}
 }
 
+func TestSchemaActionToProtoMapsPromotionAndBackfill(t *testing.T) {
+	for internal, expected := range map[schemaservice.SchemaPlanActionKind]adminv1.SchemaPlanActionKind{
+		schemaservice.SchemaActionPromoteDynamicField: adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_PROMOTE_DYNAMIC_FIELD,
+		schemaservice.SchemaActionBackfill:            adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_BACKFILL,
+	} {
+		mapped := schemaActionToProto(schemaservice.SchemaPlanAction{Kind: internal, DynamicPath: "properties.summary"})
+		if mapped.GetKind() != expected || mapped.GetDynamicPath() != "properties.summary" {
+			t.Fatalf("schemaActionToProto(%s)=%+v", internal, mapped)
+		}
+	}
+}
+
 func TestAdminSchemaPlanRejectsMismatchedConsistencyDomain(t *testing.T) {
 	manager := schemaservice.NewManager(storage.NewMemoryStore())
 	service := NewAdminSchemaService(manager)

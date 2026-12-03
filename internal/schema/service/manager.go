@@ -19,6 +19,8 @@ import (
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	"github.com/myceldb/mycel/internal/schema/storage"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Manager exposes schema lookup, resolution, and graph validation.
@@ -49,6 +51,9 @@ type SchemaManager struct {
 	planCache          *schemaPlanCache
 	domainAuthority    DomainTransactionAuthority
 	domainResolver     DomainSpaceResolver
+	embeddingTypes     EmbeddingTypeAuthority
+	inferenceDefaults  InferenceDefaultAuthority
+	schemaClaims       SchemaClaimAuthority
 }
 
 func NewManager(store storage.Store) *SchemaManager {
@@ -108,6 +113,9 @@ func (m *SchemaManager) putDomainSchema(ctx context.Context, value schema.Domain
 	}
 	defer release()
 	value = value.Normalize()
+	if schemaRequiresManagedPlanning(value) {
+		return status.Error(codes.FailedPrecondition, "schema defaults, analyzers, embeddings, and promotions require PlanSchema and ApplySchema")
+	}
 	var previous *schema.DomainSchema
 	expectedCatalogRevision := uint64(0)
 	current, domainRevision, _, getErr := m.readDomainSchemaState(ctx, "", value.DomainID)

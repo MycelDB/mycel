@@ -86,9 +86,9 @@ func cloneSchema(value schema.DomainSchema) schema.DomainSchema {
 	value.NodeTypes = append([]schema.NodeType(nil), value.NodeTypes...)
 	for i := range value.NodeTypes {
 		value.NodeTypes[i].Labels = append([]string(nil), value.NodeTypes[i].Labels...)
-		value.NodeTypes[i].Properties = append([]schema.FieldSpec(nil), value.NodeTypes[i].Properties...)
-		value.NodeTypes[i].Payload = append([]schema.FieldSpec(nil), value.NodeTypes[i].Payload...)
-		value.NodeTypes[i].Meta = append([]schema.FieldSpec(nil), value.NodeTypes[i].Meta...)
+		value.NodeTypes[i].Properties = cloneFields(value.NodeTypes[i].Properties)
+		value.NodeTypes[i].Payload = cloneFields(value.NodeTypes[i].Payload)
+		value.NodeTypes[i].Meta = cloneFields(value.NodeTypes[i].Meta)
 	}
 	value.Indexes = append([]schema.IndexDefinition(nil), value.Indexes...)
 	for i := range value.Indexes {
@@ -102,9 +102,9 @@ func cloneSchema(value schema.DomainSchema) schema.DomainSchema {
 		value.EdgeTypes[i].From.Labels = append([]string(nil), value.EdgeTypes[i].From.Labels...)
 		value.EdgeTypes[i].To.NodeTypes = append([]string(nil), value.EdgeTypes[i].To.NodeTypes...)
 		value.EdgeTypes[i].To.Labels = append([]string(nil), value.EdgeTypes[i].To.Labels...)
-		value.EdgeTypes[i].Properties = append([]schema.FieldSpec(nil), value.EdgeTypes[i].Properties...)
-		value.EdgeTypes[i].Payload = append([]schema.FieldSpec(nil), value.EdgeTypes[i].Payload...)
-		value.EdgeTypes[i].Meta = append([]schema.FieldSpec(nil), value.EdgeTypes[i].Meta...)
+		value.EdgeTypes[i].Properties = cloneFields(value.EdgeTypes[i].Properties)
+		value.EdgeTypes[i].Payload = cloneFields(value.EdgeTypes[i].Payload)
+		value.EdgeTypes[i].Meta = cloneFields(value.EdgeTypes[i].Meta)
 		if value.EdgeTypes[i].Hierarchy != nil {
 			copy := *value.EdgeTypes[i].Hierarchy
 			value.EdgeTypes[i].Hierarchy = &copy
@@ -113,8 +113,21 @@ func cloneSchema(value schema.DomainSchema) schema.DomainSchema {
 	return value
 }
 
+func cloneFields(input []schema.FieldSpec) []schema.FieldSpec {
+	out := append([]schema.FieldSpec(nil), input...)
+	for index := range out {
+		out[index].PreviousNames = append([]string(nil), input[index].PreviousNames...)
+		out[index].EnumValues = append([]string(nil), input[index].EnumValues...)
+		if input[index].Embedding != nil {
+			copy := *input[index].Embedding
+			out[index].Embedding = &copy
+		}
+	}
+	return out
+}
+
 func cloneDomainCatalog(input schema.DomainCatalog) schema.DomainCatalog {
-	out := schema.DomainCatalog{Revision: input.Revision, EmbeddingDefinitions: make(map[definition.ID]definition.Definition, len(input.EmbeddingDefinitions)), EmbeddingDefinitionVersions: make(map[definition.VersionID]definition.Version, len(input.EmbeddingDefinitionVersions)), Analyzers: make(map[analyzercatalog.ID]analyzercatalog.Analyzer, len(input.Analyzers)), AnalyzerVersions: make(map[analyzercatalog.VersionID]analyzercatalog.Version, len(input.AnalyzerVersions)), Usage: append([]catalogmodel.UsageReference(nil), input.Usage...), ReverseDependencies: make(map[string][]catalogmodel.ResourceIdentity, len(input.ReverseDependencies)), AffectedIndexes: make(map[string][]catalogmodel.ResourceIdentity, len(input.AffectedIndexes)), AppliedSchemaPlans: make(map[string]schema.AppliedSchemaPlan, len(input.AppliedSchemaPlans)), ClaimTombstones: make(map[string]catalogmodel.LocalClaimTombstone, len(input.ClaimTombstones)), Idempotency: make(map[string]string, len(input.Idempotency))}
+	out := schema.DomainCatalog{Revision: input.Revision, EmbeddingDefinitions: make(map[definition.ID]definition.Definition, len(input.EmbeddingDefinitions)), EmbeddingDefinitionVersions: make(map[definition.VersionID]definition.Version, len(input.EmbeddingDefinitionVersions)), Analyzers: make(map[analyzercatalog.ID]analyzercatalog.Analyzer, len(input.Analyzers)), AnalyzerVersions: make(map[analyzercatalog.VersionID]analyzercatalog.Version, len(input.AnalyzerVersions)), Usage: append([]catalogmodel.UsageReference(nil), input.Usage...), ReverseDependencies: make(map[string][]catalogmodel.ResourceIdentity, len(input.ReverseDependencies)), AffectedIndexes: make(map[string][]catalogmodel.ResourceIdentity, len(input.AffectedIndexes)), AppliedSchemaPlans: make(map[string]schema.AppliedSchemaPlan, len(input.AppliedSchemaPlans)), BackfillActions: make(map[string]schema.SchemaBackfillAction, len(input.BackfillActions)), ClaimTombstones: make(map[string]catalogmodel.LocalClaimTombstone, len(input.ClaimTombstones)), Idempotency: make(map[string]string, len(input.Idempotency))}
 	for id, item := range input.EmbeddingDefinitions {
 		item.Labels = cloneCatalogStrings(item.Labels)
 		out.EmbeddingDefinitions[id] = item
@@ -146,7 +159,11 @@ func cloneDomainCatalog(input schema.DomainCatalog) schema.DomainCatalog {
 	for id, item := range input.AppliedSchemaPlans {
 		item.CreatedResources = append([]catalogmodel.ResourceIdentity(nil), item.CreatedResources...)
 		item.ResolvedDependencies = append([]catalogmodel.ResolvedDependency(nil), item.ResolvedDependencies...)
+		item.BackfillActionIDs = append([]string(nil), item.BackfillActionIDs...)
 		out.AppliedSchemaPlans[id] = item
+	}
+	for id, item := range input.BackfillActions {
+		out.BackfillActions[id] = item
 	}
 	for id, item := range input.ClaimTombstones {
 		out.ClaimTombstones[id] = item

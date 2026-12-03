@@ -454,6 +454,9 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 	}
 	schemaService.SetDomainSpaceResolver(spaceService)
 	schemaService.SetDomainTransactionAuthority(graphService)
+	schemaService.SetEmbeddingTypeAuthority(catalogService)
+	schemaService.SetInferenceDefaultAuthority(inferenceService)
+	schemaService.SetSchemaClaimAuthority(schemaClaimAuthorityAdapter{catalog: catalogService})
 	if err := catalogService.SeedBuiltinsBootstrap(ctx); err != nil {
 		_ = rt.Close()
 		return nil, fmt.Errorf("seed embedding catalog: %w", err)

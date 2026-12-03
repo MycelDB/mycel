@@ -1083,10 +1083,15 @@ func resolveDefinitionBindingDependencies(value schema.DomainSchema, bindings []
 		if matched == nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "field binding %d does not resolve to a declared stable field", index)
 		}
+		sourceField := *matched
+		sourceField.AnalyzerVersionID = ""
+		sourceField.PromotedDynamicPath = ""
+		sourceField.PromotionBackfill = false
+		sourceField.Embedding = nil
 		fingerprint := catalogDigest(struct {
 			EntityID uuid.UUID
 			Field    schema.FieldSpec
-		}{entityID, *matched})
+		}{entityID, sourceField})
 		dependencies = append(dependencies, catalogmodel.ResolvedDependency{Identity: catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: entityID.String(), VersionID: fieldID.String(), DomainID: value.DomainID.String()}, StructuralFingerprint: fingerprint, DependencyKind: "source_field"})
 	}
 	return dependencies, nil
@@ -1248,8 +1253,9 @@ func definitionVersionFingerprint(item definition.Version) string {
 		ManagedGenerationProfileVersionID string
 		QueryInferenceProfileVersionID    string
 		BudgetPolicyVersionID             string
+		ResolvedDependencies              []catalogmodel.ResolvedDependency
 		ResolvedParameters                map[string]catalogmodel.ParameterValue
-	}{item.DefinitionID, item.EmbeddingTypeID, item.EmbeddingTypeFingerprint, item.GenerationMode, item.FieldBindings, item.ManagedGenerationProfileVersionID, item.QueryInferenceProfileVersionID, item.BudgetPolicyVersionID, item.ResolvedParameters})
+	}{item.DefinitionID, item.EmbeddingTypeID, item.EmbeddingTypeFingerprint, item.GenerationMode, item.FieldBindings, item.ManagedGenerationProfileVersionID, item.QueryInferenceProfileVersionID, item.BudgetPolicyVersionID, item.ResolvedDependencies, item.ResolvedParameters})
 }
 
 func definitionVersionETag(item definition.Version) string {

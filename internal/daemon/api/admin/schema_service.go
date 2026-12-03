@@ -280,6 +280,10 @@ func schemaActionToProto(action schemaservice.SchemaPlanAction) *adminv1.SchemaP
 		kind = adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_UPDATE
 	case schemaservice.SchemaActionRename:
 		kind = adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_RENAME
+	case schemaservice.SchemaActionPromoteDynamicField:
+		kind = adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_PROMOTE_DYNAMIC_FIELD
+	case schemaservice.SchemaActionBackfill:
+		kind = adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_BACKFILL
 	case schemaservice.SchemaActionDeprecate:
 		kind = adminv1.SchemaPlanActionKind_SCHEMA_PLAN_ACTION_KIND_DEPRECATE
 	case schemaservice.SchemaActionDelete:

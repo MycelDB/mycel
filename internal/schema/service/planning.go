@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	schemacompile "github.com/myceldb/mycel/internal/schema/compile"
 	"github.com/myceldb/mycel/internal/schema/dsl"
@@ -89,7 +90,10 @@ func (c *schemaPlanCache) removeElement(element *list.Element) {
 	c.lru.Remove(element)
 }
 
-var schemaPlanNamespace = uuid.MustParse("f7cd78ff-3fde-58f1-9626-b43c50dc5e21")
+var (
+	schemaPlanNamespace     = uuid.MustParse("f7cd78ff-3fde-58f1-9626-b43c50dc5e21")
+	schemaBackfillNamespace = uuid.MustParse("73b0f251-7478-565e-b9c2-07ab4ab67e52")
+)
 
 type SchemaPlanEntityKind string
 
@@ -101,11 +105,13 @@ const (
 type SchemaPlanActionKind string
 
 const (
-	SchemaActionCreate    SchemaPlanActionKind = "CREATE"
-	SchemaActionUpdate    SchemaPlanActionKind = "UPDATE"
-	SchemaActionRename    SchemaPlanActionKind = "RENAME"
-	SchemaActionDeprecate SchemaPlanActionKind = "DEPRECATE"
-	SchemaActionDelete    SchemaPlanActionKind = "DELETE"
+	SchemaActionCreate              SchemaPlanActionKind = "CREATE"
+	SchemaActionUpdate              SchemaPlanActionKind = "UPDATE"
+	SchemaActionRename              SchemaPlanActionKind = "RENAME"
+	SchemaActionPromoteDynamicField SchemaPlanActionKind = "PROMOTE_DYNAMIC_FIELD"
+	SchemaActionBackfill            SchemaPlanActionKind = "BACKFILL"
+	SchemaActionDeprecate           SchemaPlanActionKind = "DEPRECATE"
+	SchemaActionDelete              SchemaPlanActionKind = "DELETE"
 )
 
 type PlannedSchemaField struct {
@@ -141,6 +147,15 @@ type SchemaPlanAction struct {
 	Diagnostics  []catalogmodel.ValidationDiagnostic
 }
 
+type SchemaDefinitionIntent struct {
+	Definition                 definition.Definition
+	Version                    definition.Version
+	Root                       catalogmodel.ResourceIdentity
+	OperationIdentity          string
+	CreateDefinition           bool
+	DeprecatePreviousVersionID definition.VersionID
+}
+
 type SchemaPlan struct {
 	ID                           string
 	DomainID                     graph.DomainID
@@ -150,6 +165,7 @@ type SchemaPlan struct {
 	Entities                     []PlannedSchemaEntity
 	ResolvedDefaults             []SchemaResolvedDefault
 	ResolvedDependencies         []catalogmodel.ResolvedDependency
+	DefinitionIntents            []SchemaDefinitionIntent
 	Actions                      []SchemaPlanAction
 	DependencyDiagnostics        []catalogmodel.ValidationDiagnostic
 	AmbiguityDiagnostics         []catalogmodel.ValidationDiagnostic
@@ -250,6 +266,7 @@ func (m *SchemaManager) buildSchemaPlan(ctx context.Context, domainID graph.Doma
 			planned.CreatedAt = now
 		}
 		planned.UpdatedAt = now
+		applyInheritedSchemaDefaults(&planned)
 		compiled, compileErr := schemacompile.Compile(planned)
 		if compileErr != nil {
 			plan.DependencyDiagnostics = append(plan.DependencyDiagnostics, catalogmodel.ValidationDiagnostic{Code: "SCHEMA_VALIDATION_ERROR", Severity: catalogmodel.DiagnosticError, Path: "schema", Message: compileErr.Error()})
@@ -257,7 +274,43 @@ func (m *SchemaManager) buildSchemaPlan(ctx context.Context, domainID graph.Doma
 			plan.PlannedSchema = compiled.Schema
 			plan.Entities = buildPlannedSchemaEntities(compiled.Schema)
 			plan.Actions, plan.DestructiveChangeDiagnostics = buildSchemaActions(current, compiled.Schema)
-			plan.ResolvedDependencies, plan.DependencyDiagnostics = resolveSchemaPlanDependencies(current, compiled.Schema)
+			fieldDependencies, fieldDiagnostics := resolveSchemaPlanDependencies(current, compiled.Schema)
+			plan.ResolvedDependencies = fieldDependencies
+			plan.DependencyDiagnostics = fieldDiagnostics
+			if schemaRequiresDefaultResolution(compiled.Schema) {
+				spaceID, resolveErr := m.resolveDomainSpace(ctx, "", domainID)
+				if resolveErr != nil {
+					plan.DependencyDiagnostics = append(plan.DependencyDiagnostics, catalogmodel.ValidationDiagnostic{Code: "SCHEMA_DEFAULT_SCOPE_UNAVAILABLE", Severity: catalogmodel.DiagnosticError, Path: "schema.defaults", Message: resolveErr.Error()})
+				} else {
+					resolvedDefaults, defaultDependencies, defaultDiagnostics := m.resolveSchemaPlanDefaults(ctx, spaceID, compiled.Schema)
+					plan.ResolvedDefaults = resolvedDefaults
+					plan.ResolvedDependencies = mergeResolvedDependencies(plan.ResolvedDependencies, defaultDependencies)
+					plan.DependencyDiagnostics = append(plan.DependencyDiagnostics, defaultDiagnostics...)
+					if len(defaultDiagnostics) == 0 {
+						definitionIntents, definitionActions, definitionDependencies, definitionDiagnostics := m.planSchemaDefinitions(ctx, spaceID, compiled.Schema, plan.ResolvedDependencies)
+						if intentErr := validateSchemaDefinitionIntents(definitionIntents); intentErr != nil {
+							definitionDiagnostics = append(definitionDiagnostics, catalogmodel.ValidationDiagnostic{Code: "SCHEMA_DEFINITION_INTENT_INVALID", Severity: catalogmodel.DiagnosticError, Path: "schema.embedding_definitions", Message: intentErr.Error()})
+						} else {
+							plan.DefinitionIntents = definitionIntents
+							plan.Actions = append(plan.Actions, definitionActions...)
+						}
+						plan.ResolvedDependencies = mergeResolvedDependencies(plan.ResolvedDependencies, definitionDependencies)
+						for _, diagnostic := range definitionDiagnostics {
+							if strings.Contains(diagnostic.Code, "AMBIGUOUS") {
+								plan.AmbiguityDiagnostics = append(plan.AmbiguityDiagnostics, diagnostic)
+							} else {
+								plan.DependencyDiagnostics = append(plan.DependencyDiagnostics, diagnostic)
+							}
+						}
+						sort.Slice(plan.Actions, func(i, j int) bool {
+							if plan.Actions[i].Path != plan.Actions[j].Path {
+								return plan.Actions[i].Path < plan.Actions[j].Path
+							}
+							return plan.Actions[i].Kind < plan.Actions[j].Kind
+						})
+					}
+				}
+			}
 		}
 	}
 	plan.Applicable = len(plan.DependencyDiagnostics) == 0 && len(plan.AmbiguityDiagnostics) == 0 && len(plan.DestructiveChangeDiagnostics) == 0 && plan.PlannedSchema.DomainID != uuid.Nil
@@ -269,8 +322,9 @@ func (m *SchemaManager) buildSchemaPlan(ctx context.Context, domainID graph.Doma
 		Entities     []PlannedSchemaEntity
 		Defaults     []SchemaResolvedDefault
 		Dependencies []catalogmodel.ResolvedDependency
+		Intents      []SchemaDefinitionIntent
 		Actions      []SchemaPlanAction
-	}{domainID, baseRevision, plan.InputFingerprint, activeSchemaFingerprint(plan.PlannedSchema), plan.Entities, plan.ResolvedDefaults, plan.ResolvedDependencies, plan.Actions})
+	}{domainID, baseRevision, plan.InputFingerprint, activeSchemaFingerprint(plan.PlannedSchema), plan.Entities, plan.ResolvedDefaults, plan.ResolvedDependencies, plan.DefinitionIntents, plan.Actions})
 	plan.ID = uuid.NewSHA1(schemaPlanNamespace, []byte(plan.StructuralFingerprint+"\x00"+uuid.NewString())).String()
 	if retain {
 		m.retainSchemaPlan(plan)
@@ -291,17 +345,6 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 	if retained && plan.DomainID != expectedDomainID {
 		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan belongs to another domain")
 	}
-	if !retained {
-		item, _, _, err := m.readDomainSchemaState(ctx, "", expectedDomainID)
-		if err == nil {
-			if applied, ok := item.Catalog.AppliedSchemaPlans[planID]; ok {
-				return replayAppliedSchemaPlan(applied, item.DomainID, expectedFingerprint, expectedBaseRevision, idempotencyKey)
-			}
-		} else if !errors.Is(err, schema.ErrNotFound) {
-			return ApplySchemaPlanResult{}, err
-		}
-		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan is unavailable or expired")
-	}
 	current, domainRevision, _, err := m.readDomainSchemaState(ctx, "", domainID)
 	if err != nil {
 		if errors.Is(err, schema.ErrNotFound) {
@@ -312,6 +355,9 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 	}
 	if applied, ok := current.Catalog.AppliedSchemaPlans[planID]; ok {
 		return replayAppliedSchemaPlan(applied, domainID, expectedFingerprint, expectedBaseRevision, idempotencyKey)
+	}
+	if !retained {
+		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan is unavailable or expired")
 	}
 	if m.now().After(plan.ExpireTime) {
 		m.planCache.remove(planID)
@@ -330,6 +376,33 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 	if !plan.Applicable {
 		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan has blocking diagnostics")
 	}
+	spaceID := ""
+	if schemaRequiresDefaultResolution(plan.PlannedSchema) {
+		spaceID, err = m.resolveDomainSpace(ctx, "", domainID)
+		if err != nil {
+			return ApplySchemaPlanResult{}, err
+		}
+		resolvedDefaults, _, diagnostics := m.resolveSchemaPlanDefaults(ctx, spaceID, plan.PlannedSchema)
+		if len(diagnostics) > 0 {
+			return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema default dependency is no longer active and compatible")
+		}
+		if catalogDigest(resolvedDefaults) != catalogDigest(plan.ResolvedDefaults) {
+			return ApplySchemaPlanResult{}, status.Error(codes.Aborted, "schema resolved default fingerprint changed")
+		}
+	}
+	reservedClaims, err := m.reserveSchemaDefinitionClaims(ctx, plan.DefinitionIntents)
+	if err != nil {
+		if len(reservedClaims) > 0 {
+			scope := DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}
+			cleanupCtx, cancelCleanup := schemaClaimCleanupContext(ctx)
+			cleanupErr := m.abandonSchemaDefinitionClaims(cleanupCtx, scope, reservedClaims, err.Error())
+			cancelCleanup()
+			if cleanupErr != nil {
+				return ApplySchemaPlanResult{}, fmt.Errorf("reserve schema definition claims: %w; abandon reserved claims: %v", err, cleanupErr)
+			}
+		}
+		return ApplySchemaPlanResult{}, err
+	}
 	planned := plan.PlannedSchema
 	planned.Catalog = current.Catalog.Normalize()
 	planned.Catalog.Revision = plan.BaseRevision + 1
@@ -338,20 +411,34 @@ func (m *SchemaManager) ApplySchemaPlan(ctx context.Context, expectedDomainID gr
 		planned.CreatedAt = m.now()
 	}
 	planned.UpdatedAt = m.now()
+	materializeSchemaDefinitions(&planned, reservedClaims, planned.Catalog.Revision, planned.UpdatedAt)
 	created := createdSchemaResources(plan.Actions, domainID)
 	idempotencyDigest := catalogDigest([]string{planID, expectedFingerprint, fmt.Sprintf("%d", expectedBaseRevision), idempotencyKey})
-	applied := schema.AppliedSchemaPlan{PlanID: planID, BaseRevision: plan.BaseRevision, AppliedRevision: planned.Catalog.Revision, PlanFingerprint: plan.StructuralFingerprint, ActiveSchemaFingerprint: activeSchemaFingerprint(planned), IdempotencyDigest: idempotencyDigest, CreatedResources: created, ResolvedDependencies: append([]catalogmodel.ResolvedDependency(nil), plan.ResolvedDependencies...), ApplyTime: planned.UpdatedAt}
+	backfillIDs := materializeSchemaBackfills(&planned, plan, planned.Catalog.Revision, planned.UpdatedAt)
+	applied := schema.AppliedSchemaPlan{PlanID: planID, BaseRevision: plan.BaseRevision, AppliedRevision: planned.Catalog.Revision, PlanFingerprint: plan.StructuralFingerprint, ActiveSchemaFingerprint: activeSchemaFingerprint(planned), IdempotencyDigest: idempotencyDigest, CreatedResources: created, ResolvedDependencies: append([]catalogmodel.ResolvedDependency(nil), plan.ResolvedDependencies...), BackfillActionIDs: backfillIDs, ApplyTime: planned.UpdatedAt}
 	planned.Catalog.AppliedSchemaPlans[planID] = applied
 	expectedCatalogRevision := current.Catalog.Revision
 	commandID := "schema-plan-apply:" + planID + ":" + idempotencyDigest
 	committedRevision, err := m.commitDomainSchemaExpectedAt(ctx, "", planned, &expectedCatalogRevision, plan.BaseRevision, commandID)
 	if err != nil {
+		if len(reservedClaims) > 0 && definitiveSchemaApplyRejection(err) {
+			scope := DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}
+			cleanupCtx, cancelCleanup := schemaClaimCleanupContext(ctx)
+			cleanupErr := m.abandonSchemaDefinitionClaims(cleanupCtx, scope, reservedClaims, err.Error())
+			cancelCleanup()
+			if cleanupErr != nil {
+				return ApplySchemaPlanResult{}, fmt.Errorf("apply schema plan: %w; abandon reserved claims: %v", err, cleanupErr)
+			}
+		}
 		return ApplySchemaPlanResult{}, err
 	}
 	if committedRevision != applied.AppliedRevision {
 		return ApplySchemaPlanResult{}, status.Error(codes.FailedPrecondition, "schema plan committed at an unexpected domain revision")
 	}
 	m.planCache.remove(planID)
+	if err := m.bindSchemaDefinitionClaims(ctx, reservedClaims); err != nil {
+		return ApplySchemaPlanResult{}, err
+	}
 	return applyResultFromRecord(applied, domainID), nil
 }
 
@@ -401,8 +488,11 @@ func buildPlannedSchemaEntities(value schema.DomainSchema) []PlannedSchemaEntity
 func plannedSchemaFields(fields []schema.FieldSpec, namespace string) []PlannedSchemaField {
 	out := make([]PlannedSchemaField, 0, len(fields))
 	for _, field := range fields {
-		item := PlannedSchemaField{ID: field.ID, Namespace: namespace, Name: field.Name, PreviousNames: append([]string(nil), field.PreviousNames...), ValueType: string(field.Type), Required: field.Required}
-		item.StructuralFingerprint = catalogDigest(item)
+		item := PlannedSchemaField{ID: field.ID, Namespace: namespace, Name: field.Name, PreviousNames: append([]string(nil), field.PreviousNames...), ValueType: string(field.Type), Required: field.Required, DynamicFieldPromotion: strings.TrimSpace(field.PromotedDynamicPath) != "", PromotedDynamicPath: strings.TrimSpace(field.PromotedDynamicPath)}
+		item.StructuralFingerprint = catalogDigest(struct {
+			Plan  PlannedSchemaField
+			Field schema.FieldSpec
+		}{item, field})
 		out = append(out, item)
 	}
 	return out
@@ -455,6 +545,27 @@ func resolveSchemaPlanDependencies(current, planned schema.DomainSchema) ([]cata
 	return dependencies, diagnostics
 }
 
+func mergeResolvedDependencies(groups ...[]catalogmodel.ResolvedDependency) []catalogmodel.ResolvedDependency {
+	byKey := map[string]catalogmodel.ResolvedDependency{}
+	for _, group := range groups {
+		for _, dependency := range group {
+			key := schemaDependencyIdentityKey(dependency.Identity)
+			if existing, ok := byKey[key]; ok && existing.StructuralFingerprint != dependency.StructuralFingerprint {
+				continue
+			}
+			byKey[key] = dependency
+		}
+	}
+	out := make([]catalogmodel.ResolvedDependency, 0, len(byKey))
+	for _, dependency := range byKey {
+		out = append(out, dependency)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return schemaDependencyIdentityKey(out[i].Identity) < schemaDependencyIdentityKey(out[j].Identity)
+	})
+	return out
+}
+
 func schemaDependencyIdentityKey(identity catalogmodel.ResourceIdentity) string {
 	return strings.Join([]string{identity.ResourceType, identity.SpaceID, identity.DomainID, identity.ResourceID, identity.VersionID}, "\x00")
 }
@@ -475,7 +586,15 @@ func buildSchemaActions(current, planned schema.DomainSchema) ([]SchemaPlanActio
 			actions = append(actions, SchemaPlanAction{Kind: SchemaActionCreate, Path: entity.Namespace + "." + entity.Name, Target: target, NextName: entity.Name})
 			for _, field := range entity.Fields {
 				path := entity.Namespace + "." + entity.Name + "." + field.Namespace + "." + field.Name
-				actions = append(actions, SchemaPlanAction{Kind: SchemaActionCreate, Path: path, Target: catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: entity.ID.String(), VersionID: field.ID.String(), DomainID: planned.DomainID.String()}, NextName: field.Name})
+				fieldTarget := catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: entity.ID.String(), VersionID: field.ID.String(), DomainID: planned.DomainID.String()}
+				if field.DynamicFieldPromotion {
+					actions = append(actions, SchemaPlanAction{Kind: SchemaActionPromoteDynamicField, Path: path, Target: fieldTarget, NextName: field.Name, DynamicPath: field.PromotedDynamicPath})
+					if schemaFieldPromotionBackfill(planned, entity.ID, field.ID) {
+						actions = append(actions, SchemaPlanAction{Kind: SchemaActionBackfill, Path: path, Target: fieldTarget, DynamicPath: field.PromotedDynamicPath})
+					}
+				} else {
+					actions = append(actions, SchemaPlanAction{Kind: SchemaActionCreate, Path: path, Target: fieldTarget, NextName: field.Name})
+				}
 			}
 			continue
 		}
@@ -495,7 +614,14 @@ func buildSchemaActions(current, planned schema.DomainSchema) ([]SchemaPlanActio
 			fieldTarget := catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: entity.ID.String(), VersionID: field.ID.String(), DomainID: planned.DomainID.String()}
 			path := entity.Namespace + "." + entity.Name + "." + field.Namespace + "." + field.Name
 			if !found {
-				actions = append(actions, SchemaPlanAction{Kind: SchemaActionCreate, Path: path, Target: fieldTarget, NextName: field.Name})
+				if field.DynamicFieldPromotion {
+					actions = append(actions, SchemaPlanAction{Kind: SchemaActionPromoteDynamicField, Path: path, Target: fieldTarget, NextName: field.Name, DynamicPath: field.PromotedDynamicPath})
+					if schemaFieldPromotionBackfill(planned, entity.ID, field.ID) {
+						actions = append(actions, SchemaPlanAction{Kind: SchemaActionBackfill, Path: path, Target: fieldTarget, DynamicPath: field.PromotedDynamicPath})
+					}
+				} else {
+					actions = append(actions, SchemaPlanAction{Kind: SchemaActionCreate, Path: path, Target: fieldTarget, NextName: field.Name})
+				}
 			} else if prior.Name != field.Name {
 				actions = append(actions, SchemaPlanAction{Kind: SchemaActionRename, Path: path, Target: fieldTarget, PreviousName: prior.Name, NextName: field.Name})
 			} else if prior.StructuralFingerprint != field.StructuralFingerprint {
@@ -530,10 +656,63 @@ func buildSchemaActions(current, planned schema.DomainSchema) ([]SchemaPlanActio
 	return actions, destructive
 }
 
+func materializeSchemaBackfills(planned *schema.DomainSchema, plan SchemaPlan, revision uint64, now time.Time) []string {
+	if planned == nil {
+		return nil
+	}
+	planned.Catalog = planned.Catalog.Normalize()
+	ids := make([]string, 0)
+	for _, action := range plan.Actions {
+		if action.Kind != SchemaActionBackfill {
+			continue
+		}
+		id := uuid.NewSHA1(schemaBackfillNamespace, []byte(strings.Join([]string{plan.ID, action.Target.ResourceID, action.Target.VersionID, action.DynamicPath}, "\x00"))).String()
+		kind := schema.SchemaBackfillDynamicField
+		definitionVersionID := ""
+		if action.Target.ResourceType == "embedding_definition_version" {
+			kind = schema.SchemaBackfillEmbedding
+			definitionVersionID = action.Target.VersionID
+		}
+		item := schema.SchemaBackfillAction{ID: id, PlanID: plan.ID, Kind: kind, Target: action.Target, DynamicPath: action.DynamicPath, DefinitionVersionID: definitionVersionID, State: schema.SchemaBackfillPending, CreateRevision: revision, UpdateRevision: revision, CreateTime: now, UpdateTime: now}
+		planned.Catalog.BackfillActions[id] = item
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func schemaFieldPromotionBackfill(value schema.DomainSchema, entityID, fieldID uuid.UUID) bool {
+	for _, entity := range value.NodeTypes {
+		if entity.ID != entityID {
+			continue
+		}
+		for _, fields := range [][]schema.FieldSpec{entity.Properties, entity.Payload, entity.Meta} {
+			for _, field := range fields {
+				if field.ID == fieldID {
+					return field.PromotionBackfill
+				}
+			}
+		}
+	}
+	for _, entity := range value.EdgeTypes {
+		if entity.ID != entityID {
+			continue
+		}
+		for _, fields := range [][]schema.FieldSpec{entity.Properties, entity.Payload, entity.Meta} {
+			for _, field := range fields {
+				if field.ID == fieldID {
+					return field.PromotionBackfill
+				}
+			}
+		}
+	}
+	return false
+}
+
 func createdSchemaResources(actions []SchemaPlanAction, domainID graph.DomainID) []catalogmodel.ResourceIdentity {
 	out := make([]catalogmodel.ResourceIdentity, 0)
 	for _, action := range actions {
-		if action.Kind != SchemaActionCreate {
+		if action.Kind != SchemaActionCreate && action.Kind != SchemaActionPromoteDynamicField {
 			continue
 		}
 		identity := action.Target
@@ -556,7 +735,8 @@ func activeSchemaFingerprint(value schema.DomainSchema) string {
 		EdgeTypes []schema.EdgeType
 		Indexes   []schema.IndexDefinition
 		Policies  schema.SchemaPolicies
-	}{value.DomainID, value.Name, value.Version, value.Mode, value.NodeTypes, value.EdgeTypes, value.Indexes, value.Policies})
+		Defaults  schema.SchemaDefaults
+	}{value.DomainID, value.Name, value.Version, value.Mode, value.NodeTypes, value.EdgeTypes, value.Indexes, value.Policies, value.Defaults})
 }
 
 func cloneSchemaPlan(input SchemaPlan) SchemaPlan {
@@ -568,6 +748,11 @@ func cloneSchemaPlan(input SchemaPlan) SchemaPlan {
 	}
 	out.ResolvedDefaults = append([]SchemaResolvedDefault(nil), input.ResolvedDefaults...)
 	out.ResolvedDependencies = append([]catalogmodel.ResolvedDependency(nil), input.ResolvedDependencies...)
+	out.DefinitionIntents = append([]SchemaDefinitionIntent(nil), input.DefinitionIntents...)
+	for index := range out.DefinitionIntents {
+		out.DefinitionIntents[index].Definition = cloneDefinition(input.DefinitionIntents[index].Definition)
+		out.DefinitionIntents[index].Version = cloneDefinitionVersion(input.DefinitionIntents[index].Version)
+	}
 	out.Actions = append([]SchemaPlanAction(nil), input.Actions...)
 	out.DependencyDiagnostics = append([]catalogmodel.ValidationDiagnostic(nil), input.DependencyDiagnostics...)
 	out.AmbiguityDiagnostics = append([]catalogmodel.ValidationDiagnostic(nil), input.AmbiguityDiagnostics...)

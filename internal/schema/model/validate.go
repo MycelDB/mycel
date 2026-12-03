@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 )
 
 // Validate checks schema self-consistency.
@@ -17,6 +18,12 @@ func Validate(s DomainSchema) error {
 	case "", SchemaModePermissive, SchemaModeWarn, SchemaModeStrict:
 	default:
 		return fmt.Errorf("invalid schema mode %q", s.Mode)
+	}
+	if err := validateSchemaDefaults(s.Defaults); err != nil {
+		return err
+	}
+	if err := validateSchemaBackfillActions(s.Catalog.BackfillActions); err != nil {
+		return err
 	}
 	nodeTypes := map[string]NodeType{}
 	nodeLabels := map[string]string{}
@@ -42,13 +49,13 @@ func Validate(s DomainSchema) error {
 			}
 			nodeLabels[label] = nt.Name
 		}
-		if err := validateFields("node type "+nt.Name+" properties", nt.Properties, fieldIDs); err != nil {
+		if err := validateFields("node type "+nt.Name+" properties", nt.Properties, fieldIDs, s.Defaults); err != nil {
 			return err
 		}
-		if err := validateFields("node type "+nt.Name+" payload", nt.Payload, fieldIDs); err != nil {
+		if err := validateFields("node type "+nt.Name+" payload", nt.Payload, fieldIDs, s.Defaults); err != nil {
 			return err
 		}
-		if err := validateFields("node type "+nt.Name+" meta", nt.Meta, fieldIDs); err != nil {
+		if err := validateFields("node type "+nt.Name+" meta", nt.Meta, fieldIDs, s.Defaults); err != nil {
 			return err
 		}
 		if nt.Indexing.SemanticDirtyCooldown < 0 {
@@ -83,13 +90,13 @@ func Validate(s DomainSchema) error {
 		if err := validateEndpoint("edge type "+et.Name+" to", et.To, nodeTypes, nodeLabels); err != nil {
 			return err
 		}
-		if err := validateFields("edge type "+et.Name+" properties", et.Properties, fieldIDs); err != nil {
+		if err := validateFields("edge type "+et.Name+" properties", et.Properties, fieldIDs, s.Defaults); err != nil {
 			return err
 		}
-		if err := validateFields("edge type "+et.Name+" payload", et.Payload, fieldIDs); err != nil {
+		if err := validateFields("edge type "+et.Name+" payload", et.Payload, fieldIDs, s.Defaults); err != nil {
 			return err
 		}
-		if err := validateFields("edge type "+et.Name+" meta", et.Meta, fieldIDs); err != nil {
+		if err := validateFields("edge type "+et.Name+" meta", et.Meta, fieldIDs, s.Defaults); err != nil {
 			return err
 		}
 		if et.Indexing.SemanticDirtyCooldown < 0 {
@@ -208,7 +215,7 @@ func validateEndpoint(scope string, spec EndpointSpec, nodeTypes map[string]Node
 	return nil
 }
 
-func validateFields(scope string, fields []FieldSpec, stableIDs map[uuid.UUID]string) error {
+func validateFields(scope string, fields []FieldSpec, stableIDs map[uuid.UUID]string, defaults SchemaDefaults) error {
 	seen := map[string]struct{}{}
 	for _, field := range fields {
 		name := strings.TrimSpace(field.Name)
@@ -233,6 +240,122 @@ func validateFields(scope string, fields []FieldSpec, stableIDs map[uuid.UUID]st
 		if field.Type == FieldTypeEnum && len(field.EnumValues) == 0 {
 			return fmt.Errorf("%s enum field %q requires enum values", scope, name)
 		}
+		if err := validateOptionalUUID(scope+" field "+name+" analyzer version", field.AnalyzerVersionID); err != nil {
+			return err
+		}
+		if strings.TrimSpace(field.AnalyzerVersionID) != "" && field.Type != FieldTypeString {
+			return fmt.Errorf("%s field %q analyzer requires a string field", scope, name)
+		}
+		if field.PromotionBackfill && strings.TrimSpace(field.PromotedDynamicPath) == "" {
+			return fmt.Errorf("%s field %q promotion backfill requires a promoted dynamic path", scope, name)
+		}
+		if path := strings.TrimSpace(field.PromotedDynamicPath); path != "" && (strings.ContainsAny(path, " \t\n") || !strings.Contains(path, ".")) {
+			return fmt.Errorf("%s field %q promoted dynamic path must be a namespace-qualified path", scope, name)
+		}
+		if field.Embedding != nil && !field.Embedding.Enabled {
+			return fmt.Errorf("%s field %q embedding configuration must be enabled", scope, name)
+		}
+		if field.Embedding != nil && field.Embedding.Enabled {
+			if strings.TrimSpace(field.Embedding.Key) == "" {
+				return fmt.Errorf("%s field %q embedding key is required", scope, name)
+			}
+			typeID := field.Embedding.EmbeddingTypeID
+			if strings.TrimSpace(typeID) == "" {
+				typeID = defaults.EmbeddingTypeID
+			}
+			if strings.TrimSpace(typeID) == "" {
+				return fmt.Errorf("%s field %q embedding type or schema default is required", scope, name)
+			}
+			if err := validateOptionalUUID(scope+" field "+name+" embedding type", typeID); err != nil {
+				return err
+			}
+			switch field.Embedding.GenerationMode {
+			case definition.GenerationMycelManaged, definition.GenerationExternal, definition.GenerationEither:
+			default:
+				return fmt.Errorf("%s field %q has invalid embedding generation mode %q", scope, name, field.Embedding.GenerationMode)
+			}
+			managedProfile := field.Embedding.ManagedGenerationProfileVersionID
+			if strings.TrimSpace(managedProfile) == "" {
+				managedProfile = defaults.ManagedGenerationProfileVersionID
+			}
+			if field.Embedding.GenerationMode == definition.GenerationMycelManaged && strings.TrimSpace(managedProfile) == "" {
+				return fmt.Errorf("%s field %q managed embedding requires a managed generation profile version", scope, name)
+			}
+			for label, value := range map[string]string{
+				"managed generation profile version": managedProfile,
+				"query inference profile version":    firstNonEmpty(field.Embedding.QueryInferenceProfileVersionID, defaults.QueryInferenceProfileVersionID),
+				"budget policy version":              firstNonEmpty(field.Embedding.BudgetPolicyVersionID, defaults.BudgetPolicyVersionID),
+			} {
+				if err := validateOptionalUUID(scope+" field "+name+" "+label, value); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
+}
+
+func validateSchemaBackfillActions(actions map[string]SchemaBackfillAction) error {
+	for key, action := range actions {
+		if strings.TrimSpace(key) == "" || action.ID != key || strings.TrimSpace(action.PlanID) == "" {
+			return fmt.Errorf("schema backfill action identity is invalid")
+		}
+		switch action.Kind {
+		case SchemaBackfillDynamicField, SchemaBackfillEmbedding:
+		default:
+			return fmt.Errorf("schema backfill action %q has invalid kind %q", key, action.Kind)
+		}
+		switch action.State {
+		case SchemaBackfillPending, SchemaBackfillRunning, SchemaBackfillComplete, SchemaBackfillFailed, SchemaBackfillCancelled:
+		default:
+			return fmt.Errorf("schema backfill action %q has invalid state %q", key, action.State)
+		}
+		if strings.TrimSpace(action.Target.ResourceType) == "" || strings.TrimSpace(action.Target.ResourceID) == "" {
+			return fmt.Errorf("schema backfill action %q target is incomplete", key)
+		}
+		if action.Kind == SchemaBackfillDynamicField && strings.TrimSpace(action.DynamicPath) == "" {
+			return fmt.Errorf("schema backfill action %q dynamic path is required", key)
+		}
+		if action.Kind == SchemaBackfillEmbedding && strings.TrimSpace(action.DefinitionVersionID) == "" {
+			return fmt.Errorf("schema backfill action %q definition version is required", key)
+		}
+		if action.UpdateRevision < action.CreateRevision || len(action.Checkpoint) > 4096 || len(action.Diagnostic) > 4096 {
+			return fmt.Errorf("schema backfill action %q progress metadata is invalid", key)
+		}
+	}
+	return nil
+}
+
+func validateSchemaDefaults(defaults SchemaDefaults) error {
+	for label, value := range map[string]string{
+		"embedding type":                     defaults.EmbeddingTypeID,
+		"embedding definition version":       defaults.EmbeddingDefinitionVersionID,
+		"analyzer version":                   defaults.AnalyzerVersionID,
+		"managed generation profile version": defaults.ManagedGenerationProfileVersionID,
+		"query inference profile version":    defaults.QueryInferenceProfileVersionID,
+		"budget policy version":              defaults.BudgetPolicyVersionID,
+	} {
+		if err := validateOptionalUUID("schema default "+label, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOptionalUUID(scope, value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	if _, err := uuid.Parse(value); err != nil {
+		return fmt.Errorf("%s must be a UUID", scope)
+	}
+	return nil
+}
+
+func firstNonEmpty(value, fallback string) string {
+	if strings.TrimSpace(value) != "" {
+		return value
+	}
+	return fallback
 }

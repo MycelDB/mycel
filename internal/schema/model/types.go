@@ -56,6 +56,7 @@ type DomainSchema struct {
 	EdgeTypes  []EdgeType
 	Indexes    []IndexDefinition
 	Policies   SchemaPolicies
+	Defaults   SchemaDefaults
 	Catalog    DomainCatalog
 	SourceGWL  string
 	SourceHash string
@@ -73,12 +74,13 @@ type DomainCatalog struct {
 	ReverseDependencies         map[string][]catalogmodel.ResourceIdentity
 	AffectedIndexes             map[string][]catalogmodel.ResourceIdentity
 	AppliedSchemaPlans          map[string]AppliedSchemaPlan
+	BackfillActions             map[string]SchemaBackfillAction
 	ClaimTombstones             map[string]catalogmodel.LocalClaimTombstone
 	Idempotency                 map[string]string
 }
 
 func (c DomainCatalog) Empty() bool {
-	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.ClaimTombstones) == 0 && len(c.Idempotency) == 0
+	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.BackfillActions) == 0 && len(c.ClaimTombstones) == 0 && len(c.Idempotency) == 0
 }
 
 func (c DomainCatalog) Normalize() DomainCatalog {
@@ -103,6 +105,9 @@ func (c DomainCatalog) Normalize() DomainCatalog {
 	if c.AppliedSchemaPlans == nil {
 		c.AppliedSchemaPlans = map[string]AppliedSchemaPlan{}
 	}
+	if c.BackfillActions == nil {
+		c.BackfillActions = map[string]SchemaBackfillAction{}
+	}
 	if c.ClaimTombstones == nil {
 		c.ClaimTombstones = map[string]catalogmodel.LocalClaimTombstone{}
 	}
@@ -121,7 +126,53 @@ type AppliedSchemaPlan struct {
 	IdempotencyDigest       string
 	CreatedResources        []catalogmodel.ResourceIdentity
 	ResolvedDependencies    []catalogmodel.ResolvedDependency
+	BackfillActionIDs       []string
 	ApplyTime               time.Time
+}
+
+type SchemaBackfillKind string
+
+const (
+	SchemaBackfillDynamicField SchemaBackfillKind = "DYNAMIC_FIELD"
+	SchemaBackfillEmbedding    SchemaBackfillKind = "EMBEDDING"
+)
+
+type SchemaBackfillState string
+
+const (
+	SchemaBackfillPending   SchemaBackfillState = "PENDING"
+	SchemaBackfillRunning   SchemaBackfillState = "RUNNING"
+	SchemaBackfillComplete  SchemaBackfillState = "COMPLETE"
+	SchemaBackfillFailed    SchemaBackfillState = "FAILED"
+	SchemaBackfillCancelled SchemaBackfillState = "CANCELLED"
+)
+
+type SchemaBackfillAction struct {
+	ID                  string
+	PlanID              string
+	Kind                SchemaBackfillKind
+	Target              catalogmodel.ResourceIdentity
+	DynamicPath         string
+	DefinitionVersionID string
+	State               SchemaBackfillState
+	Checkpoint          string
+	ProcessedCount      uint64
+	FailedCount         uint64
+	AttemptCount        uint32
+	Diagnostic          string
+	CreateRevision      uint64
+	UpdateRevision      uint64
+	CreateTime          time.Time
+	UpdateTime          time.Time
+}
+
+type SchemaDefaults struct {
+	EmbeddingTypeID                   string
+	EmbeddingDefinitionVersionID      string
+	AnalyzerVersionID                 string
+	ManagedGenerationProfileVersionID string
+	QueryInferenceProfileVersionID    string
+	BudgetPolicyVersionID             string
 }
 
 type NodeType struct {
@@ -154,14 +205,30 @@ type EdgeType struct {
 }
 
 type FieldSpec struct {
-	ID            FieldID
-	Name          string
-	PreviousNames []string
-	Type          FieldType
-	Required      bool
-	Repeated      bool
-	EnumValues    []string
-	Description   string
+	ID                  FieldID
+	Name                string
+	PreviousNames       []string
+	Type                FieldType
+	Required            bool
+	Repeated            bool
+	EnumValues          []string
+	Description         string
+	AnalyzerVersionID   string
+	PromotedDynamicPath string
+	PromotionBackfill   bool
+	Embedding           *FieldEmbedding
+}
+
+type FieldEmbedding struct {
+	Enabled                           bool
+	Key                               string
+	EmbeddingTypeID                   string
+	GenerationMode                    definition.GenerationMode
+	Cardinality                       definition.SourceCardinality
+	ManagedGenerationProfileVersionID string
+	QueryInferenceProfileVersionID    string
+	BudgetPolicyVersionID             string
+	Backfill                          bool
 }
 
 type IndexTargetKind string
@@ -235,6 +302,12 @@ type UIHints struct {
 // Normalize fills defaults and trims type/label/field names.
 func (s DomainSchema) Normalize() DomainSchema {
 	s.Catalog = s.Catalog.Normalize()
+	s.Defaults.EmbeddingTypeID = strings.TrimSpace(s.Defaults.EmbeddingTypeID)
+	s.Defaults.EmbeddingDefinitionVersionID = strings.TrimSpace(s.Defaults.EmbeddingDefinitionVersionID)
+	s.Defaults.AnalyzerVersionID = strings.TrimSpace(s.Defaults.AnalyzerVersionID)
+	s.Defaults.ManagedGenerationProfileVersionID = strings.TrimSpace(s.Defaults.ManagedGenerationProfileVersionID)
+	s.Defaults.QueryInferenceProfileVersionID = strings.TrimSpace(s.Defaults.QueryInferenceProfileVersionID)
+	s.Defaults.BudgetPolicyVersionID = strings.TrimSpace(s.Defaults.BudgetPolicyVersionID)
 	if s.Mode == "" {
 		s.Mode = SchemaModePermissive
 	}
@@ -307,5 +380,20 @@ func normalizeFields(fields []FieldSpec) {
 	for i := range fields {
 		fields[i].Name = strings.TrimSpace(fields[i].Name)
 		fields[i].PreviousNames = trimStrings(fields[i].PreviousNames)
+		fields[i].AnalyzerVersionID = strings.TrimSpace(fields[i].AnalyzerVersionID)
+		fields[i].PromotedDynamicPath = strings.TrimSpace(fields[i].PromotedDynamicPath)
+		if fields[i].Embedding != nil {
+			fields[i].Embedding.Key = strings.TrimSpace(fields[i].Embedding.Key)
+			fields[i].Embedding.EmbeddingTypeID = strings.TrimSpace(fields[i].Embedding.EmbeddingTypeID)
+			fields[i].Embedding.ManagedGenerationProfileVersionID = strings.TrimSpace(fields[i].Embedding.ManagedGenerationProfileVersionID)
+			fields[i].Embedding.QueryInferenceProfileVersionID = strings.TrimSpace(fields[i].Embedding.QueryInferenceProfileVersionID)
+			fields[i].Embedding.BudgetPolicyVersionID = strings.TrimSpace(fields[i].Embedding.BudgetPolicyVersionID)
+			if fields[i].Embedding.Cardinality == "" {
+				fields[i].Embedding.Cardinality = definition.SourceSingle
+			}
+			if fields[i].Embedding.GenerationMode == "" {
+				fields[i].Embedding.GenerationMode = definition.GenerationExternal
+			}
+		}
 	}
 }

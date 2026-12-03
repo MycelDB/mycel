@@ -109,6 +109,14 @@ Implement:
 
 Existing direct schema APIs remain operational as compatibility adapters over validation/planning/apply where their behavior can be preserved safely.
 
+Implementation status: exact default resolution and apply-time fingerprint
+revalidation, affected-index compilation, schema-issued definition/version claims,
+atomic local `BOUND` evidence, durable `ABANDONED` cleanup, dynamic-field promotion,
+and resumable embedding/dynamic backfill records are implemented. Managed schema
+directives are fenced from direct compatibility writes. Remaining 3D work is
+broader distributed scheduling, failover and ambiguity qualification rather than
+provider or physical-index execution inside schema apply.
+
 ### Tranche 3E — Managed inference control plane
 
 Packages:
