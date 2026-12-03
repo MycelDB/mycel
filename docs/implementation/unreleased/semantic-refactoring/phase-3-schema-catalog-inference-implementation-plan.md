@@ -193,9 +193,18 @@ complete embedding-type creation, metadata, deprecation/reactivation,
 retirement/deletion operation, usage-claim inspection, and reconciliation
 controls. Tauri fetches the current server resource before every optimistic
 mutation, so TypeScript never receives or constructs an etag or structural
-fingerprint. Remaining embedding-definition, analyzer, and inference lifecycle
-controls, executable Lab scenario drivers, and cross-repository exit evidence
-remain pending.
+fingerprint. Console analyzer management now covers domain-scoped parent
+creation, typed immutable index/search pipeline versions, activation,
+deprecation/reactivation, retirement, deletion, diagnostics, and usage
+references. Tauri fetches the current parent or version before every mutation and
+injects the server-derived etag through Rust SDK helpers. Embedding-definition
+management now also covers parent/version creation, exact
+embedding-type claim identities, dynamic/stable source bindings, managed/query
+profile and budget dependencies, parameter values, activation,
+deprecation/reactivation, retirement, deletion, diagnostics, and usage references.
+Remaining managed inference profile, budget, grant, and policy lifecycle controls,
+executable Lab scenario drivers, and cross-repository exit evidence remain
+pending.
 
 Go and Rust SDKs:
 
