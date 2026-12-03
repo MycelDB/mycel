@@ -159,6 +159,36 @@ func TestLocalStoreIdempotencyStatsExcludeExpiredRecords(t *testing.T) {
 	}
 }
 
+func TestPublicOutcomeDoesNotExposeAnExpiredInternallyRetainedReceipt(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().UTC().Add(-time.Hour)
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.SetIdempotency(IdempotencyRecord{Scope: "principal", Key: "outcome", Digest: "digest", Metadata: json.RawMessage(`{}`), CommittedAt: expired.Add(-time.Hour), ExpiresAt: expired, RetainUntilAcknowledged: true})
+	if _, err := tx.CommitWithInfo(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.PeekRetainedIdempotencyRecord(ctx, "principal", "outcome"); err != nil || found {
+		t.Fatalf("expired live receipt: found=%v, err=%v", found, err)
+	}
+	if _, found, err := store.GetIdempotencyRecord(ctx, "principal", "outcome"); err != nil || !found {
+		t.Fatalf("lookup must not prune the internal receipt: found=%v, err=%v", found, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := ReadRetainedIdempotencyRecord(ctx, dir, Options{}, "principal", "outcome"); err != nil || found {
+		t.Fatalf("expired cold receipt: found=%v, err=%v", found, err)
+	}
+}
+
 func TestLocalStorePromotesLegacyReceiptUntilAcknowledged(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

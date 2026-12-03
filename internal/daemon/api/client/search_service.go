@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/routing"
 	lexicalstatus "github.com/myceldb/mycel/internal/daemon/api/lexicalstatus"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -508,31 +509,36 @@ func (s *SearchService) authorizeLexicalSearch(ctx context.Context, spaceIDText,
 }
 
 func (s *SearchService) maybeForward(ctx context.Context, method string, spaceID string, req proto.Message, res proto.Message) error {
-	if s.router == nil || s.graphWriteRouter == nil {
+	if s.graphWriteRouter == nil {
 		return nil
 	}
 	leader, local, err := s.graphWriteRouter.GraphWriteRoute(ctx, spaceID)
 	if err != nil {
 		return mapGraphError(err, "lexical search graph route")
 	}
-	if leader == 0 || local == 0 || leader == local {
+	if leader == local { // A local owner, or no Raft route (both zero).
 		return nil
 	}
-	forwarded, err := s.router.ForwardUnaryToNode(ctx, method, leader, "", "", req, res)
-	if forwarded || err != nil {
+	if leader == 0 || local == 0 {
+		return routing.NewRouteUnavailable("lexical search has no complete partition route", routing.WithTargetNode(leader), routing.WithLocalNode(local))
+	}
+	if s.router != nil {
+		forwarded, err := s.router.ForwardUnaryToNode(ctx, method, leader, "", "", req, res)
 		if err != nil {
 			return err
 		}
-		switch typed := res.(type) {
-		case *clientv1.SearchResponse:
-			return forwardedSearchResponse{res: typed}
-		case *clientv1.GetLexicalIndexStatusResponse:
-			return forwardedStatusResponse{res: typed}
-		default:
-			return status.Error(codes.Internal, "unexpected lexical forwarded response type")
+		if forwarded {
+			switch typed := res.(type) {
+			case *clientv1.SearchResponse:
+				return forwardedSearchResponse{res: typed}
+			case *clientv1.GetLexicalIndexStatusResponse:
+				return forwardedStatusResponse{res: typed}
+			default:
+				return status.Error(codes.Internal, "unexpected lexical forwarded response type")
+			}
 		}
 	}
-	return nil
+	return routing.NewRouteUnavailable("lexical search requires forwarding to the partition leader", routing.WithTargetNode(leader), routing.WithLocalNode(local))
 }
 
 type forwardedSearchResponse struct{ res *clientv1.SearchResponse }

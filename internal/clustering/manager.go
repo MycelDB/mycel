@@ -90,6 +90,21 @@ func (m *Manager) Identity() model.NodeIdentity {
 	defer m.mu.RUnlock()
 	return m.identity
 }
+
+// ClientForwardingClusterID is empty until an admitted node is ready to route
+// client requests. A cached identity from an earlier boot is not sufficient.
+func (m *Manager) ClientForwardingClusterID() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.readiness.ClientReady || !m.identity.ClusterAdmitted || m.identity.ClusterID != m.readiness.AuthoritativeClusterID {
+		return ""
+	}
+	return m.identity.ClusterID
+}
+
 func (m *Manager) State() model.NodeState {
 	if m == nil {
 		return ""

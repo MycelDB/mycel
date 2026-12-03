@@ -13,6 +13,7 @@ import (
 	"github.com/myceldb/mycel/internal/clustering/membership"
 	"github.com/myceldb/mycel/internal/clustering/model"
 	"github.com/myceldb/mycel/internal/clustering/partitioning"
+	"github.com/myceldb/mycel/internal/clustering/readiness"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	daemonconfig "github.com/myceldb/mycel/internal/daemon/config"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
@@ -66,10 +67,16 @@ type AdminClusterService struct {
 	graphIdempotency         GraphIdempotencyDiagnosticsProvider
 	graphPeerCollector       GraphConsistencyPeerCollector
 	derivedReadiness         DerivedReadinessProvider
+	applicationReadiness     func() readiness.Snapshot
 }
 
 func NewAdminClusterService(cluster *clustering.Manager, authorizer OperatorAuthorizer) *AdminClusterService {
 	return &AdminClusterService{cluster: cluster, authorizer: authorizer}
+}
+
+func (s *AdminClusterService) WithApplicationReadiness(snapshot func() readiness.Snapshot) *AdminClusterService {
+	s.applicationReadiness = snapshot
+	return s
 }
 
 func (s *AdminClusterService) WithWALStatus(provider WALStatusProvider, checkpoint *wal.CheckpointStore) *AdminClusterService {
@@ -265,7 +272,8 @@ func (s *AdminClusterService) GetLocalGraphConsistency(ctx context.Context, req 
 }
 
 func (s *AdminClusterService) GetClusterHealth(ctx context.Context, req *adminv1.GetClusterHealthRequest) (*adminv1.GetClusterHealthResponse, error) {
-	if _, err := principalFromContext(ctx); err != nil {
+	principal, err := principalFromContext(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if s.cluster == nil {
@@ -337,7 +345,15 @@ func (s *AdminClusterService) GetClusterHealth(ctx context.Context, req *adminv1
 	if !readiness.ClientReady || (admissionRequired && !s.cluster.IsAdmitted()) {
 		health = "unhealthy"
 	}
-	return &adminv1.GetClusterHealthResponse{Status: health, Warnings: warnings, ActiveMembers: active, PendingMembers: pending, UnreachablePeers: unreachable, Readiness: clusterReadinessToProto(readiness)}, nil
+	out := &adminv1.GetClusterHealthResponse{Status: health, Warnings: warnings, ActiveMembers: active, PendingMembers: pending, UnreachablePeers: unreachable, Readiness: clusterReadinessToProto(readiness)}
+	if s.applicationReadiness != nil && s.authorizer != nil {
+		// Existing callers still receive the legacy summary. Only callers
+		// authorized for cluster diagnostics receive the new topology detail.
+		if ok, err := s.authorizer.HasCapability(ctx, principal.PrincipalID, "CAPABILITY_CLUSTER_READ"); err == nil && ok {
+			out.ApplicationReadiness = applicationReadinessToProto(s.applicationReadiness())
+		}
+	}
+	return out, nil
 }
 
 func (s *AdminClusterService) clusterAdmissionRequired() bool {

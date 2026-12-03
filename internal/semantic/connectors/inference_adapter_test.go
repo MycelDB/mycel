@@ -72,6 +72,29 @@ func TestInferenceAdapterEmbedsThroughStandaloneInference(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Status != domaininference.UsageStatusSucceeded || events[0].SemanticIndexID != ids.indexID.String() {
 		t.Fatalf("unexpected usage events: %#v err=%v", events, err)
 	}
+
+	// The real adapter and resolver, using the normal authorization revision
+	// implementation, should add just one audit record for this query.
+	space, err := module.SpaceManager(ctx, ids.spaceID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := space.ListPolicyDecisions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query, err := (InferenceAdapter{Invoker: module}).Embed(ctx, EmbedInput{SpaceID: ids.spaceID, DomainID: ids.domainID, SemanticRuleID: domainsemantic.SemanticRuleID(ids.indexID), EmbeddingBindingKey: "search", SemanticIndexID: ids.indexID, ActorPrincipalID: identity.PrincipalID("actor-a"), InferenceProfileID: ids.profileID, Input: "query text", Reason: "semantic_query", QueryEmbedding: true})
+	if err != nil || query.PolicyDecisionID == uuid.Nil || query.PolicyDecisionID == resp.PolicyDecisionID {
+		t.Fatalf("query embedding lacks its own decision: %v", err)
+	}
+	after, err := space.ListPolicyDecisions(ctx)
+	if err != nil || len(after) != len(before)+1 || after[len(after)-1].ID != query.PolicyDecisionID {
+		t.Fatalf("query wrote %d decision records, expected one: %v", len(after)-len(before), err)
+	}
+	events, err = module.UsageLedger().ListUsageEvents(ctx)
+	if err != nil || len(events) != 2 || events[1].PolicyDecisionID != query.PolicyDecisionID {
+		t.Fatalf("query usage does not link to its durable decision: %v", err)
+	}
 }
 
 func TestSemanticBudgetPreflightRejectsCapabilityConnectorBatchingMismatch(t *testing.T) {
@@ -94,6 +117,29 @@ func TestSemanticBudgetPreflightRejectsCapabilityConnectorBatchingMismatch(t *te
 	}
 	if scopes, listErr := module.ListBudgetScopes(ctx); listErr != nil || len(scopes) != 0 {
 		t.Fatalf("preflight mutated scopes=%+v error=%v", scopes, listErr)
+	}
+}
+
+func TestInferenceAdapterRequestsDecisionReuseOnlyForUnbudgetedQueryEmbeddings(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		query, budget bool
+		want          bool
+	}{
+		{name: "query", query: true, want: true},
+		{name: "budgeted query", query: true, budget: true},
+		{name: "other embedding"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			invoker := &capturingInferenceInvoker{}
+			adapter := InferenceAdapter{Invoker: invoker}
+			if _, err := adapter.Embed(context.Background(), EmbedInput{InferenceProfileID: uuid.New(), Input: "fixture", QueryEmbedding: tt.query, ProviderBudgetRequired: tt.budget}); err != nil {
+				t.Fatal(err)
+			}
+			if got := invoker.request.ReuseUnchangedPolicyDecision; got != tt.want {
+				t.Fatalf("reuse decision evidence = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 

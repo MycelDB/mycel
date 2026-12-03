@@ -198,6 +198,7 @@ type Config struct {
 	LogMaxBytes                  int64
 	LogMaxFiles                  int
 	GRPCAddr                     string
+	HealthAddr                   string
 	NodeName                     string
 	Encryption                   encryption.Config
 	BootstrapAdminUsername       string
@@ -240,6 +241,7 @@ func LoadFromEnv() (Config, error) {
 		LogMaxBytes: int64(parseIntEnv(os.Getenv("MYCELD_LOG_MAX_BYTES"), int(DefaultLogMaxBytes))),
 		LogMaxFiles: parseIntEnv(os.Getenv("MYCELD_LOG_MAX_FILES"), DefaultLogMaxFiles),
 		GRPCAddr:    valueOrDefault(os.Getenv("MYCELD_GRPC_ADDR"), DefaultGRPCAddr),
+		HealthAddr:  strings.TrimSpace(os.Getenv("MYCELD_HEALTH_ADDR")),
 		NodeName:    strings.TrimSpace(os.Getenv("MYCELD_NODE_NAME")),
 		Encryption: encryption.Config{
 			AtRest:        valueOrDefault(os.Getenv("MYCELD_ENCRYPTION_AT_REST"), DefaultEncryptionAtRest),
@@ -447,6 +449,9 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.GRPCAddr) == "" {
 		return fmt.Errorf("MYCELD_GRPC_ADDR must not be empty")
 	}
+	if err := ValidateHealthAddr(c.HealthAddr); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.BootstrapAdminUsername) != "" && c.BootstrapAdminPassword == "" {
 		return fmt.Errorf("MYCELD_BOOTSTRAP_ADMIN_PASSWORD must be set when MYCELD_BOOTSTRAP_ADMIN_USERNAME is set")
 	}
@@ -635,6 +640,21 @@ func (c ClusterConfig) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ValidateHealthAddr restricts the unauthenticated probe to loopback. An
+// empty address disables the listener; port zero requests an ephemeral port.
+func ValidateHealthAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil && net.ParseIP(host).IsLoopback() {
+		if _, err := strconv.ParseUint(port, 10, 16); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("MYCELD_HEALTH_ADDR must be a numeric loopback address with a port")
 }
 
 func validateClusterAddr(name string, addr string) error {
