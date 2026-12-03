@@ -74,7 +74,12 @@ search.
    physical search index.
 
 Semantic search follows the same profile/policy path for query embeddings and
-records usage with rule/binding provenance.
+records usage with rule/binding provenance. For an unbudgeted query embedding,
+each recheck evaluates current authorization. If the resulting evidence and
+authorization revisions still match, it reuses the durable decision ID from
+the same invocation. Changed evidence is recorded separately, and a denied
+recheck blocks the provider call. This does not cache an authorization result
+between requests or change the evidence written by automation hooks.
 
 ## Automation flow
 

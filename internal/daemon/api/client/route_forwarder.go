@@ -17,8 +17,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// ClientRequestRouter routes Phase E session/transaction scoped client API
-// requests to the node that owns the in-flight session/transaction state.
+// ClientRequestRouter routes client API requests to their session/transaction
+// home or to an explicitly selected partition owner.
 type ClientRequestRouter interface {
 	ForwardUnary(ctx context.Context, operation string, sessionID string, transactionID string, req proto.Message, res proto.Message) (bool, error)
 	ForwardUnaryToNode(ctx context.Context, operation string, target consensus.NodeID, sessionID string, transactionID string, req proto.Message, res proto.Message) (bool, error)
@@ -46,8 +46,7 @@ type ClientRouteDiagnostics struct {
 }
 
 type BackendClientRequestRouter struct {
-	Enabled   bool
-	ClusterID string
+	clusterID func() string
 	LocalNode consensus.NodeID
 	NodeAddrs []string
 	Client    clusterbackend.Client
@@ -56,12 +55,14 @@ type BackendClientRequestRouter struct {
 	diagnostics ClientRouteDiagnostics
 }
 
-func NewBackendClientRequestRouter(enabled bool, clusterID string, localNode consensus.NodeID, nodeAddrs []string, authToken string) *BackendClientRequestRouter {
-	return &BackendClientRequestRouter{Enabled: enabled, ClusterID: strings.TrimSpace(clusterID), LocalNode: localNode, NodeAddrs: append([]string(nil), nodeAddrs...), Client: clusterbackend.Client{AuthToken: authToken}}
+// clusterID supplies the current, concurrency-safe forwarding identity. It
+// returns empty while configured clustering is not ready; nil disables routing.
+func NewBackendClientRequestRouter(clusterID func() string, localNode consensus.NodeID, nodeAddrs []string, authToken string) *BackendClientRequestRouter {
+	return &BackendClientRequestRouter{clusterID: clusterID, LocalNode: localNode, NodeAddrs: append([]string(nil), nodeAddrs...), Client: clusterbackend.Client{AuthToken: authToken}}
 }
 
 func (r *BackendClientRequestRouter) ForwardUnary(ctx context.Context, operation string, sessionID string, transactionID string, req proto.Message, res proto.Message) (bool, error) {
-	if r == nil || !r.Enabled {
+	if r == nil || r.clusterID == nil {
 		return false, nil
 	}
 	target, err := r.targetFor(sessionID, transactionID)
@@ -73,12 +74,18 @@ func (r *BackendClientRequestRouter) ForwardUnary(ctx context.Context, operation
 }
 
 func (r *BackendClientRequestRouter) ForwardUnaryToNode(ctx context.Context, operation string, target consensus.NodeID, sessionID string, transactionID string, req proto.Message, res proto.Message) (bool, error) {
-	if r == nil || !r.Enabled {
+	if r == nil || r.clusterID == nil {
 		return false, nil
 	}
 	if target == 0 || target == r.LocalNode {
 		r.recordLocalDecision()
 		return false, nil
+	}
+	clusterID := strings.TrimSpace(r.clusterID())
+	if clusterID == "" {
+		err := routing.NewRouteUnavailable("cluster identity and partition routing are not ready for client forwarding", routing.WithTargetNode(target), routing.WithLocalNode(r.LocalNode))
+		r.recordRouteFailure(operation, sessionID, transactionID, target, err)
+		return false, err
 	}
 	addr, err := r.addrFor(target)
 	if err != nil {
@@ -98,7 +105,7 @@ func (r *BackendClientRequestRouter) ForwardUnaryToNode(ctx context.Context, ope
 	}
 	principal, _ := spaceUserPrincipalFromContext(ctx)
 	r.recordForwardAttempt()
-	out, err := r.Client.ForwardClientRequest(ctx, addr, clusterbackend.ForwardClientRequestInput{ClusterID: r.ClusterID, Operation: operation, SessionID: sessionID, TransactionID: transactionID, RequesterNode: r.LocalNode, TargetNode: target, Principal: principalToForwarded(principal), PayloadType: clusterbackend.PayloadTypeProto, Payload: payload})
+	out, err := r.Client.ForwardClientRequest(ctx, addr, clusterbackend.ForwardClientRequestInput{ClusterID: clusterID, Operation: operation, SessionID: sessionID, TransactionID: transactionID, RequesterNode: r.LocalNode, TargetNode: target, Principal: principalToForwarded(principal), PayloadType: clusterbackend.PayloadTypeProto, Payload: payload})
 	if err != nil {
 		r.recordForwardFailure(operation, sessionID, transactionID, target, err)
 		return true, err
@@ -118,7 +125,7 @@ func (r *BackendClientRequestRouter) ForwardUnaryToNode(ctx context.Context, ope
 }
 
 func (r *BackendClientRequestRouter) EnsureLocalSession(ctx context.Context, sessionID string) error {
-	if r == nil || !r.Enabled {
+	if r == nil || r.clusterID == nil {
 		return nil
 	}
 	target, err := r.targetFor(sessionID, "")
@@ -135,7 +142,7 @@ func (r *BackendClientRequestRouter) EnsureLocalSession(ctx context.Context, ses
 }
 
 func (r *BackendClientRequestRouter) EnsureLocalTransaction(ctx context.Context, transactionID string) error {
-	if r == nil || !r.Enabled {
+	if r == nil || r.clusterID == nil {
 		return nil
 	}
 	target, err := r.targetFor("", transactionID)
@@ -190,10 +197,11 @@ func (r *BackendClientRequestRouter) Diagnostics() ClientRouteDiagnostics {
 	if r == nil {
 		return ClientRouteDiagnostics{}
 	}
+	enabled := r.clusterID != nil && strings.TrimSpace(r.clusterID()) != ""
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := r.diagnostics
-	out.Enabled = r.Enabled
+	out.Enabled = enabled
 	out.LocalNode = r.LocalNode
 	return out
 }

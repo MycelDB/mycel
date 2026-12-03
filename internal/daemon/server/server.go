@@ -8,18 +8,23 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	activityservice "github.com/myceldb/mycel/internal/activity/service"
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
 	daemonbackup "github.com/myceldb/mycel/internal/backup/service"
 	daemonblob "github.com/myceldb/mycel/internal/blob/service"
 	"github.com/myceldb/mycel/internal/clustering"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	"github.com/myceldb/mycel/internal/clustering/readiness"
 	adminapi "github.com/myceldb/mycel/internal/daemon/api/admin"
 	clientapi "github.com/myceldb/mycel/internal/daemon/api/client"
+	probeapi "github.com/myceldb/mycel/internal/daemon/api/probe"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	daemonconfig "github.com/myceldb/mycel/internal/daemon/config"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
@@ -43,6 +48,7 @@ import (
 
 type Config struct {
 	Addr                     string
+	HealthAddr               string
 	DataDir                  string
 	PrincipalManager         adminapi.PrincipalManager
 	ActivityManager          activityservice.Manager
@@ -74,12 +80,24 @@ type Config struct {
 	ClusterConfig            daemonconfig.ClusterConfig
 	RaftGroups               *consensus.MultiGroup
 	RaftTransportDiagnostics *consensus.TransportDiagnostics
+	ForwardingConnPool       *backend.ForwardingConnPool
 }
 
+const (
+	gracefulTransactionHandoffWait = 500 * time.Millisecond
+	gracefulCommitDrainWait        = 3 * time.Second
+)
+
 type Server struct {
-	grpcServer *grpc.Server
-	listener   net.Listener
-	logger     *slog.Logger
+	grpcServer            *grpc.Server
+	transactions          *clientapi.TransactionService
+	stopSemanticDirtyWork func()
+	raftGroups            *consensus.MultiGroup
+	listener              net.Listener
+	logger                *slog.Logger
+	readiness             *readiness.Monitor
+	healthHTTP            *http.Server
+	healthListener        net.Listener
 }
 
 func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
@@ -123,6 +141,12 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen grpc %s: %w", cfg.Addr, err)
 	}
+	started := false
+	defer func() {
+		if !started {
+			_ = listener.Close()
+		}
+	}()
 	publicMethods := defaultPublicMethods()
 	quiesceExempt := defaultQuiesceExemptMethods()
 	quiesceReadOnly := defaultQuiesceReadOnlyMethods()
@@ -146,6 +170,14 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	serverOptions := append(baseOptions, opts...)
 	grpcServer := grpc.NewServer(serverOptions...)
+	acceptingWrites := func() bool { return cfg.IngressGate.Status().AcceptingWrites }
+	backendClient := (backend.Client{AuthToken: cfg.ClusterBackendAuthToken}).WithForwardingConnPool(cfg.ForwardingConnPool)
+	monitor := readiness.New(cfg.ClusteringManager, cfg.RaftGroups, cfg.ClusterConfig.RaftNodeAddrs, acceptingWrites, backendClient.VerifyRaftReadiness)
+	if svc, ok := cfg.ClusteringServer.(*backend.Service); ok && cfg.RaftGroups != nil {
+		svc.WithReadinessVerifier(func(ctx context.Context, request consensus.ReadinessProofRequest) error {
+			return readiness.VerifyLocal(ctx, cfg.ClusteringManager, cfg.RaftGroups, acceptingWrites, request)
+		})
+	}
 	if cfg.ClusteringServer != nil {
 		clusterpb.RegisterClusterBackendServiceServer(grpcServer, cfg.ClusteringServer)
 	}
@@ -186,7 +218,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		adminv1.RegisterAdminAutomationServiceServer(grpcServer, adminapi.NewAdminAutomationService(cfg.AutomationManager, cfg.PrincipalManager).WithDomainResolver(cfg.SpaceManager).WithCursorKey(procedureInferenceCursorKey))
 	}
 	if cfg.ClusteringManager != nil {
-		clusterAdmin := adminapi.NewAdminClusterService(cfg.ClusteringManager, cfg.PrincipalManager).WithWALStatus(cfg.WALStatus, cfg.WALCheckpoint).WithClusterRuntime(cfg.ClusterConfig, cfg.RaftGroups, cfg.RaftTransportDiagnostics)
+		clusterAdmin := adminapi.NewAdminClusterService(cfg.ClusteringManager, cfg.PrincipalManager).WithWALStatus(cfg.WALStatus, cfg.WALCheckpoint).WithClusterRuntime(cfg.ClusterConfig, cfg.RaftGroups, cfg.RaftTransportDiagnostics).WithApplicationReadiness(monitor.Snapshot)
 		if provider, ok := cfg.BackupManager.(adminapi.DerivedReadinessProvider); ok {
 			clusterAdmin.WithDerivedReadiness(provider)
 		}
@@ -215,15 +247,20 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	var clientRouter clientapi.ClientRequestRouter
 	localNode := consensus.NodeID(cfg.ClusterConfig.RaftLocalNodeID)
-	if cfg.ClusteringManager != nil {
-		identity := cfg.ClusteringManager.Identity()
-		clientRouter = clientapi.NewBackendClientRequestRouter(clientRoutingEnabled(cfg.ClusterConfig, identity.ClusterID), identity.ClusterID, localNode, cfg.ClusterConfig.RaftNodeAddrs, cfg.ClusterBackendAuthToken)
+	if cfg.ClusteringManager != nil && cfg.ClusterConfig.RaftLocalNodeID > 0 && cfg.ClusterConfig.RaftRuntimeConfigured() {
+		// The backend must start before system Raft can converge. Resolve the
+		// authoritative forwarding identity at request time, not at startup.
+		router := clientapi.NewBackendClientRequestRouter(cfg.ClusteringManager.ClientForwardingClusterID, localNode, cfg.ClusterConfig.RaftNodeAddrs, cfg.ClusterBackendAuthToken)
+		router.Client = router.Client.WithForwardingConnPool(cfg.ForwardingConnPool)
+		clientRouter = router
 	}
 	sessionAPI := clientapi.NewSessionService(cfg.SessionManager, cfg.SpaceManager).WithClientRequestRouter(clientRouter)
 	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
 		sessionAPI.WithGraphWriteRouteProvider(provider)
 	}
-	transactionAPI := clientapi.NewTransactionService(cfg.SessionManager, cfg.GraphManager, cfg.SpaceManager).WithClientRequestRouter(clientRouter)
+	transactionAPI := clientapi.NewTransactionService(cfg.SessionManager, cfg.GraphManager, cfg.SpaceManager).
+		WithClientRequestRouter(clientRouter).
+		WithCommitOutcomeCallerValidator(commitOutcomeCallerValidator(cfg))
 	graphAPI := clientapi.NewGraphService(cfg.SessionManager, cfg.GraphManager, cfg.BlobManager).WithSpaceManager(cfg.SpaceManager).WithLogger(cfg.Logger).WithClientRequestRouter(clientRouter)
 	queryEngine := queryengine.New(queryengine.Ports{
 		Entities:           cfg.GraphManager,
@@ -280,17 +317,30 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
-	return &Server{grpcServer: grpcServer, listener: listener, logger: cfg.Logger}, nil
-}
-
-func clientRoutingEnabled(cfg daemonconfig.ClusterConfig, clusterID string) bool {
-	return clusterID != "" && cfg.RaftLocalNodeID > 0 && (len(cfg.RaftNodeAddrs) > 0 || cfg.RaftNodeCount == 1)
+	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor}
+	if semantic, ok := cfg.SemanticManager.(interface{ StopDirtyWork() }); ok {
+		srv.stopSemanticDirtyWork = semantic.StopDirtyWork
+	}
+	if cfg.HealthAddr != "" {
+		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
+			return nil, err
+		}
+		healthListener, err := net.Listen("tcp", cfg.HealthAddr)
+		if err != nil {
+			return nil, fmt.Errorf("listen health %s: %w", cfg.HealthAddr, err)
+		}
+		srv.healthListener = healthListener
+		srv.healthHTTP = probeapi.NewServer(monitor.Snapshot)
+	}
+	started = true
+	return srv, nil
 }
 
 func defaultPublicMethods() map[string]bool {
 	return map[string]bool{
 		commonv1.AuthService_Login_FullMethodName:                                       true,
 		commonv1.AuthService_Refresh_FullMethodName:                                     true,
+		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName:              true,
 		clusterpb.ClusterBackendService_RegisterNode_FullMethodName:                     true,
 		clusterpb.ClusterBackendService_GetClusterView_FullMethodName:                   true,
 		clusterpb.ClusterBackendService_UpdateNodeStatus_FullMethodName:                 true,
@@ -315,18 +365,20 @@ func defaultPublicMethods() map[string]bool {
 
 func defaultQuiesceReadOnlyMethods() map[string]bool {
 	return map[string]bool{
-		clientv1.QueryService_ExecuteQuery_FullMethodName:                true,
-		clientv1.QueryService_ExecuteGQL_FullMethodName:                  true,
-		clientv1.SearchService_Search_FullMethodName:                     true,
-		clientv1.SearchService_GetLexicalIndexStatus_FullMethodName:      true,
-		clientv1.SemanticService_SemanticSearch_FullMethodName:           true,
-		clientv1.SemanticService_ListSemanticRules_FullMethodName:        true,
-		clientv1.MetadataCatalogService_ListTags_FullMethodName:          true,
-		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName: true,
-		clientv1.TransactionService_GetTransaction_FullMethodName:        true,
-		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:      true,
-		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName: true,
-		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:     true,
+		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName: true,
+		clientv1.QueryService_ExecuteQuery_FullMethodName:                  true,
+		clientv1.QueryService_ExecuteGQL_FullMethodName:                    true,
+		clientv1.SearchService_Search_FullMethodName:                       true,
+		clientv1.SearchService_GetLexicalIndexStatus_FullMethodName:        true,
+		clientv1.SemanticService_SemanticSearch_FullMethodName:             true,
+		clientv1.SemanticService_ListSemanticRules_FullMethodName:          true,
+		clientv1.MetadataCatalogService_ListTags_FullMethodName:            true,
+		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:   true,
+		clientv1.TransactionService_GetTransaction_FullMethodName:          true,
+		clientv1.TransactionService_GetCommitOutcome_FullMethodName:        true,
+		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:        true,
+		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName:   true,
+		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:       true,
 	}
 }
 
@@ -383,6 +435,24 @@ func (s *Server) Serve() error {
 	if s.logger != nil {
 		s.logger.Info("grpc server listening", "addr", s.Addr())
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer s.stopHealth()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.readiness.Run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	if s.healthHTTP != nil {
+		go func() {
+			if s.logger != nil {
+				s.logger.Info("health server listening", "addr", s.healthListener.Addr().String())
+			}
+			if err := s.healthHTTP.Serve(s.healthListener); err != nil && !errors.Is(err, http.ErrServerClosed) && s.logger != nil {
+				s.logger.Error("health server stopped with error", "error", err)
+			}
+		}()
+	}
 	if err := s.grpcServer.Serve(s.listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return err
 	}
@@ -393,6 +463,7 @@ func (s *Server) Stop() {
 	if s == nil || s.grpcServer == nil {
 		return
 	}
+	s.stopHealth()
 	s.grpcServer.Stop()
 }
 
@@ -400,7 +471,45 @@ func (s *Server) GracefulStop() {
 	if s == nil || s.grpcServer == nil {
 		return
 	}
+	s.stopHealth()
+	if s.transactions != nil {
+		// Clients may already have an open transaction but still be staging
+		// work, or their commit may still be crossing from ingress to home.
+		// Refuse new write transactions before giving that work a bounded
+		// chance to reach commit. Keep forwarding and Raft RPCs open.
+		s.transactions.StopWriteTransactionAdmission()
+		time.Sleep(gracefulTransactionHandoffWait)
+
+		// gRPC's graceful stop rejects new streams, including the unary Raft
+		// messages on this listener. Let admitted commits finish while those
+		// messages can still arrive, then let gRPC flush the handler replies.
+		select {
+		case <-s.transactions.BeginCommitDrain():
+		case <-time.After(gracefulCommitDrainWait):
+			if s.logger != nil {
+				s.logger.Warn("commit drain deadline reached; continuing gRPC shutdown")
+			}
+		}
+	}
+	if s.stopSemanticDirtyWork != nil {
+		// A peer may still be processing dirty work here and waiting on a
+		// semantic Raft mutation. Release that wait before closing peer RPCs.
+		s.stopSemanticDirtyWork()
+	}
+	if s.raftGroups != nil {
+		// BeginTransaction and strong reads can still be waiting on ReadIndex.
+		// Fail those barriers closed before gRPC stops accepting the peer RPCs
+		// that would answer them. Do not stop Raft apply here.
+		s.raftGroups.StopReadBarriers()
+	}
 	s.grpcServer.GracefulStop()
+}
+
+func (s *Server) stopHealth() {
+	if s.healthHTTP != nil {
+		_ = s.healthHTTP.Close()
+		_ = s.healthListener.Close()
+	}
 }
 
 func LoadTLSConfig(certFile string, keyFile string, clientCAFile string, requireClientCert bool) (*tls.Config, error) {

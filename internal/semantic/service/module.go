@@ -35,6 +35,8 @@ import (
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 	storedomains "github.com/myceldb/mycel/internal/space/storage/domains"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var _ runtime.Starter = (*Module)(nil)
@@ -67,6 +69,9 @@ type Module struct {
 	authorizationRevisionSink        AuthorizationRevisionSink
 	logger                           *slog.Logger
 	maintenanceCancel                context.CancelFunc
+	dirtyWorkLifetimeOnce            sync.Once
+	dirtyWorkLifetime                context.Context
+	cancelDirtyWork                  context.CancelFunc
 	budgetTransitionCancel           context.CancelFunc
 	maintenanceWG                    sync.WaitGroup
 	maintenanceRunning               bool
@@ -960,7 +965,32 @@ func semanticCooldownForNode(schema schemamodel.DomainSchema, node graph.Node) t
 	return 0
 }
 
+// StopDirtyWork refuses new ProcessDirtyWork calls and cancels existing batch
+// waits before the daemon stops receiving Raft traffic. It does not stop the
+// Raft state machine or undo a submitted mutation. Any committed work claim
+// remains subject to its normal lease expiry.
+func (m *Module) StopDirtyWork() {
+	m.initDirtyWorkLifetime()
+	m.cancelDirtyWork()
+}
+
+func (m *Module) initDirtyWorkLifetime() {
+	m.dirtyWorkLifetimeOnce.Do(func() {
+		m.dirtyWorkLifetime, m.cancelDirtyWork = context.WithCancel(context.Background())
+	})
+}
+
 func (m *Module) ProcessDirtyWork(ctx context.Context, in ProcessInput) (semanticmaintenance.WorkerResult, error) {
+	m.initDirtyWorkLifetime()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Keep the caller's cancellation, deadline, and values; also release the
+	// wait if the receiving daemon is shutting down before that caller is.
+	unlink := context.AfterFunc(m.dirtyWorkLifetime, cancel)
+	defer unlink()
+	if m.dirtyWorkLifetime.Err() != nil {
+		return semanticmaintenance.WorkerResult{}, status.Error(codes.Unavailable, "daemon is shutting down and is not admitting semantic dirty work")
+	}
 	if forwarded, result, err := m.forwardSemanticProcess(ctx, in); forwarded || err != nil {
 		return result, err
 	}

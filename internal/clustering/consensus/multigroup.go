@@ -97,19 +97,21 @@ type MultiGroup struct {
 	storageDir                string
 	encryption                *encryption.Service
 	recoverEmptyStorageRejoin bool
+	readBarrierShutdown       chan struct{}
+	stopReadBarriersOnce      sync.Once
 }
 
 func StartMultiGroup(ctx context.Context, opts MultiGroupOptions) (*MultiGroup, error) {
 	if opts.NodeID == 0 || len(opts.PeerNodeIDs) == 0 || opts.PartitionCount == 0 || opts.Transport == nil || opts.StateMachines == nil {
 		return nil, fmt.Errorf("node id, peers, partition count, transport, and state machines are required")
 	}
-	mg := &MultiGroup{nodeID: opts.NodeID, peerNodeIDs: append([]NodeID(nil), opts.PeerNodeIDs...), partitionCount: opts.PartitionCount, transport: opts.Transport, stateMachines: opts.StateMachines, electionTick: opts.ElectionTick, heartbeatTick: opts.HeartbeatTick, groups: map[GroupID]*Group{}, preferred: map[GroupID]NodeID{}, storageDir: opts.StorageDir, encryption: opts.Encryption, recoverEmptyStorageRejoin: opts.RecoverEmptyStorageRejoin}
+	mg := &MultiGroup{nodeID: opts.NodeID, peerNodeIDs: append([]NodeID(nil), opts.PeerNodeIDs...), partitionCount: opts.PartitionCount, transport: opts.Transport, stateMachines: opts.StateMachines, electionTick: opts.ElectionTick, heartbeatTick: opts.HeartbeatTick, groups: map[GroupID]*Group{}, preferred: map[GroupID]NodeID{}, storageDir: opts.StorageDir, encryption: opts.Encryption, recoverEmptyStorageRejoin: opts.RecoverEmptyStorageRejoin, readBarrierShutdown: make(chan struct{})}
 	systemStorage, err := systemGroupStorage(opts.StorageDir, opts.Encryption)
 	if err != nil {
 		return nil, err
 	}
 	systemJoinExisting := opts.RecoverEmptyStorageRejoin && systemStorage != nil && !hasPersistentRaftState(systemStorage)
-	system, err := StartGroup(ctx, GroupOptions{ID: SystemGroupID, NodeID: opts.NodeID, Peers: opts.PeerNodeIDs, PartitionCount: opts.PartitionCount, StateMachine: opts.StateMachines.SystemStateMachine(), Transport: opts.Transport, ElectionTick: opts.ElectionTick, HeartbeatTick: opts.HeartbeatTick, Storage: systemStorage, ReplayCommittedEntries: true, JoinExisting: systemJoinExisting})
+	system, err := StartGroup(ctx, GroupOptions{ID: SystemGroupID, NodeID: opts.NodeID, Peers: opts.PeerNodeIDs, PartitionCount: opts.PartitionCount, StateMachine: opts.StateMachines.SystemStateMachine(), Transport: opts.Transport, ElectionTick: opts.ElectionTick, HeartbeatTick: opts.HeartbeatTick, Storage: systemStorage, ReplayCommittedEntries: true, JoinExisting: systemJoinExisting, readBarrierShutdown: mg.readBarrierShutdown})
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +216,7 @@ func (m *MultiGroup) StartPartitionGroups(ctx context.Context, meta SystemMetada
 			return err
 		}
 		joinExisting := recoverEmptyStorageRejoin && storage != nil && !hasPersistentRaftState(storage)
-		g, err := StartGroup(ctx, GroupOptions{ID: item.groupID, NodeID: nodeID, Peers: item.replicas, PartitionCount: partitionCount, StateMachine: stateMachines.PartitionStateMachine(item.partitionID), Transport: transport, ElectionTick: electionTick, HeartbeatTick: heartbeatTick, Storage: storage, ReplayCommittedEntries: storage != nil, JoinExisting: joinExisting})
+		g, err := StartGroup(ctx, GroupOptions{ID: item.groupID, NodeID: nodeID, Peers: item.replicas, PartitionCount: partitionCount, StateMachine: stateMachines.PartitionStateMachine(item.partitionID), Transport: transport, ElectionTick: electionTick, HeartbeatTick: heartbeatTick, Storage: storage, ReplayCommittedEntries: storage != nil, JoinExisting: joinExisting, readBarrierShutdown: m.readBarrierShutdown})
 		if err != nil {
 			cleanupStarted()
 			return err
@@ -306,6 +308,13 @@ func groupStorage(root string, groupID GroupID, enc *encryption.Service) (raftSt
 		return nil, nil
 	}
 	return NewPersistentStorageWithOptions(PersistentStorageOptions{Dir: filepath.Join(root, string(groupID)), GroupID: groupID, Encryption: enc})
+}
+
+// StopReadBarriers permanently closes local quorum read barriers without
+// stopping Raft apply or proposals. Call this after the commit drain but before
+// closing the shared gRPC listener to the message streams needed by ReadIndex.
+func (m *MultiGroup) StopReadBarriers() {
+	m.stopReadBarriersOnce.Do(func() { close(m.readBarrierShutdown) })
 }
 
 func (m *MultiGroup) Stop() {

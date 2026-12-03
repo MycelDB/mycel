@@ -164,10 +164,12 @@ type TransactionGraphWriteLeaderChecker interface {
 
 type TransactionService struct {
 	clientv1.UnimplementedTransactionServiceServer
-	sessions daemonsession.Manager
-	spaces   daemonspace.Manager
-	graphs   TransactionGraphCommitter
-	router   ClientRequestRouter
+	sessions              daemonsession.Manager
+	spaces                daemonspace.Manager
+	graphs                TransactionGraphCommitter
+	router                ClientRequestRouter
+	validateOutcomeCaller CommitOutcomeCallerValidator
+	commitDrain           commitDrain
 }
 
 func NewTransactionService(sessions daemonsession.Manager, args ...any) *TransactionService {
@@ -189,6 +191,9 @@ func (s *TransactionService) WithClientRequestRouter(router ClientRequestRouter)
 }
 
 func (s *TransactionService) BeginTransaction(ctx context.Context, req *clientv1.BeginTransactionRequest) (*clientv1.BeginTransactionResponse, error) {
+	if req.GetMode() == clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE && !s.commitDrain.allowsWriteBegin() {
+		return nil, status.Error(codes.Unavailable, "daemon is shutting down and is not admitting new write transactions")
+	}
 	if s.router != nil {
 		res := &clientv1.BeginTransactionResponse{}
 		forwarded, err := s.router.ForwardUnary(ctx, clientv1.TransactionService_BeginTransaction_FullMethodName, req.GetSessionId(), "", req, res)
@@ -276,6 +281,10 @@ func (s *TransactionService) CommitTransaction(ctx context.Context, req *clientv
 	if err != nil {
 		return nil, err
 	}
+	if !s.commitDrain.enter() {
+		return nil, status.Error(codes.Unavailable, "daemon is shutting down and is not admitting new commits")
+	}
+	defer s.commitDrain.leave()
 	if s.router != nil {
 		res := &clientv1.CommitTransactionResponse{}
 		forwarded, err := s.router.ForwardUnary(ctx, clientv1.TransactionService_CommitTransaction_FullMethodName, "", req.GetTransactionId(), req, res)
@@ -363,11 +372,18 @@ func validateCommitIdempotencyRequest(req *clientv1.CommitTransactionRequest) er
 		}
 		return nil
 	}
-	if key != strings.TrimSpace(key) || !utf8.ValidString(key) || len(key) > daemongraph.MaxGraphCommitIdempotencyKeyBytes {
-		return status.Errorf(codes.InvalidArgument, "idempotency_key must be valid UTF-8 without surrounding whitespace and at most %d bytes", daemongraph.MaxGraphCommitIdempotencyKeyBytes)
+	if err := validateCommitIdempotencyKey(key); err != nil {
+		return err
 	}
 	if strings.TrimSpace(req.GetSpaceId()) == "" || strings.TrimSpace(req.GetDomainId()) == "" {
 		return status.Error(codes.InvalidArgument, "space_id and domain_id are required with idempotency_key")
+	}
+	return nil
+}
+
+func validateCommitIdempotencyKey(key string) error {
+	if key != strings.TrimSpace(key) || !utf8.ValidString(key) || len(key) > daemongraph.MaxGraphCommitIdempotencyKeyBytes {
+		return status.Errorf(codes.InvalidArgument, "idempotency_key must be valid UTF-8 without surrounding whitespace and at most %d bytes", daemongraph.MaxGraphCommitIdempotencyKeyBytes)
 	}
 	return nil
 }

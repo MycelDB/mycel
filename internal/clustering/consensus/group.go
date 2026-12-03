@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"go.etcd.io/raft/v3"
 	raftpb "go.etcd.io/raft/v3/raftpb"
 )
@@ -17,6 +18,7 @@ type NodeID uint64
 
 var ErrNoLeader = errors.New("raft group has no leader")
 var ErrNotLeader = errors.New("raft group local node is not leader")
+var ErrReadBarrierShutdown = errors.New("raft read barriers are closed for daemon shutdown")
 
 type FatalApplyError struct{ Err error }
 
@@ -117,9 +119,10 @@ type Group struct {
 	transport      Transport
 	sm             StateMachine
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	done                chan struct{}
+	readBarrierShutdown <-chan struct{}
 
 	mu                   sync.Mutex
 	backupMu             sync.RWMutex
@@ -129,6 +132,8 @@ type Group struct {
 	appliedIndex         uint64
 	waiters              map[string]chan proposalOutcome
 	readSeq              uint64
+	readinessGeneration  uint64
+	restoringSnapshot    bool
 	readWaiters          map[string]chan readIndexOutcome
 	readDiagnostics      ReadDiagnostics
 	applyFailure         error
@@ -177,6 +182,10 @@ type GroupOptions struct {
 	// progress for this peer ahead of the re-created local log; rejoin mode enables
 	// bounded catch-up nudges when that condition is observed.
 	JoinExisting bool
+
+	// Shared by groups in a MultiGroup. Nil leaves read barriers open for
+	// the lifetime of this group.
+	readBarrierShutdown <-chan struct{}
 }
 
 func StartGroup(ctx context.Context, opts GroupOptions) (*Group, error) {
@@ -223,7 +232,7 @@ func StartGroup(ctx context.Context, opts GroupOptions) (*Group, error) {
 	} else {
 		node = raft.StartNode(cfg, peers)
 	}
-	g := &Group{id: opts.ID, nodeID: opts.NodeID, partitionCount: opts.PartitionCount, peers: append([]NodeID(nil), opts.Peers...), node: node, storage: storage, transport: opts.Transport, sm: opts.StateMachine, ctx: ctx, cancel: cancel, done: make(chan struct{}), term: hs.Term, commitIndex: hs.Commit, appliedIndex: initialAppliedIndex, waiters: map[string]chan proposalOutcome{}, readWaiters: map[string]chan readIndexOutcome{}, proposalTimings: map[string]*ProposalTiming{}, joinExisting: opts.JoinExisting}
+	g := &Group{id: opts.ID, nodeID: opts.NodeID, partitionCount: opts.PartitionCount, peers: append([]NodeID(nil), opts.Peers...), node: node, storage: storage, transport: opts.Transport, sm: opts.StateMachine, ctx: ctx, cancel: cancel, done: make(chan struct{}), readBarrierShutdown: opts.readBarrierShutdown, term: hs.Term, commitIndex: hs.Commit, appliedIndex: initialAppliedIndex, waiters: map[string]chan proposalOutcome{}, readWaiters: map[string]chan readIndexOutcome{}, proposalTimings: map[string]*ProposalTiming{}, joinExisting: opts.JoinExisting}
 	go g.run()
 	return g, nil
 }
@@ -608,10 +617,36 @@ func (g *Group) ReadDiagnostics() ReadDiagnostics {
 }
 
 func (g *Group) LinearizableRead(ctx context.Context) (ReadBarrierResult, error) {
+	return g.linearizableRead(ctx, true)
+}
+
+// LinearizableReplicaRead asks the Raft leader for a fresh quorum ReadIndex
+// via the local group, then waits for that index to apply locally. Unlike
+// LinearizableRead, it expressly supports replicas; existing leader-only
+// callers retain their routing and error behavior.
+func (g *Group) LinearizableReplicaRead(ctx context.Context) (ReadBarrierResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ReadBarrierResult{}, err
 	}
-	readCtx, ch, err := g.beginReadIndex(ctx)
+	view := g.ReadinessState()
+	if view.Unusable {
+		return ReadBarrierResult{}, ErrReadinessRouteChanged
+	}
+	barrier, err := g.linearizableRead(ctx, false)
+	if err != nil {
+		return ReadBarrierResult{}, err
+	}
+	if view.Unusable || barrier.Index == 0 || barrier.Term != view.Term || g.ReadinessState() != view {
+		return ReadBarrierResult{}, ErrReadinessRouteChanged
+	}
+	return barrier, ctx.Err()
+}
+
+func (g *Group) linearizableRead(ctx context.Context, requireLeader bool) (ReadBarrierResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ReadBarrierResult{}, err
+	}
+	readCtx, ch, err := g.beginReadIndex(requireLeader)
 	if err != nil {
 		return ReadBarrierResult{}, err
 	}
@@ -627,7 +662,7 @@ func (g *Group) LinearizableRead(ctx context.Context) (ReadBarrierResult, error)
 			return ReadBarrierResult{}, out.err
 		}
 		waitStarted := time.Now()
-		if err := g.WaitApplied(ctx, out.result.Index); err != nil {
+		if err := g.waitApplied(ctx, out.result.Index, true); err != nil {
 			g.recordApplyWaitFailure(out.result.Index, time.Since(waitStarted), err)
 			return ReadBarrierResult{}, err
 		}
@@ -637,6 +672,10 @@ func (g *Group) LinearizableRead(ctx context.Context) (ReadBarrierResult, error)
 		g.forgetReadWaiter(readCtx, readIndexOutcome{err: ctx.Err()})
 		g.recordReadFailure(ctx.Err())
 		return ReadBarrierResult{}, ctx.Err()
+	case <-g.readBarrierShutdown:
+		g.forgetReadWaiter(readCtx, readIndexOutcome{err: ErrReadBarrierShutdown})
+		g.recordReadFailure(ErrReadBarrierShutdown)
+		return ReadBarrierResult{}, ErrReadBarrierShutdown
 	case <-g.ctx.Done():
 		err := g.ctx.Err()
 		if err == nil {
@@ -648,7 +687,20 @@ func (g *Group) LinearizableRead(ctx context.Context) (ReadBarrierResult, error)
 	}
 }
 
+func (g *Group) readBarriersClosed() bool {
+	select {
+	case <-g.readBarrierShutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 func (g *Group) WaitApplied(ctx context.Context, index uint64) error {
+	return g.waitApplied(ctx, index, false)
+}
+
+func (g *Group) waitApplied(ctx context.Context, index uint64, readBarrier bool) error {
 	if index == 0 {
 		return nil
 	}
@@ -660,6 +712,10 @@ func (g *Group) WaitApplied(ctx context.Context, index uint64) error {
 			failure = g.applyFailure
 			return true
 		}
+		if readBarrier && g.readBarriersClosed() {
+			failure = ErrReadBarrierShutdown
+			return true
+		}
 		return g.appliedIndex >= index
 	})
 	if failure != nil {
@@ -668,7 +724,7 @@ func (g *Group) WaitApplied(ctx context.Context, index uint64) error {
 	return err
 }
 
-func (g *Group) beginReadIndex(ctx context.Context) (string, chan readIndexOutcome, error) {
+func (g *Group) beginReadIndex(requireLeader bool) (string, chan readIndexOutcome, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.readDiagnostics.ReadIndexAttempts++
@@ -676,19 +732,35 @@ func (g *Group) beginReadIndex(ctx context.Context) (string, chan readIndexOutco
 		g.recordReadFailureLocked(g.applyFailure)
 		return "", nil, g.applyFailure
 	}
+	if g.readBarriersClosed() {
+		g.recordReadFailureLocked(ErrReadBarrierShutdown)
+		return "", nil, ErrReadBarrierShutdown
+	}
 	if g.leader == 0 {
 		g.recordReadFailureLocked(ErrNoLeader)
 		slog.Default().Warn("raft read-index failed", "group_id", string(g.id), "local_node_id", uint64(g.nodeID), "leader_node_id", uint64(g.leader), "reason", g.readDiagnostics.LastFailureReason)
 		return "", nil, ErrNoLeader
 	}
-	if g.leader != g.nodeID {
+	if requireLeader && g.leader != g.nodeID {
 		err := fmt.Errorf("%w: leader is %d", ErrNotLeader, g.leader)
 		g.recordReadFailureLocked(err)
 		slog.Default().Warn("raft read-index failed", "group_id", string(g.id), "local_node_id", uint64(g.nodeID), "leader_node_id", uint64(g.leader), "reason", g.readDiagnostics.LastFailureReason)
 		return "", nil, err
 	}
-	g.readSeq++
-	readCtx := fmt.Sprintf("read-%d-%d", g.nodeID, g.readSeq)
+	var readCtx string
+	if requireLeader {
+		g.readSeq++
+		readCtx = fmt.Sprintf("read-%d-%d", g.nodeID, g.readSeq)
+	} else {
+		// A peer response can outlive this process. Do not reuse a request
+		// context after a follower restarts in the same Raft term.
+		nonce, err := uuid.NewRandom()
+		if err != nil {
+			g.recordReadFailureLocked(err)
+			return "", nil, err
+		}
+		readCtx = "replica-read-" + nonce.String()
+	}
 	ch := make(chan readIndexOutcome, 1)
 	g.readWaiters[readCtx] = ch
 	return readCtx, ch, nil
@@ -756,8 +828,17 @@ func (g *Group) Propose(ctx context.Context, cmd RaftCommand) (ProposalResult, e
 
 func (g *Group) run() {
 	defer close(g.done)
-	defer g.node.Stop()
-	defer g.failReadWaiters(context.Canceled)
+	defer func() {
+		// Stop the node before notifying waiters so no proposal can be accepted
+		// after this cleanup. Completed proposals already have results; canceling
+		// a remaining wait says nothing about the command's eventual outcome.
+		g.node.Stop()
+		err := g.ApplyFailure()
+		if err == nil {
+			err = context.Canceled
+		}
+		g.failWaiters(err)
+	}()
 	for {
 		select {
 		case <-g.ctx.Done():
@@ -775,7 +856,10 @@ func (g *Group) processReady(rd raft.Ready) bool {
 	defer g.backupMu.RUnlock()
 	if rd.SoftState != nil {
 		g.mu.Lock()
-		g.leader = NodeID(rd.SoftState.Lead)
+		if leader := NodeID(rd.SoftState.Lead); leader != g.leader {
+			g.leader = leader
+			g.readinessGeneration++
+		}
 		localLeader := g.leader == g.nodeID
 		g.mu.Unlock()
 		if !localLeader {
@@ -783,6 +867,10 @@ func (g *Group) processReady(rd raft.Ready) bool {
 		}
 	}
 	if !raft.IsEmptySnap(rd.Snapshot) {
+		g.mu.Lock()
+		g.restoringSnapshot = true
+		g.readinessGeneration++
+		g.mu.Unlock()
 		if err := g.storage.ApplySnapshot(rd.Snapshot); err != nil {
 			g.fail(err)
 			return false
@@ -792,6 +880,10 @@ func (g *Group) processReady(rd raft.Ready) bool {
 			return false
 		}
 		g.markApplied(rd.Snapshot.Metadata.Index)
+		g.mu.Lock()
+		g.restoringSnapshot = false
+		g.readinessGeneration++
+		g.mu.Unlock()
 	}
 	// Persist entries before HardState. If appending fails, writing a commit
 	// index first would leave durable metadata referring to entries that are not
@@ -901,6 +993,7 @@ func (g *Group) applyEntry(entry raftpb.Entry) error {
 			}
 			cc = v2
 		}
+		g.invalidateReadiness()
 		cs := g.node.ApplyConfChange(cc)
 		if store, ok := g.storage.(interface{ SetConfState(raftpb.ConfState) error }); ok {
 			if err := store.SetConfState(*cs); err != nil {
@@ -1097,6 +1190,8 @@ func readFailureReason(err error) string {
 		return "no_leader"
 	case errors.Is(err, ErrNotLeader):
 		return "not_leader"
+	case errors.Is(err, ErrReadBarrierShutdown):
+		return "shutdown"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded"
 	case errors.Is(err, context.Canceled):

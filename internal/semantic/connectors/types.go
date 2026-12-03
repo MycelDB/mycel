@@ -32,6 +32,7 @@ type EmbedInput struct {
 	OnBehalfOfPrincipalID     identity.PrincipalID
 	Input                     string
 	Reason                    string
+	QueryEmbedding            bool
 	ProviderBudgetRequired    bool
 	ProviderBudgetRequestID   string
 	ProviderBudgetRetry       bool

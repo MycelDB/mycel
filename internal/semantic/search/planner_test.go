@@ -46,6 +46,9 @@ func TestPlannerSearchesRuleBindingsAndWarnsForSkipped(t *testing.T) {
 	if len(env.connector.calls) != 1 || !strings.Contains(env.connector.calls[0], "focus notes") {
 		t.Fatalf("expected one query embedding call, calls=%+v", env.connector.calls)
 	}
+	if !env.connector.inputs[0].QueryEmbedding {
+		t.Fatal("search did not identify the query embedding to the connector")
+	}
 	for _, want := range []string{"load-global-definitions", "select-rule-bindings", "embed-query", "search-vector-index", "merge-rank-results", "complete"} {
 		if !slices.Contains(stages, want) {
 			t.Fatalf("search stages=%v, missing %q", stages, want)
