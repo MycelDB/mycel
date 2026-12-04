@@ -298,6 +298,185 @@ func TestGraphRaftSnapshotFailsClosedBeforeEmbeddingVectorTransport(t *testing.T
 	}
 }
 
+func TestDirectWALAndRaftAtomicEmbeddingReplacementProduceEquivalentState(t *testing.T) {
+	ctx := context.Background()
+	set, descriptor, batch, instances := serviceEmbeddingFixture(t)
+	instances = instances[:1]
+	batch.ContentDigest, _ = embeddingmodel.CanonicalBatchDigest(set.ID, instances)
+	set.State = embeddingmodel.SetStatePublished
+	set.ExpectedCount = func() *uint64 { value := uint64(1); return &value }()
+	set.EmbeddingCount = 1
+	set.VectorBytes = uint64(len(instances[0].VectorFloat32LE))
+	set.CommittedBatchCount = 1
+	set.SetDigest, _ = embeddingmodel.CanonicalSetDigest(set.ID, instances)
+	set.FinalizeTime = batch.CreateTime
+	set.PublishTime = batch.CreateTime
+	set.UpdateTime = batch.CreateTime
+	record := graphCommitRecord{Version: 2, CommandID: "replacement-equivalence", TransactionID: uuid.NewSHA1(uuid.NameSpaceURL, []byte("replacement-equivalence")).String(), CommittedAt: batch.CreateTime, SpaceID: set.SpaceID, DomainID: set.DomainID, RevisionFences: []graphstorage.RevisionFence{{Kind: "domain", ID: uuid.MustParse(set.DomainID), Revision: 0}}, EmbeddingSets: []graphstorage.EmbeddingSetMutation{{Set: set, Descriptor: descriptor}}, EmbeddingBatch: &batch, EmbeddingTypeDescriptor: &descriptor, EmbeddingInstances: instances, OperationCount: 2}
+
+	direct := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if _, _, _, err := direct.applyGraphCommitRecordCommand(ctx, record, record.CommandID); err != nil {
+		t.Fatal(err)
+	}
+	walModule := newTestGraphRaftModule(t, ctx, t.TempDir())
+	payload, _ := json.Marshal(record)
+	if err := walModule.applyGraphCommit(ctx, walstore.Record{Type: recordTypeGraphCommit, Payload: payload, LSN: 1, Timestamp: record.CommittedAt}); err != nil {
+		t.Fatal(err)
+	}
+	raftModule := newTestGraphRaftModule(t, ctx, t.TempDir())
+	command, err := raftModule.buildGraphCommitRaftCommand(record, 1, record.CommandID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(command.Payload), "segment_id") || strings.Contains(string(command.Payload), `"slot"`) || strings.Contains(string(command.Payload), "location") {
+		t.Fatalf("Raft replacement payload exposes physical placement: %s", command.Payload)
+	}
+	if err := raftModule.applyGraphRaftCommand(ctx, consensus.ApplyContext{RaftIndex: 91, RaftTerm: 9}, command, 1); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(module *Module) string {
+		store, err := module.store(ctx, set.SpaceID, set.DomainID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storedSet, err := store.GetEmbeddingSet(ctx, set.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storedInstance, revision, err := store.GetEmbeddingInstance(ctx, instances[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, err := store.CommittedChangeBatches(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(struct {
+			Set      embeddingmodel.Set
+			Instance embeddingmodel.Instance
+			Revision uint64
+			Changes  []graphstorage.CommittedChangeBatch
+		}{storedSet, storedInstance, revision, changes})
+		return string(encoded)
+	}
+	want := observe(direct)
+	if got := observe(walModule); got != want {
+		t.Fatalf("WAL replacement differs\n got: %s\nwant: %s", got, want)
+	}
+	if got := observe(raftModule); got != want {
+		t.Fatalf("Raft replacement differs\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func TestEmbeddingReplacementTransactionCommitsPublicationAndVectorAtOneRevision(t *testing.T) {
+	ctx := context.Background()
+	set, descriptor, batch, instances := serviceEmbeddingFixture(t)
+	module := newTestGraphRaftModule(t, ctx, t.TempDir())
+	batch.ContentDigest, _ = embeddingmodel.CanonicalBatchDigest(set.ID, instances[:1])
+	set.State = embeddingmodel.SetStatePublished
+	set.ExpectedCount = func() *uint64 { value := uint64(1); return &value }()
+	set.EmbeddingCount = 1
+	set.VectorBytes = uint64(len(instances[0].VectorFloat32LE))
+	set.CommittedBatchCount = 1
+	set.SetDigest, _ = embeddingmodel.CanonicalSetDigest(set.ID, instances[:1])
+	set.FinalizeTime = batch.CreateTime
+	set.PublishTime = batch.CreateTime
+	set.UpdateTime = batch.CreateTime
+	revision, err := module.CommitEmbeddingReplacementTransaction(ctx, []graphstorage.EmbeddingSetMutation{{Set: set, Descriptor: descriptor}}, batch, descriptor, instances[0], 0, "atomic-replacement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revision != 1 {
+		t.Fatalf("revision=%d", revision)
+	}
+	store, err := module.store(ctx, set.SpaceID, set.DomainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.GetEmbeddingSet(ctx, set.ID)
+	if err != nil || stored.State != embeddingmodel.SetStatePublished || stored.Revision != 1 {
+		t.Fatalf("stored=%+v err=%v", stored, err)
+	}
+	instance, instanceRevision, err := store.GetEmbeddingInstance(ctx, instances[0].ID)
+	if err != nil || instanceRevision != 1 || string(instance.VectorFloat32LE) != string(instances[0].VectorFloat32LE) {
+		t.Fatalf("instance=%+v revision=%d err=%v", instance, instanceRevision, err)
+	}
+	batches, err := store.CommittedChangeBatches(ctx, 0)
+	if err != nil || len(batches) != 1 || !strings.Contains(string(batches[0].Payload), "BATCH_PUT") || !strings.Contains(string(batches[0].Payload), "SET_PUBLISHED") || strings.Contains(string(batches[0].Payload), "vector_float32_le") {
+		t.Fatalf("change batches=%+v err=%v", batches, err)
+	}
+}
+
+func TestEmbeddingPublicationTransactionCommitsPublishAndSupersedeAtOneRevision(t *testing.T) {
+	ctx := context.Background()
+	first, descriptor, _, _ := serviceEmbeddingFixture(t)
+	module := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if _, err := module.CommitEmbeddingSetTransaction(ctx, first, descriptor, 0, "publication-first-create"); err != nil {
+		t.Fatal(err)
+	}
+	first.State = embeddingmodel.SetStateReady
+	first.SetDigest = sha256.Sum256([]byte("first-finalized"))
+	first.FinalizeTime = first.UpdateTime.Add(time.Minute)
+	first.UpdateTime = first.FinalizeTime
+	if _, err := module.CommitEmbeddingSetTransaction(ctx, first, descriptor, 1, "publication-first-finalize"); err != nil {
+		t.Fatal(err)
+	}
+	first.State = embeddingmodel.SetStatePublished
+	first.PublishTime = first.UpdateTime.Add(time.Minute)
+	first.UpdateTime = first.PublishTime
+	if _, err := module.CommitEmbeddingSetTransaction(ctx, first, descriptor, 2, "publication-first-publish"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := module.store(ctx, first.SpaceID, first.DomainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ = store.GetEmbeddingSet(ctx, first.ID)
+	second := first
+	second.ID = embeddingmodel.SetID(uuid.NewString())
+	second.Generation = 2
+	second.State = embeddingmodel.SetStateBuilding
+	second.SetDigest = [32]byte{}
+	second.PublicationBaseSetID = first.ID
+	second.PublicationBaseRevision = first.Revision
+	second.CreateTime = first.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.CreateTime
+	second.FinalizeTime = time.Time{}
+	second.PublishTime = time.Time{}
+	second.Revision = 0
+	if _, err := module.CommitEmbeddingSetTransaction(ctx, second, descriptor, 3, "publication-second-create"); err != nil {
+		t.Fatal(err)
+	}
+	second.State = embeddingmodel.SetStateReady
+	second.SetDigest = sha256.Sum256([]byte("second-finalized"))
+	second.FinalizeTime = second.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.FinalizeTime
+	if _, err := module.CommitEmbeddingSetTransaction(ctx, second, descriptor, 4, "publication-second-finalize"); err != nil {
+		t.Fatal(err)
+	}
+	second.State = embeddingmodel.SetStatePublished
+	second.PublishTime = second.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.PublishTime
+	first.State = embeddingmodel.SetStateSuperseded
+	first.UpdateTime = second.UpdateTime
+	revision, err := module.CommitEmbeddingSetTransactions(ctx, []graphstorage.EmbeddingSetMutation{{Set: second, Descriptor: descriptor}, {Set: first, Descriptor: descriptor}}, 5, "publication-switch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revision != 6 {
+		t.Fatalf("revision=%d", revision)
+	}
+	storedFirst, _ := store.GetEmbeddingSet(ctx, first.ID)
+	storedSecond, _ := store.GetEmbeddingSet(ctx, second.ID)
+	if storedFirst.State != embeddingmodel.SetStateSuperseded || storedSecond.State != embeddingmodel.SetStatePublished || storedFirst.Revision != 6 || storedSecond.Revision != 6 {
+		t.Fatalf("first=%+v second=%+v", storedFirst, storedSecond)
+	}
+	batches, err := store.CommittedChangeBatches(ctx, 5)
+	if err != nil || len(batches) != 1 || !strings.Contains(string(batches[0].Payload), "SET_PUBLISHED") || !strings.Contains(string(batches[0].Payload), "SET_SUPERSEDED") || strings.Contains(string(batches[0].Payload), "vector_float32_le") {
+		t.Fatalf("change batches=%+v err=%v", batches, err)
+	}
+}
+
 func TestEmbeddingPendingProposalAdmissionIsPartitionScoped(t *testing.T) {
 	module := NewModule()
 	partitionID := uint32(7)

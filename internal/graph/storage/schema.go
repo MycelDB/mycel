@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"github.com/google/uuid"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -42,6 +43,32 @@ func cloneDomainSchema(value schema.DomainSchema) schema.DomainSchema {
 
 // GetDomainSchema returns the authoritative schema/catalog value and the domain
 // transaction revision at which it was last changed.
+func (s *LocalStore) GetDomainSchemaAt(ctx context.Context, revision uint64) (schema.DomainSchema, uint64, error) {
+	if revision == 0 {
+		return s.GetDomainSchema(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return schema.DomainSchema{}, 0, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return schema.DomainSchema{}, 0, err
+	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return schema.DomainSchema{}, 0, err
+	}
+	if revision > s.revision {
+		return schema.DomainSchema{}, 0, ErrNotFound
+	}
+	index := sort.Search(len(s.domainSchemaHistory), func(index int) bool { return s.domainSchemaHistory[index].Revision > revision }) - 1
+	if index < 0 || s.domainSchemaHistory[index].Deleted {
+		return schema.DomainSchema{}, 0, ErrNotFound
+	}
+	version := s.domainSchemaHistory[index]
+	return cloneDomainSchema(version.Schema), version.Revision, nil
+}
+
 func (s *LocalStore) GetDomainSchema(ctx context.Context) (schema.DomainSchema, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return schema.DomainSchema{}, 0, err

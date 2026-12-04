@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -24,8 +25,8 @@ const (
 // EmbeddingSetMutation writes one complete logical embedding-set aggregate.
 // Revision is assigned by the authoritative transaction substrate at commit.
 type EmbeddingSetMutation struct {
-	Set        embeddingmodel.Set
-	Descriptor embeddingstorage.TypeDescriptor
+	Set        embeddingmodel.Set              `json:"set"`
+	Descriptor embeddingstorage.TypeDescriptor `json:"descriptor"`
 }
 
 // EmbeddingBatchMutation appends one idempotent logical batch and its exact
@@ -66,6 +67,7 @@ func cloneEmbeddingSetValue(value embeddingmodel.Set) embeddingmodel.Set {
 	for index := range value.Sources {
 		value.Sources[index].Fingerprint = append([]byte(nil), value.Sources[index].Fingerprint...)
 	}
+	value.SourcePreconditions = append([]derivedmodel.SourcePrecondition(nil), value.SourcePreconditions...)
 	value.SourceFingerprint = append([]byte(nil), value.SourceFingerprint...)
 	if value.ExpectedCount != nil {
 		count := *value.ExpectedCount
@@ -89,7 +91,11 @@ func cloneEmbeddingInstance(value embeddingmodel.Instance) embeddingmodel.Instan
 func cloneEmbeddingBatch(value embeddingmodel.Batch) embeddingmodel.Batch { return value }
 
 func embeddingSetIdentity(value embeddingmodel.Set) string {
-	return string(value.Owner.EntityKind) + "\x00" + strings.TrimSpace(value.Owner.EntityID) + "\x00" + string(value.DefinitionVersionID) + fmt.Sprintf("\x00%d", value.Generation)
+	return embeddingPublicationIdentity(value) + fmt.Sprintf("\x00%d", value.Generation)
+}
+
+func embeddingPublicationIdentity(value embeddingmodel.Set) string {
+	return string(value.Owner.EntityKind) + "\x00" + strings.TrimSpace(value.Owner.EntityID) + "\x00" + string(value.DefinitionVersionID)
 }
 
 func embeddingFingerprintBytes(value string) ([32]byte, error) {
@@ -103,7 +109,7 @@ func embeddingFingerprintBytes(value string) ([32]byte, error) {
 }
 
 func validateEmbeddingSetReplacement(current, next embeddingmodel.Set) error {
-	if current.ID != next.ID || current.SpaceID != next.SpaceID || current.DomainID != next.DomainID || current.Owner != next.Owner || current.DefinitionVersionID != next.DefinitionVersionID || current.EmbeddingTypeID != next.EmbeddingTypeID || current.EmbeddingTypeFingerprint != next.EmbeddingTypeFingerprint || current.Generation != next.Generation || current.Origin != next.Origin || current.WorkEpochID != next.WorkEpochID || current.CreateTime != next.CreateTime {
+	if current.ID != next.ID || current.SpaceID != next.SpaceID || current.DomainID != next.DomainID || current.Owner != next.Owner || current.DefinitionVersionID != next.DefinitionVersionID || current.EmbeddingTypeID != next.EmbeddingTypeID || current.EmbeddingTypeFingerprint != next.EmbeddingTypeFingerprint || current.Generation != next.Generation || current.Origin != next.Origin || current.WorkEpochID != next.WorkEpochID || current.CreateTime != next.CreateTime || current.MaximumVectorBytes != next.MaximumVectorBytes || current.PublicationBaseSetID != next.PublicationBaseSetID || current.PublicationBaseRevision != next.PublicationBaseRevision || !reflect.DeepEqual(current.Sources, next.Sources) || !reflect.DeepEqual(current.SourcePreconditions, next.SourcePreconditions) || !reflect.DeepEqual(current.SourceFingerprint, next.SourceFingerprint) || !reflect.DeepEqual(current.ExpectedCount, next.ExpectedCount) {
 		return fmt.Errorf("%w: immutable embedding set metadata changed", ErrConflict)
 	}
 	if current.State == next.State {
@@ -112,8 +118,11 @@ func validateEmbeddingSetReplacement(current, next embeddingmodel.Set) error {
 	if err := embeddingmodel.ValidateStateTransition(current.State, next.State); err != nil {
 		return fmt.Errorf("%w: %v", ErrConflict, err)
 	}
-	if current.EmbeddingCount != next.EmbeddingCount || current.VectorBytes != next.VectorBytes || current.CommittedBatchCount != next.CommittedBatchCount || current.SetDigest != next.SetDigest {
+	if current.EmbeddingCount != next.EmbeddingCount || current.VectorBytes != next.VectorBytes || current.CommittedBatchCount != next.CommittedBatchCount {
 		return fmt.Errorf("%w: embedding set contents may change only through vector batch transactions", ErrConflict)
+	}
+	if current.SetDigest != next.SetDigest && !(current.State == embeddingmodel.SetStateBuilding && next.State == embeddingmodel.SetStateReady && current.SetDigest == ([32]byte{}) && next.SetDigest != ([32]byte{})) {
+		return fmt.Errorf("%w: embedding set digest may be assigned only during finalization", ErrConflict)
 	}
 	if next.UpdateTime.Before(current.UpdateTime) {
 		return fmt.Errorf("%w: embedding set update time moved backwards", ErrConflict)
@@ -330,6 +339,12 @@ func (s *LocalStore) applyEmbeddingBatch(progress embeddingmodel.BatchProgress) 
 }
 
 func (s *LocalStore) GetEmbeddingSet(ctx context.Context, id embeddingmodel.SetID) (embeddingmodel.Set, error) {
+	return s.GetEmbeddingSetAt(ctx, id, 0)
+}
+
+// GetEmbeddingSetAt resolves one logical set at an exact retained domain
+// revision. Revision zero selects the latest committed value.
+func (s *LocalStore) GetEmbeddingSetAt(ctx context.Context, id embeddingmodel.SetID, revision uint64) (embeddingmodel.Set, error) {
 	if err := ctx.Err(); err != nil {
 		return embeddingmodel.Set{}, err
 	}
@@ -338,11 +353,77 @@ func (s *LocalStore) GetEmbeddingSet(ctx context.Context, id embeddingmodel.SetI
 	if err := s.ensureReady(); err != nil {
 		return embeddingmodel.Set{}, err
 	}
-	value, ok := s.embeddingSets[id]
-	if !ok {
+	if revision == 0 {
+		value, ok := s.embeddingSets[id]
+		if !ok {
+			return embeddingmodel.Set{}, ErrNotFound
+		}
+		return cloneEmbeddingSetValue(value), nil
+	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return embeddingmodel.Set{}, err
+	}
+	if revision > s.revision {
 		return embeddingmodel.Set{}, ErrNotFound
 	}
-	return cloneEmbeddingSetValue(value), nil
+	versions := s.embeddingSetHistory[id]
+	index := sort.Search(len(versions), func(index int) bool { return versions[index].Revision > revision }) - 1
+	if index < 0 {
+		return embeddingmodel.Set{}, ErrNotFound
+	}
+	return cloneEmbeddingSetValue(versions[index].Set), nil
+}
+
+func (s *LocalStore) GetEmbeddingSetDescriptor(ctx context.Context, id embeddingmodel.SetID) (embeddingstorage.TypeDescriptor, error) {
+	if err := ctx.Err(); err != nil {
+		return embeddingstorage.TypeDescriptor{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return embeddingstorage.TypeDescriptor{}, err
+	}
+	value, ok := s.embeddingSetDescriptors[id]
+	if !ok {
+		return embeddingstorage.TypeDescriptor{}, ErrNotFound
+	}
+	return value, nil
+}
+
+// ListEmbeddingSetsAt returns the retained set aggregates visible at one domain
+// revision in stable identity order. Revision zero selects the latest state.
+func (s *LocalStore) ListEmbeddingSetsAt(ctx context.Context, revision uint64) ([]embeddingmodel.Set, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return nil, err
+	}
+	if revision != 0 {
+		if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+			return nil, err
+		}
+		if revision > s.revision {
+			return nil, ErrNotFound
+		}
+	}
+	out := make([]embeddingmodel.Set, 0, len(s.embeddingSets))
+	for id, current := range s.embeddingSets {
+		value := current
+		if revision != 0 {
+			versions := s.embeddingSetHistory[id]
+			index := sort.Search(len(versions), func(index int) bool { return versions[index].Revision > revision }) - 1
+			if index < 0 {
+				continue
+			}
+			value = versions[index].Set
+		}
+		out = append(out, cloneEmbeddingSetValue(value))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 func (s *LocalStore) GetEmbeddingBatch(ctx context.Context, setID embeddingmodel.SetID, batchID embeddingmodel.BatchID) (embeddingmodel.Batch, error) {
@@ -448,13 +529,31 @@ func (s *LocalStore) EmbeddingMappings(ctx context.Context) (map[embeddingmodel.
 }
 
 func (s *LocalStore) ListEmbeddingInstances(ctx context.Context, setID embeddingmodel.SetID) ([]embeddingmodel.Instance, error) {
+	return s.ListEmbeddingInstancesAt(ctx, setID, 0)
+}
+
+func (s *LocalStore) ListEmbeddingInstancesAt(ctx context.Context, setID embeddingmodel.SetID, revision uint64) ([]embeddingmodel.Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
+	if err := s.ensureReady(); err != nil {
+		s.mu.RUnlock()
+		return nil, err
+	}
+	if revision != 0 {
+		if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+			s.mu.RUnlock()
+			return nil, err
+		}
+		if revision > s.revision {
+			s.mu.RUnlock()
+			return nil, ErrNotFound
+		}
+	}
 	ids := make([]embeddingmodel.EmbeddingID, 0)
 	for id, record := range s.embeddingInstances {
-		if record.Instance.SetID == setID {
+		if record.Instance.SetID == setID && (revision == 0 || record.Revision <= revision) {
 			ids = append(ids, id)
 		}
 	}
@@ -462,11 +561,13 @@ func (s *LocalStore) ListEmbeddingInstances(ctx context.Context, setID embedding
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	out := make([]embeddingmodel.Instance, 0, len(ids))
 	for _, id := range ids {
-		value, _, err := s.GetEmbeddingInstance(ctx, id)
+		value, committedRevision, err := s.GetEmbeddingInstance(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, value)
+		if revision == 0 || committedRevision <= revision {
+			out = append(out, value)
+		}
 	}
 	return out, nil
 }

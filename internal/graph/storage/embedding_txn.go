@@ -32,7 +32,12 @@ func (t *localTxn) PutEmbeddingSet(mutation EmbeddingSetMutation) error {
 	if spaceID, domainID := inferCheckpointStoreIDs(t.store.path); (spaceID != "" && spaceID != value.SpaceID) || (domainID != "" && domainID != value.DomainID) {
 		return fmt.Errorf("%w: embedding set scope does not match its consistency-domain store", ErrInvalidRecord)
 	}
-	t.embeddingSetPut = &EmbeddingSetMutation{Set: value, Descriptor: mutation.Descriptor}
+	for _, existing := range t.embeddingSetPuts {
+		if existing.Set.ID == value.ID {
+			return fmt.Errorf("%w: duplicate embedding set mutation %s", ErrEmbeddingEntityConflict, value.ID)
+		}
+	}
+	t.embeddingSetPuts = append(t.embeddingSetPuts, EmbeddingSetMutation{Set: value, Descriptor: mutation.Descriptor})
 	return nil
 }
 
@@ -130,27 +135,43 @@ func (t *localTxn) embeddingBatchReplayLocked(timing CommitTiming, totalStart ti
 }
 
 func (t *localTxn) prepareEmbeddingMutationsLocked(nextRevision uint64) error {
-	if t.embeddingSetPut != nil && t.embeddingBatchPut != nil {
-		return fmt.Errorf("%w: embedding set lifecycle and vector batch mutations must use separate transactions", ErrUnsupported)
+	if len(t.embeddingSetPuts) != 0 && t.embeddingBatchPut != nil {
+		return t.prepareAtomicEmbeddingReplacementLocked(nextRevision)
 	}
-	if t.embeddingSetPut != nil {
-		next := cloneEmbeddingSetValue(t.embeddingSetPut.Set)
+	staged := make(map[embeddingmodel.SetID]embeddingmodel.Set, len(t.embeddingSetPuts))
+	newBuildingSets := 0
+	for index := range t.embeddingSetPuts {
+		mutation := &t.embeddingSetPuts[index]
+		next := cloneEmbeddingSetValue(mutation.Set)
 		current, exists := t.store.embeddingSets[next.ID]
 		if !exists {
-			if next.State != embeddingmodel.SetStateBuilding || next.EmbeddingCount != 0 || next.VectorBytes != 0 || next.CommittedBatchCount != 0 {
+			if next.State != embeddingmodel.SetStateBuilding || next.EmbeddingCount != 0 || next.VectorBytes != 0 || next.CommittedBatchCount != 0 || next.SetDigest != ([32]byte{}) {
 				return fmt.Errorf("%w: new embedding sets must be empty and BUILDING", ErrInvalidRecord)
 			}
 			identity := embeddingSetIdentity(next)
 			if existingID, claimed := t.store.embeddingSetIdentity[identity]; claimed && existingID != next.ID {
 				return ErrEmbeddingEntityConflict
 			}
+			for _, other := range staged {
+				if embeddingSetIdentity(other) == identity && other.ID != next.ID {
+					return ErrEmbeddingEntityConflict
+				}
+			}
+			newBuildingSets++
 		} else if err := validateEmbeddingSetReplacement(current, next); err != nil {
 			return err
-		} else if t.store.embeddingSetDescriptors[next.ID] != t.embeddingSetPut.Descriptor {
+		} else if t.store.embeddingSetDescriptors[next.ID] != mutation.Descriptor {
 			return fmt.Errorf("%w: immutable embedding set type descriptor changed", ErrConflict)
 		}
 		next.Revision = nextRevision
-		t.embeddingSetPut.Set = next
+		mutation.Set = next
+		staged[next.ID] = next
+	}
+	if newBuildingSets != 0 && t.activeBuildingSetCountLocked()+newBuildingSets > embeddingmodel.MaximumBuildingSetsPerScope {
+		return fmt.Errorf("%w: active BUILDING embedding set limit exceeded", ErrEmbeddingQuota)
+	}
+	if err := t.validateEmbeddingPublicationMutationsLocked(staged); err != nil {
+		return err
 	}
 	if t.embeddingBatchPut == nil {
 		return nil
@@ -184,6 +205,19 @@ func (t *localTxn) prepareEmbeddingMutationsLocked(nextRevision uint64) error {
 			}
 		}
 	}
+	if set.ExpectedCount != nil && set.EmbeddingCount+mutation.Batch.VectorCount > *set.ExpectedCount {
+		return fmt.Errorf("%w: embedding batch exceeds the set expected count", ErrEmbeddingQuota)
+	}
+	maximumBytes := set.MaximumVectorBytes
+	if maximumBytes == 0 {
+		maximumBytes = embeddingmodel.DefaultMaximumSetVectorBytes
+	}
+	if set.VectorBytes+mutation.Batch.VectorBytes > maximumBytes {
+		return fmt.Errorf("%w: embedding batch exceeds the set vector byte limit", ErrEmbeddingQuota)
+	}
+	if t.unfinalizedVectorBytesLocked()+mutation.Batch.VectorBytes > embeddingmodel.MaximumUnfinalizedVectorBytes {
+		return fmt.Errorf("%w: unfinalized embedding vector byte limit exceeded", ErrEmbeddingQuota)
+	}
 	mutation.Batch.CommittedRevision = nextRevision
 	set.EmbeddingCount += mutation.Batch.VectorCount
 	set.VectorBytes += mutation.Batch.VectorBytes
@@ -192,12 +226,174 @@ func (t *localTxn) prepareEmbeddingMutationsLocked(nextRevision uint64) error {
 	set.UpdateTime = mutation.Batch.CreateTime.UTC()
 	progress := embeddingmodel.BatchProgress{Batch: mutation.Batch, CommittedBatchCount: set.CommittedBatchCount, CommittedVectorCount: set.EmbeddingCount, CommittedVectorBytes: set.VectorBytes}
 	t.embeddingBatchProgress = &progress
-	t.embeddingSetPut = &EmbeddingSetMutation{Set: set, Descriptor: mutation.Descriptor}
+	t.embeddingSetPuts = append(t.embeddingSetPuts, EmbeddingSetMutation{Set: set, Descriptor: mutation.Descriptor})
+	return nil
+}
+
+func (t *localTxn) prepareAtomicEmbeddingReplacementLocked(nextRevision uint64) error {
+	mutation := t.embeddingBatchPut
+	var targetIndex = -1
+	for index := range t.embeddingSetPuts {
+		if t.embeddingSetPuts[index].Set.ID == mutation.Batch.SetID {
+			if targetIndex >= 0 {
+				return fmt.Errorf("%w: atomic embedding replacement has duplicate target mutations", ErrEmbeddingEntityConflict)
+			}
+			targetIndex = index
+		}
+	}
+	if targetIndex < 0 || len(t.embeddingSetPuts) > 2 {
+		return fmt.Errorf("%w: embedding set lifecycle and vector batch mutations require one atomic replacement target", ErrUnsupported)
+	}
+	targetMutation := &t.embeddingSetPuts[targetIndex]
+	target := cloneEmbeddingSetValue(targetMutation.Set)
+	if _, exists := t.store.embeddingSets[target.ID]; exists || target.State != embeddingmodel.SetStatePublished {
+		return fmt.Errorf("%w: atomic embedding replacement target must be a new PUBLISHED set", ErrUnsupported)
+	}
+	if targetMutation.Descriptor != mutation.Descriptor {
+		return fmt.Errorf("%w: atomic embedding replacement type descriptor mismatch", ErrEmbeddingEntityConflict)
+	}
+	if target.EmbeddingCount != mutation.Batch.VectorCount || target.VectorBytes != mutation.Batch.VectorBytes || target.CommittedBatchCount != 1 {
+		return fmt.Errorf("%w: atomic embedding replacement counters do not match its vector batch", ErrInvalidRecord)
+	}
+	if target.ExpectedCount != nil && *target.ExpectedCount != mutation.Batch.VectorCount {
+		return fmt.Errorf("%w: atomic embedding replacement does not match expected_count", ErrEmbeddingQuota)
+	}
+	maximumBytes := target.MaximumVectorBytes
+	if maximumBytes == 0 {
+		maximumBytes = embeddingmodel.DefaultMaximumSetVectorBytes
+	}
+	if mutation.Batch.VectorBytes > maximumBytes {
+		return fmt.Errorf("%w: atomic embedding replacement exceeds the set vector byte limit", ErrEmbeddingQuota)
+	}
+	if mutation.Batch.CreateTime.Before(target.CreateTime) || target.FinalizeTime.Before(mutation.Batch.CreateTime) || target.PublishTime.Before(target.FinalizeTime) || target.UpdateTime.Before(target.PublishTime) {
+		return fmt.Errorf("%w: atomic embedding replacement timestamps are not monotonic", ErrInvalidRecord)
+	}
+	digest, err := embeddingmodel.CanonicalSetDigest(target.ID, mutation.Instances)
+	if err != nil || digest != target.SetDigest {
+		return fmt.Errorf("%w: atomic embedding replacement set digest mismatch", ErrEmbeddingBatchConflict)
+	}
+	identity := embeddingSetIdentity(target)
+	if existingID, claimed := t.store.embeddingSetIdentity[identity]; claimed && existingID != target.ID {
+		return ErrEmbeddingEntityConflict
+	}
+	for _, instance := range mutation.Instances {
+		if _, exists := t.store.embeddingInstances[instance.ID]; exists {
+			return ErrEmbeddingEntityConflict
+		}
+	}
+
+	staged := make(map[embeddingmodel.SetID]embeddingmodel.Set, len(t.embeddingSetPuts))
+	for index := range t.embeddingSetPuts {
+		setMutation := &t.embeddingSetPuts[index]
+		next := cloneEmbeddingSetValue(setMutation.Set)
+		if index != targetIndex {
+			current, exists := t.store.embeddingSets[next.ID]
+			if !exists {
+				return fmt.Errorf("%w: atomic embedding replacement may only create its publication target", ErrUnsupported)
+			}
+			if err := validateEmbeddingSetReplacement(current, next); err != nil {
+				return err
+			}
+			if t.store.embeddingSetDescriptors[next.ID] != setMutation.Descriptor {
+				return fmt.Errorf("%w: immutable embedding set type descriptor changed", ErrConflict)
+			}
+		}
+		next.Revision = nextRevision
+		setMutation.Set = next
+		staged[next.ID] = next
+	}
+	if err := t.validateEmbeddingPublicationMutationsLocked(staged); err != nil {
+		return err
+	}
+	mutation.Batch.CommittedRevision = nextRevision
+	t.embeddingBatchProgress = &embeddingmodel.BatchProgress{Batch: mutation.Batch, CommittedBatchCount: 1, CommittedVectorCount: mutation.Batch.VectorCount, CommittedVectorBytes: mutation.Batch.VectorBytes}
+	return nil
+}
+
+func (t *localTxn) activeBuildingSetCountLocked() int {
+	count := 0
+	for _, set := range t.store.embeddingSets {
+		if set.State == embeddingmodel.SetStateBuilding {
+			count++
+		}
+	}
+	return count
+}
+
+func (t *localTxn) unfinalizedVectorBytesLocked() uint64 {
+	var total uint64
+	for _, set := range t.store.embeddingSets {
+		if set.State == embeddingmodel.SetStateBuilding {
+			total += set.VectorBytes
+		}
+	}
+	return total
+}
+
+func (t *localTxn) validateEmbeddingPublicationMutationsLocked(staged map[embeddingmodel.SetID]embeddingmodel.Set) error {
+	for _, next := range staged {
+		if next.State != embeddingmodel.SetStatePublished {
+			continue
+		}
+		identity := embeddingPublicationIdentity(next)
+		var current *embeddingmodel.Set
+		var highestGeneration uint64
+		for _, existing := range t.store.embeddingSets {
+			if embeddingPublicationIdentity(existing) != identity || existing.ID == next.ID {
+				continue
+			}
+			if existing.Generation > highestGeneration {
+				highestGeneration = existing.Generation
+			}
+			final := existing
+			if replacement, ok := staged[existing.ID]; ok {
+				final = replacement
+			}
+			if existing.State == embeddingmodel.SetStatePublished {
+				copy := existing
+				current = &copy
+			}
+			if final.State == embeddingmodel.SetStatePublished {
+				return fmt.Errorf("%w: embedding publication would leave multiple current sets", ErrEmbeddingPublicationConflict)
+			}
+		}
+		if next.Generation <= highestGeneration {
+			return fmt.Errorf("%w: obsolete embedding generation cannot be published", ErrEmbeddingPublicationConflict)
+		}
+		if next.PublicationBaseSetID == "" {
+			if current != nil {
+				return fmt.Errorf("%w: embedding publication base is stale", ErrEmbeddingPublicationConflict)
+			}
+		} else {
+			if current == nil || current.ID != next.PublicationBaseSetID || current.Revision != next.PublicationBaseRevision {
+				return fmt.Errorf("%w: embedding publication base is stale", ErrEmbeddingPublicationConflict)
+			}
+			replacement, ok := staged[current.ID]
+			if !ok || replacement.State != embeddingmodel.SetStateSuperseded {
+				return fmt.Errorf("%w: current embedding publication must be superseded atomically", ErrEmbeddingPublicationConflict)
+			}
+		}
+	}
+	for _, next := range staged {
+		if next.State != embeddingmodel.SetStateSuperseded {
+			continue
+		}
+		matched := false
+		for _, published := range staged {
+			if published.State == embeddingmodel.SetStatePublished && published.PublicationBaseSetID == next.ID && embeddingPublicationIdentity(published) == embeddingPublicationIdentity(next) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%w: supersession requires an atomic replacement publication", ErrEmbeddingPublicationConflict)
+		}
+	}
 	return nil
 }
 
 func (t *localTxn) appendEmbeddingRecords(ordinal *uint32, references *[]PreparedRecordReference) ([]embeddingstorage.Location, error) {
-	if t.embeddingSetPut == nil && t.embeddingBatchPut == nil {
+	if len(t.embeddingSetPuts) == 0 && t.embeddingBatchPut == nil {
 		return nil, nil
 	}
 	locations := make([]embeddingstorage.Location, 0)
@@ -220,17 +416,19 @@ func (t *localTxn) appendEmbeddingRecords(ordinal *uint32, references *[]Prepare
 		}
 		sortSegmentIDs(t.preparedVectorSegments)
 	}
-	setPayload, err := encodeEmbeddingSet(t.embeddingSetPut.Set, t.embeddingSetPut.Descriptor)
-	if err != nil {
-		return nil, err
+	for _, mutation := range t.embeddingSetPuts {
+		setPayload, err := encodeEmbeddingSet(mutation.Set, mutation.Descriptor)
+		if err != nil {
+			return nil, err
+		}
+		setID := uuid.MustParse(string(mutation.Set.ID))
+		_, reference, err := t.appendPreparedRecord(t.store.embeddings, FamilyEmbeddingSet, RecordKindEmbeddingSetPut, setID, *ordinal, setPayload)
+		if err != nil {
+			return nil, err
+		}
+		*references = append(*references, reference)
+		(*ordinal)++
 	}
-	setID := uuid.MustParse(string(t.embeddingSetPut.Set.ID))
-	_, reference, err := t.appendPreparedRecord(t.store.embeddings, FamilyEmbeddingSet, RecordKindEmbeddingSetPut, setID, *ordinal, setPayload)
-	if err != nil {
-		return nil, err
-	}
-	*references = append(*references, reference)
-	(*ordinal)++
 	if t.embeddingBatchPut == nil {
 		return locations, nil
 	}
@@ -242,7 +440,7 @@ func (t *localTxn) appendEmbeddingRecords(ordinal *uint32, references *[]Prepare
 		return nil, err
 	}
 	batchID := uuid.MustParse(string(t.embeddingBatchPut.Batch.ID))
-	_, reference, err = t.appendPreparedRecord(t.store.embeddings, FamilyEmbeddingBatch, RecordKindEmbeddingBatchPut, batchID, *ordinal, batchPayload)
+	_, reference, err := t.appendPreparedRecord(t.store.embeddings, FamilyEmbeddingBatch, RecordKindEmbeddingBatchPut, batchID, *ordinal, batchPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -287,8 +485,8 @@ func sortSegmentIDs(values []embeddingstorage.SegmentID) {
 }
 
 func (t *localTxn) applyEmbeddingMutations(revision uint64, locations []embeddingstorage.Location) {
-	if t.embeddingSetPut != nil {
-		t.store.applyEmbeddingSet(t.embeddingSetPut.Set, t.embeddingSetPut.Descriptor, revision)
+	for _, mutation := range t.embeddingSetPuts {
+		t.store.applyEmbeddingSet(mutation.Set, mutation.Descriptor, revision)
 	}
 	if t.embeddingBatchPut == nil {
 		return

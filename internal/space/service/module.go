@@ -385,6 +385,39 @@ func (m *Module) DomainEffectiveAccess(ctx context.Context, principalID string, 
 	return m.EffectiveAccess(ctx, principalID, sp)
 }
 
+// AuthorizeDomainCapability evaluates one capability against an exact domain
+// scope. Direct scoped services use this path instead of inferring mutation
+// authority from resource visibility alone.
+func (m *Module) AuthorizeDomainCapability(ctx context.Context, principalID, spaceID, domainID, capability string) error {
+	uid, err := parsePrincipalID(principalID)
+	if err != nil {
+		return err
+	}
+	sp, err := m.GetSpace(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	domain, err := m.GetDomain(ctx, domainID)
+	if err != nil || domain.SpaceID != sp.SpaceID {
+		return ErrSpaceNotFound
+	}
+	if uid == sp.OwnerID {
+		for _, allowed := range ownerCapabilities() {
+			if allowed == capability {
+				return nil
+			}
+		}
+		return ErrUnauthorized
+	}
+	if m.authorizer == nil {
+		return ErrUnauthorized
+	}
+	if err := m.authorizer.Authorize(ctx, string(uid), capability, principalservice.AccessScope{Type: "domain", SpaceID: sp.SpaceID.String(), DomainID: domain.ID.String()}); err != nil {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
 func (m *Module) ReadSecurityRevisions(ctx context.Context, principalID string, authSessionID string, spaceID string, domainID string) (uint64, uint64, uint64, uint64, error) {
 	sp, err := m.GetSpace(ctx, spaceID)
 	if err != nil {

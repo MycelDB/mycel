@@ -28,6 +28,8 @@ import (
 	probeapi "github.com/myceldb/mycel/internal/daemon/api/probe"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	daemonconfig "github.com/myceldb/mycel/internal/daemon/config"
+	derivedservice "github.com/myceldb/mycel/internal/derived/service"
+	embeddingservice "github.com/myceldb/mycel/internal/embedding/service"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
@@ -67,6 +69,8 @@ type Config struct {
 	LexicalManager           lexicalservice.Manager
 	SchemaManager            schemaservice.Manager
 	AutomationManager        automationservice.Manager
+	EmbeddingManager         *embeddingservice.Module
+	DerivedDataManager       *derivedservice.Module
 	TokenManager             *daemonauth.TokenManager
 	Quiesce                  *quiesce.Coordinator
 	IngressGate              *quiesce.Gate
@@ -329,6 +333,14 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	clientv1.RegisterImportExportServiceServer(grpcServer, importExportAPI)
 	clientv1.RegisterMetadataCatalogServiceServer(grpcServer, metadataCatalogAPI)
+	if cfg.EmbeddingManager != nil || cfg.DerivedDataManager != nil {
+		if cfg.EmbeddingManager == nil || cfg.DerivedDataManager == nil {
+			return nil, fmt.Errorf("embedding and derived data managers must be configured together")
+		}
+		embeddingAPI := clientapi.NewEmbeddingService(cfg.EmbeddingManager, cfg.SpaceManager, cfg.SessionManager, cfg.GraphManager)
+		clientv1.RegisterEmbeddingServiceServer(grpcServer, embeddingAPI)
+		clientv1.RegisterDerivedDataServiceServer(grpcServer, clientapi.NewDerivedDataService(cfg.DerivedDataManager, embeddingAPI))
+	}
 	semanticCursorKey, deriveErr := cfg.TokenManager.DeriveKey("direct-semantic-cursor-v1")
 	if deriveErr != nil {
 		return nil, fmt.Errorf("derive semantic cursor integrity key: %w", deriveErr)

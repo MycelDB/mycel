@@ -68,6 +68,9 @@ func (s *LocalStore) pruneHistoryBeforeLocked(watermark uint64) {
 	for id, versions := range s.edgeHistory {
 		s.edgeHistory[id] = pruneEntityVersions(versions, watermark)
 	}
+	for id, versions := range s.embeddingSetHistory {
+		s.embeddingSetHistory[id] = pruneEmbeddingSetVersions(versions, watermark)
+	}
 	s.retentionWatermark = watermark
 	s.rebuildRetainedHistoryIndexesLocked()
 }
@@ -83,6 +86,18 @@ func pruneEntityVersions[T any](versions []entityVersion[T], watermark uint64) [
 	anchor := firstSupported - 1
 	out := append([]entityVersion[T](nil), versions[anchor:]...)
 	return out
+}
+
+func pruneEmbeddingSetVersions(versions []embeddingSetVersion, watermark uint64) []embeddingSetVersion {
+	if len(versions) <= 1 {
+		return versions
+	}
+	firstSupported := sort.Search(len(versions), func(i int) bool { return versions[i].Revision >= watermark })
+	if firstSupported == 0 {
+		return versions
+	}
+	anchor := firstSupported - 1
+	return append([]embeddingSetVersion(nil), versions[anchor:]...)
 }
 
 func (s *LocalStore) snapshotRevisionErrorLocked(revision uint64) error {

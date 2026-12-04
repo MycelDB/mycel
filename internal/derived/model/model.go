@@ -159,6 +159,25 @@ type SourceSnapshot struct {
 	Fingerprint []byte         `json:"fingerprint,omitempty"`
 }
 
+// SourcePrecondition is persisted with a derived publication intent and checked
+// again at the authoritative publication boundary. It contains revision
+// evidence only; source values never enter the transaction command.
+type SourcePrecondition struct {
+	Source           DataRef        `json:"source"`
+	ExpectedRevision DomainRevision `json:"expected_revision"`
+	RequireCurrent   bool           `json:"require_current"`
+}
+
+func (p SourcePrecondition) Validate() error {
+	if err := p.Source.Validate(); err != nil {
+		return fmt.Errorf("source: %w", err)
+	}
+	if err := p.ExpectedRevision.Validate(); err != nil {
+		return fmt.Errorf("expected revision: %w", err)
+	}
+	return nil
+}
+
 type DerivationProvenance struct {
 	DefinitionVersionID string           `json:"definition_version_id"`
 	Sources             []SourceSnapshot `json:"sources"`

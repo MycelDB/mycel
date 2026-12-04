@@ -380,3 +380,240 @@ func TestRecoveryFailsClosedForCorruptCommittedVectorBytes(t *testing.T) {
 		t.Fatal("Open() succeeded with corrupt committed vector bytes")
 	}
 }
+
+func TestEmbeddingPublicationSwitchesCurrentSetAtomically(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	spaceID, domainID := uuid.NewString(), uuid.NewString()
+	first, descriptor := testEmbeddingSet(spaceID, domainID)
+	commitEmbeddingSetForTest(t, ctx, store, first, descriptor, "publication-first-create")
+	batch, instances := embeddingBatchForTest(t, first, exactVector(1, 2, 3))
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, batch, instances, "publication-first-batch"); err != nil {
+		t.Fatal(err)
+	}
+	first, err = store.GetEmbeddingSet(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.State = embeddingmodel.SetStateReady
+	first.SetDigest, err = embeddingmodel.CanonicalSetDigest(first.ID, instances)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.FinalizeTime = first.UpdateTime.Add(time.Minute)
+	first.UpdateTime = first.FinalizeTime
+	commitEmbeddingSetForTest(t, ctx, store, first, descriptor, "publication-first-finalize")
+	first, _ = store.GetEmbeddingSet(ctx, first.ID)
+	first.State = embeddingmodel.SetStatePublished
+	first.PublishTime = first.UpdateTime.Add(time.Minute)
+	first.UpdateTime = first.PublishTime
+	commitEmbeddingSetForTest(t, ctx, store, first, descriptor, "publication-first-publish")
+	first, _ = store.GetEmbeddingSet(ctx, first.ID)
+
+	second := first
+	second.ID = embeddingmodel.SetID(uuid.NewString())
+	second.Generation = 2
+	second.State = embeddingmodel.SetStateBuilding
+	second.EmbeddingCount = 0
+	second.VectorBytes = 0
+	second.CommittedBatchCount = 0
+	second.SetDigest = [32]byte{}
+	second.PublicationBaseSetID = first.ID
+	second.PublicationBaseRevision = first.Revision
+	second.CreateTime = first.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.CreateTime
+	second.FinalizeTime = time.Time{}
+	second.PublishTime = time.Time{}
+	second.Revision = 0
+	commitEmbeddingSetForTest(t, ctx, store, second, descriptor, "publication-second-create")
+	secondBatch, secondInstances := embeddingBatchForTest(t, second, exactVector(4, 5, 6))
+	secondBatch.CreateTime = second.UpdateTime.Add(time.Minute)
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, secondBatch, secondInstances, "publication-second-batch"); err != nil {
+		t.Fatal(err)
+	}
+	second, _ = store.GetEmbeddingSet(ctx, second.ID)
+	second.State = embeddingmodel.SetStateReady
+	second.SetDigest, err = embeddingmodel.CanonicalSetDigest(second.ID, secondInstances)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.FinalizeTime = second.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.FinalizeTime
+	commitEmbeddingSetForTest(t, ctx, store, second, descriptor, "publication-second-finalize")
+	second, _ = store.GetEmbeddingSet(ctx, second.ID)
+
+	before := store.Revision()
+	second.State = embeddingmodel.SetStatePublished
+	second.PublishTime = second.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.PublishTime
+	first.State = embeddingmodel.SetStateSuperseded
+	first.UpdateTime = second.UpdateTime
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SetIdentity("publication-switch", uuid.NewSHA1(uuid.NameSpaceURL, []byte("publication-switch"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindEmbedding, Payload: []byte(`{"events":[{"operation":"SET_PUBLISHED"},{"operation":"SET_SUPERSEDED"}]}`)}); err != nil {
+		t.Fatal(err)
+	}
+	tx.ExpectRevisionFence(RevisionFence{Kind: "domain", ID: uuid.MustParse(domainID), Revision: before})
+	if err := tx.PutEmbeddingSet(EmbeddingSetMutation{Set: second, Descriptor: descriptor}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.PutEmbeddingSet(EmbeddingSetMutation{Set: first, Descriptor: descriptor}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := tx.CommitWithInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.NextRevision != before+1 {
+		t.Fatalf("revision=%d want %d", info.NextRevision, before+1)
+	}
+	firstBefore, err := store.GetEmbeddingSetAt(ctx, first.ID, before)
+	if err != nil || firstBefore.State != embeddingmodel.SetStatePublished {
+		t.Fatalf("first before=%+v err=%v", firstBefore, err)
+	}
+	secondBefore, err := store.GetEmbeddingSetAt(ctx, second.ID, before)
+	if err != nil || secondBefore.State != embeddingmodel.SetStateReady {
+		t.Fatalf("second before=%+v err=%v", secondBefore, err)
+	}
+	firstAfter, _ := store.GetEmbeddingSet(ctx, first.ID)
+	secondAfter, _ := store.GetEmbeddingSet(ctx, second.ID)
+	if firstAfter.State != embeddingmodel.SetStateSuperseded || secondAfter.State != embeddingmodel.SetStatePublished || firstAfter.Revision != info.NextRevision || secondAfter.Revision != info.NextRevision {
+		t.Fatalf("first=%+v second=%+v", firstAfter, secondAfter)
+	}
+}
+
+func TestEmbeddingPublicationRejectsStaleBaseWithoutRevision(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	first, descriptor := testEmbeddingSet(uuid.NewString(), uuid.NewString())
+	commitEmbeddingSetForTest(t, ctx, store, first, descriptor, "stale-base-first")
+	first, _ = store.GetEmbeddingSet(ctx, first.ID)
+	first.State = embeddingmodel.SetStateReady
+	first.SetDigest = sha256.Sum256([]byte("finalized"))
+	first.FinalizeTime = first.UpdateTime.Add(time.Minute)
+	first.UpdateTime = first.FinalizeTime
+	commitEmbeddingSetForTest(t, ctx, store, first, descriptor, "stale-base-finalize")
+	first, _ = store.GetEmbeddingSet(ctx, first.ID)
+	first.State = embeddingmodel.SetStatePublished
+	first.PublishTime = first.UpdateTime.Add(time.Minute)
+	first.UpdateTime = first.PublishTime
+	commitEmbeddingSetForTest(t, ctx, store, first, descriptor, "stale-base-publish")
+	first, _ = store.GetEmbeddingSet(ctx, first.ID)
+
+	second := first
+	second.ID = embeddingmodel.SetID(uuid.NewString())
+	second.Generation = 2
+	second.State = embeddingmodel.SetStateBuilding
+	second.SetDigest = [32]byte{}
+	second.PublicationBaseSetID = first.ID
+	second.PublicationBaseRevision = first.Revision - 1
+	second.CreateTime = first.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.CreateTime
+	second.FinalizeTime = time.Time{}
+	second.PublishTime = time.Time{}
+	second.Revision = 0
+	commitEmbeddingSetForTest(t, ctx, store, second, descriptor, "stale-base-second")
+	second, _ = store.GetEmbeddingSet(ctx, second.ID)
+	second.State = embeddingmodel.SetStateReady
+	second.SetDigest = sha256.Sum256([]byte("second-finalized"))
+	second.FinalizeTime = second.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.FinalizeTime
+	commitEmbeddingSetForTest(t, ctx, store, second, descriptor, "stale-base-second-finalize")
+	second, _ = store.GetEmbeddingSet(ctx, second.ID)
+
+	before := store.Revision()
+	second.State = embeddingmodel.SetStatePublished
+	second.PublishTime = second.UpdateTime.Add(time.Minute)
+	second.UpdateTime = second.PublishTime
+	first.State = embeddingmodel.SetStateSuperseded
+	first.UpdateTime = second.UpdateTime
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tx.SetIdentity("stale-base-switch", uuid.NewSHA1(uuid.NameSpaceURL, []byte("stale-base-switch")))
+	_ = tx.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindEmbedding})
+	tx.ExpectRevisionFence(RevisionFence{Kind: "domain", ID: uuid.MustParse(second.DomainID), Revision: before})
+	_ = tx.PutEmbeddingSet(EmbeddingSetMutation{Set: second, Descriptor: descriptor})
+	_ = tx.PutEmbeddingSet(EmbeddingSetMutation{Set: first, Descriptor: descriptor})
+	if _, err := tx.CommitWithInfo(); !errors.Is(err, ErrEmbeddingPublicationConflict) {
+		t.Fatalf("publication error=%v", err)
+	}
+	if store.Revision() != before {
+		t.Fatalf("stale publication advanced revision=%d", store.Revision())
+	}
+}
+
+func TestAtomicEmbeddingReplacementCommitsVectorAndPublicationTogether(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	spaceID, domainID := uuid.NewString(), uuid.NewString()
+	target, descriptor := testEmbeddingSet(spaceID, domainID)
+	target.Generation = 1
+	vector := exactVector(1, 2, 3)
+	batch, instances := embeddingBatchForTest(t, target, vector)
+	target.State = embeddingmodel.SetStatePublished
+	target.ExpectedCount = func() *uint64 { value := uint64(1); return &value }()
+	target.EmbeddingCount = 1
+	target.VectorBytes = uint64(len(vector))
+	target.CommittedBatchCount = 1
+	target.SetDigest, err = embeddingmodel.CanonicalSetDigest(target.ID, instances)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.FinalizeTime = batch.CreateTime
+	target.PublishTime = batch.CreateTime
+	target.UpdateTime = batch.CreateTime
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SetIdentity("atomic-replace", uuid.NewSHA1(uuid.NameSpaceURL, []byte("atomic-replace"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SetChangeBatch(ChangeBatchInput{Kind: ChangeBatchKindEmbedding, Payload: []byte(`{"events":[{"operation":"SET_PUBLISHED"}]}`)}); err != nil {
+		t.Fatal(err)
+	}
+	tx.ExpectRevisionFence(RevisionFence{Kind: "domain", ID: uuid.MustParse(domainID), Revision: 0})
+	if err := tx.PutEmbeddingSet(EmbeddingSetMutation{Set: target, Descriptor: descriptor}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.PutEmbeddingBatch(EmbeddingBatchMutation{Batch: batch, Descriptor: descriptor, Instances: instances}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := tx.CommitWithInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.NextRevision != 1 {
+		t.Fatalf("revision=%d", info.NextRevision)
+	}
+	stored, err := store.GetEmbeddingSet(ctx, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != embeddingmodel.SetStatePublished || stored.Revision != 1 || stored.EmbeddingCount != 1 {
+		t.Fatalf("stored=%+v", stored)
+	}
+	got, revision, err := store.GetEmbeddingInstance(ctx, instances[0].ID)
+	if err != nil || revision != 1 || string(got.VectorFloat32LE) != string(vector) {
+		t.Fatalf("instance=%+v revision=%d err=%v", got, revision, err)
+	}
+}

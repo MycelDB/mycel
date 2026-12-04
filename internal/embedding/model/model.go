@@ -32,6 +32,11 @@ const (
 	SetOriginMycelManaged   SetOrigin = "MYCEL_MANAGED"
 	SetOriginExternalWorker SetOrigin = "EXTERNAL_WORKER"
 	SetOriginCallerUpload   SetOrigin = "CALLER_UPLOAD"
+
+	DefaultMaximumSetVectorBytes  uint64 = 1 << 30
+	HardMaximumSetVectorBytes     uint64 = 4 << 30
+	MaximumBuildingSetsPerScope          = 32
+	MaximumUnfinalizedVectorBytes uint64 = 1 << 30
 )
 
 type Owner struct {
@@ -56,31 +61,35 @@ type Instance struct {
 }
 
 type Set struct {
-	ID                       SetID                         `json:"id"`
-	SpaceID                  string                        `json:"space_id"`
-	DomainID                 string                        `json:"domain_id"`
-	Owner                    Owner                         `json:"owner"`
-	DefinitionVersionID      definitionmodel.VersionID     `json:"definition_version_id"`
-	EmbeddingTypeID          catalogmodel.EmbeddingTypeID  `json:"embedding_type_id"`
-	EmbeddingTypeFingerprint string                        `json:"embedding_type_fingerprint"`
-	Generation               uint64                        `json:"generation"`
-	State                    SetState                      `json:"state"`
-	Origin                   SetOrigin                     `json:"origin"`
-	Sources                  []derivedmodel.SourceSnapshot `json:"sources,omitempty"`
-	SourceFingerprint        []byte                        `json:"source_fingerprint,omitempty"`
-	ExpectedCount            *uint64                       `json:"expected_count,omitempty"`
-	EmbeddingCount           uint64                        `json:"embedding_count"`
-	VectorBytes              uint64                        `json:"vector_bytes"`
-	CommittedBatchCount      uint64                        `json:"committed_batch_count"`
-	WorkEpochID              WorkEpochID                   `json:"work_epoch_id,omitempty"`
-	SetDigest                [32]byte                      `json:"set_digest"`
-	Revision                 uint64                        `json:"revision"`
-	CreateTime               time.Time                     `json:"create_time"`
-	UpdateTime               time.Time                     `json:"update_time"`
-	FinalizeTime             time.Time                     `json:"finalize_time,omitempty"`
-	PublishTime              time.Time                     `json:"publish_time,omitempty"`
-	AbortTime                time.Time                     `json:"abort_time,omitempty"`
-	DeleteTime               time.Time                     `json:"delete_time,omitempty"`
+	ID                       SetID                             `json:"id"`
+	SpaceID                  string                            `json:"space_id"`
+	DomainID                 string                            `json:"domain_id"`
+	Owner                    Owner                             `json:"owner"`
+	DefinitionVersionID      definitionmodel.VersionID         `json:"definition_version_id"`
+	EmbeddingTypeID          catalogmodel.EmbeddingTypeID      `json:"embedding_type_id"`
+	EmbeddingTypeFingerprint string                            `json:"embedding_type_fingerprint"`
+	Generation               uint64                            `json:"generation"`
+	State                    SetState                          `json:"state"`
+	Origin                   SetOrigin                         `json:"origin"`
+	Sources                  []derivedmodel.SourceSnapshot     `json:"sources,omitempty"`
+	SourcePreconditions      []derivedmodel.SourcePrecondition `json:"source_preconditions,omitempty"`
+	SourceFingerprint        []byte                            `json:"source_fingerprint,omitempty"`
+	ExpectedCount            *uint64                           `json:"expected_count,omitempty"`
+	MaximumVectorBytes       uint64                            `json:"maximum_vector_bytes"`
+	PublicationBaseSetID     SetID                             `json:"publication_base_set_id,omitempty"`
+	PublicationBaseRevision  uint64                            `json:"publication_base_revision,omitempty"`
+	EmbeddingCount           uint64                            `json:"embedding_count"`
+	VectorBytes              uint64                            `json:"vector_bytes"`
+	CommittedBatchCount      uint64                            `json:"committed_batch_count"`
+	WorkEpochID              WorkEpochID                       `json:"work_epoch_id,omitempty"`
+	SetDigest                [32]byte                          `json:"set_digest"`
+	Revision                 uint64                            `json:"revision"`
+	CreateTime               time.Time                         `json:"create_time"`
+	UpdateTime               time.Time                         `json:"update_time"`
+	FinalizeTime             time.Time                         `json:"finalize_time,omitempty"`
+	PublishTime              time.Time                         `json:"publish_time,omitempty"`
+	AbortTime                time.Time                         `json:"abort_time,omitempty"`
+	DeleteTime               time.Time                         `json:"delete_time,omitempty"`
 }
 
 type Batch struct {

@@ -56,12 +56,47 @@ func (s Set) ValidateMetadata() error {
 	default:
 		return fmt.Errorf("unsupported embedding set origin %q", s.Origin)
 	}
+	if len(s.Sources) != 0 && len(s.SourceFingerprint) != 32 {
+		return errors.New("embedding source fingerprint must be a SHA-256 digest")
+	}
+	sourceKeys := make(map[string]struct{}, len(s.Sources))
 	for _, source := range s.Sources {
 		if err := source.Ref.Validate(); err != nil {
 			return fmt.Errorf("invalid embedding source: %w", err)
 		}
 		if err := source.Revision.Validate(); err != nil {
 			return fmt.Errorf("invalid embedding source revision: %w", err)
+		}
+		if source.Revision.ConsistencyDomainID != s.DomainID {
+			return errors.New("embedding source revision belongs to a different consistency domain")
+		}
+		if _, exists := sourceKeys[source.Ref.Key()]; exists {
+			return errors.New("embedding source snapshots contain a duplicate reference")
+		}
+		sourceKeys[source.Ref.Key()] = struct{}{}
+	}
+	preconditionKeys := make(map[string]struct{}, len(s.SourcePreconditions))
+	for _, precondition := range s.SourcePreconditions {
+		if err := precondition.Validate(); err != nil {
+			return fmt.Errorf("invalid embedding source precondition: %w", err)
+		}
+		if precondition.ExpectedRevision.ConsistencyDomainID != s.DomainID {
+			return errors.New("embedding source precondition belongs to a different consistency domain")
+		}
+		if _, exists := preconditionKeys[precondition.Source.Key()]; exists {
+			return errors.New("embedding source preconditions contain a duplicate reference")
+		}
+		preconditionKeys[precondition.Source.Key()] = struct{}{}
+	}
+	if s.MaximumVectorBytes > HardMaximumSetVectorBytes {
+		return fmt.Errorf("embedding set maximum vector bytes exceeds %d", HardMaximumSetVectorBytes)
+	}
+	if (s.PublicationBaseSetID == "") != (s.PublicationBaseRevision == 0) {
+		return errors.New("embedding publication base identity and revision must be supplied together")
+	}
+	if s.PublicationBaseSetID != "" {
+		if _, err := uuid.Parse(string(s.PublicationBaseSetID)); err != nil {
+			return errors.New("embedding publication base set id must be a UUID")
 		}
 	}
 	return nil
@@ -78,6 +113,9 @@ func (i Instance) ValidateIdentity() error {
 		return errors.New("embedding instance key is required")
 	}
 	if i.SourceSegment != nil {
+		if strings.TrimSpace(i.SourceSegment.SegmentKey) == "" || len(i.SourceSegment.SourceFingerprint) != 32 {
+			return errors.New("embedding source segment requires a key and SHA-256 fingerprint")
+		}
 		for _, source := range i.SourceSegment.Sources {
 			if err := source.Validate(); err != nil {
 				return fmt.Errorf("invalid source segment reference: %w", err)

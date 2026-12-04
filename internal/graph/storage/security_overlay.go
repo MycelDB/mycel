@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
 	derived "github.com/myceldb/mycel/internal/derived/model"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 )
@@ -109,6 +110,37 @@ func (s *LocalStore) SecurityRevision() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.securityRevision
+}
+
+// EntitySecurityDenied reports the current non-historical deny state, including
+// endpoint-derived denial for edge entities. Ordinary deletion is not denial.
+func (s *LocalStore) EntitySecurityDenied(ref derived.DataRef) (bool, error) {
+	if err := ref.Validate(); err != nil || ref.Kind != derived.DataKindEntity {
+		return false, fmt.Errorf("%w: invalid security overlay reference", ErrInvalidRecord)
+	}
+	id, err := uuid.Parse(ref.EntityID)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid security overlay entity id", ErrInvalidRecord)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch ref.EntityKind {
+	case derived.EntityKindNode:
+		return s.nodeSecurityDeniedLocked(graph.NodeID(id)), nil
+	case derived.EntityKindEdge:
+		if edge, ok := s.edgeRecords[graph.EdgeID(id)]; ok {
+			return s.edgeSecurityDeniedLocked(edge), nil
+		}
+		history := s.edgeHistory[graph.EdgeID(id)]
+		for index := len(history) - 1; index >= 0; index-- {
+			if history[index].Entity.ID != uuid.Nil {
+				return s.edgeSecurityDeniedLocked(history[index].Entity), nil
+			}
+		}
+		return s.securityInvalidations[ref.Normalize().Key()], nil
+	default:
+		return false, fmt.Errorf("%w: unsupported security overlay entity kind", ErrUnsupported)
+	}
 }
 
 // SecurityOverlay reports the current non-historical deny state for an entity.

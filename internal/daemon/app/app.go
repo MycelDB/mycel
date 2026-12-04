@@ -20,11 +20,14 @@ import (
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	clientapi "github.com/myceldb/mycel/internal/daemon/api/client"
 	"github.com/myceldb/mycel/internal/daemon/auth"
 	"github.com/myceldb/mycel/internal/daemon/config"
 	"github.com/myceldb/mycel/internal/daemon/logging"
 	daemonruntime "github.com/myceldb/mycel/internal/daemon/runtime"
 	"github.com/myceldb/mycel/internal/daemon/server"
+	derivedservice "github.com/myceldb/mycel/internal/derived/service"
+	embeddingservice "github.com/myceldb/mycel/internal/embedding/service"
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/fsperm"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
@@ -203,7 +206,33 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: catalog service is not registered\n")
 		return 1
 	}
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, ClusterBackendAuthToken: cfg.Cluster.BackendAuthToken, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	embeddingTokenKey, err := tokenManager.DeriveKey("embedding-service-evidence-v1")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld embedding token key error: %v\n", err)
+		return 1
+	}
+	derivedTokenKey, err := tokenManager.DeriveKey("derived-data-evidence-v1")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld derived data token key error: %v\n", err)
+		return 1
+	}
+	derivedTokens, err := derivedservice.NewTokenManager(derivedTokenKey, clientapi.NewDerivedSecurityBindingProvider(spaceService, graphService))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld derived data token manager error: %v\n", err)
+		return 1
+	}
+	embeddingService, err := embeddingservice.NewModule(graphService, embeddingDefinitionResolver{schema: schemaService}, catalogService, embeddingTokenKey)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld embedding service error: %v\n", err)
+		return 1
+	}
+	embeddingService.WithSourceSnapshotTokenValidator(derivedTokens)
+	derivedDataService, err := derivedservice.NewModule(graphService, derivedTokens)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld derived data service error: %v\n", err)
+		return 1
+	}
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, ClusterBackendAuthToken: cfg.Cluster.BackendAuthToken, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
 		return 1

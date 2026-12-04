@@ -232,6 +232,24 @@ authority. For `EITHER`, the first valid publication for a work epoch wins.
 Thin authenticated adapters are added, but neither service is registered until
 all Phase 4 RPCs and structured errors are complete.
 
+Implementation status: complete. The embedding lifecycle covers create,
+resumable batch upload, complete-set digest finalization, atomic
+publish/supersede, abort, delete, retained reads, opaque revision/publication and
+pagination evidence, exact export, and atomic single-vector replacement. It
+revalidates immutable definition/type contracts, source revisions, generation
+ordering, current-security overlays, quotas and commit-time authorization fences.
+Atomic replacement is one authoritative transaction across the published set,
+prior supersession, batch metadata, exact vector bytes, mappings and vector-free
+change events, with direct/WAL/Raft equivalence tests. `DerivedDataService`
+discovers revision-pinned missing/stale/invalid work, returns current-security-
+bound fixed source snapshots, validates opaque work/source evidence before
+publication, and streams resumable filter- and security-bound invalidations from
+authoritative change batches without source values in tokens or diagnostics.
+Both authenticated services use the exact capability registry names, principal-
+scoped idempotency, persistent purpose-separated token keys and server-derived
+security evidence, and are registered together only when both modules construct
+successfully.
+
 ### Tranche 4F — Recovery, snapshots, backup/restore and compaction
 
 Add authoritative vector families to restart, Raft snapshot/install and user

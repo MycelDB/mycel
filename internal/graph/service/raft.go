@@ -194,6 +194,9 @@ func firstRecordDomainID(record graphCommitRecord) string {
 	if record.EmbeddingSet != nil {
 		return strings.TrimSpace(record.EmbeddingSet.DomainID)
 	}
+	if len(record.EmbeddingSets) != 0 {
+		return strings.TrimSpace(record.EmbeddingSets[0].Set.DomainID)
+	}
 	return ""
 }
 

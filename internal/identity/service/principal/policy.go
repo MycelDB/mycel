@@ -136,6 +136,18 @@ func canonicalCapability(capability string) string {
 		return "inference.invoke"
 	case "CAPABILITY_EMBEDDING_TYPE_READ", "embedding.type.read":
 		return "embedding.type.read"
+	case "CAPABILITY_EMBEDDING_SET_READ", "embedding.set.read":
+		return "embedding.set.read"
+	case "CAPABILITY_EMBEDDING_SET_WRITE", "embedding.set.write":
+		return "embedding.set.write"
+	case "CAPABILITY_EMBEDDING_SET_DELETE", "embedding.set.delete":
+		return "embedding.set.delete"
+	case "CAPABILITY_DERIVED_DATA_READ", "derived.data.read":
+		return "derived.data.read"
+	case "CAPABILITY_DERIVED_DATA_PUBLISH", "derived.data.publish":
+		return "derived.data.publish"
+	case "CAPABILITY_DERIVED_DATA_SUBSCRIBE", "derived.data.subscribe":
+		return "derived.data.subscribe"
 	case "CAPABILITY_EMBEDDING_TYPE_MANAGE", "embedding.type.manage":
 		return "embedding.type.manage"
 	case "CAPABILITY_EMBEDDING_DEFINITION_READ", "embedding.definition.read":
@@ -204,7 +216,7 @@ func roleCapabilities(role string) []string {
 	case RoleSpaceAdmin:
 		return []string{"space.read", "space.create", "space.update", "space.manage_access", "space.archive", "space.delete", "domain.read", "domain.create", "domain.update", "domain.delete"}
 	case RoleSemanticAdmin:
-		return []string{"semantic.search", "semantic.manage", "inference.profile.read", "inference.audit.read"}
+		return []string{"semantic.search", "semantic.manage", "embedding.set.read", "embedding.set.write", "embedding.set.delete", "derived.data.read", "derived.data.publish", "derived.data.subscribe", "inference.profile.read", "inference.audit.read"}
 	case RoleInferenceAdmin:
 		return []string{"embedding.type.read", "embedding.type.manage", "embedding.definition.read", "embedding.definition.manage", "analyzer.read", "analyzer.manage", "schema.read", "schema.manage", "inference.catalog.read", "inference.catalog.manage", "inference.profile.read", "inference.profile.manage", "inference.credential.read", "inference.credential.manage", "inference.authorization.read", "inference.authorization.manage", "inference.budget.read", "inference.budget.manage", "inference.attempt.read", "inference.grant.manage", "inference.policy.manage", "inference.audit.read"}
 	case RoleAutomationAdmin:
@@ -216,15 +228,15 @@ func roleCapabilities(role string) []string {
 	case RoleAuditReader:
 		return []string{"audit.read"}
 	case RoleSpaceEditor:
-		return []string{"space.read", "domain.read", "graph.read", "graph.write", "query.run", "blob.read", "blob.write", "metadata.read", "metadata.write", "semantic.search"}
+		return []string{"space.read", "domain.read", "graph.read", "graph.write", "query.run", "blob.read", "blob.write", "metadata.read", "metadata.write", "semantic.search", "embedding.set.read", "embedding.set.write", "derived.data.read", "derived.data.publish", "derived.data.subscribe"}
 	case RoleSpaceViewer:
-		return []string{"space.read", "domain.read", "graph.read", "query.run", "blob.read", "metadata.read", "semantic.search"}
+		return []string{"space.read", "domain.read", "graph.read", "query.run", "blob.read", "metadata.read", "semantic.search", "embedding.set.read", "derived.data.read", "derived.data.subscribe"}
 	case RoleAutomationWorker:
 		return []string{"automation.worker"}
 	case RoleSemanticMaintenance:
-		return []string{"semantic.manage", "graph.read", "query.run"}
+		return []string{"semantic.manage", "graph.read", "query.run", "embedding.set.read", "embedding.set.write", "embedding.set.delete", "derived.data.read", "derived.data.publish", "derived.data.subscribe"}
 	case RoleImportWorker:
-		return []string{"graph.read", "graph.write", "blob.read", "blob.write", "query.run"}
+		return []string{"graph.read", "graph.write", "blob.read", "blob.write", "query.run", "embedding.set.read", "embedding.set.write", "derived.data.read", "derived.data.publish"}
 	default:
 		return nil
 	}

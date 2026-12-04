@@ -25,7 +25,7 @@ type localTxn struct {
 	edgeDeletes                   []graph.EdgeID
 	domainSchemaPut               *schema.DomainSchema
 	domainSchemaDelete            graph.DomainID
-	embeddingSetPut               *EmbeddingSetMutation
+	embeddingSetPuts              []EmbeddingSetMutation
 	embeddingBatchPut             *EmbeddingBatchMutation
 	embeddingBatchProgress        *embeddingmodel.BatchProgress
 	preparedVectorSegments        []embeddingstorage.SegmentID
@@ -298,7 +298,7 @@ func (t *localTxn) syncDataSegments(timing *CommitTiming) error {
 		}
 		timing.SchemaSync = time.Since(start)
 	}
-	if t.embeddingSetPut != nil || t.embeddingBatchPut != nil {
+	if len(t.embeddingSetPuts) != 0 || t.embeddingBatchPut != nil {
 		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
 			return err
 		}
@@ -333,9 +333,7 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	if t.domainSchemaDelete != uuid.Nil {
 		timing.SchemaDeletes = 1
 	}
-	if t.embeddingSetPut != nil {
-		timing.EmbeddingSetPuts = 1
-	}
+	timing.EmbeddingSetPuts = len(t.embeddingSetPuts)
 	if t.embeddingBatchPut != nil {
 		timing.EmbeddingBatches = 1
 		timing.EmbeddingVectors = len(t.embeddingBatchPut.Instances)
@@ -516,9 +514,7 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	nodeDelLocs := make([]RecordLocation, len(t.nodeDeletes))
 	edgeDelLocs := make([]RecordLocation, len(t.edgeDeletes))
 	embeddingRecordCapacity := 0
-	if t.embeddingSetPut != nil {
-		embeddingRecordCapacity++
-	}
+	embeddingRecordCapacity += len(t.embeddingSetPuts)
 	if t.embeddingBatchPut != nil {
 		embeddingRecordCapacity += 1 + len(t.embeddingBatchPut.Instances)*3
 	}

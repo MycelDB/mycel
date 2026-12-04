@@ -40,35 +40,36 @@ type graphNodePatchRecord struct {
 }
 
 type graphCommitRecord struct {
-	Version                   int                               `json:"version,omitempty"`
-	CommandID                 string                            `json:"command_id,omitempty"`
-	TransactionID             string                            `json:"transaction_id,omitempty"`
-	CommittedAt               time.Time                         `json:"committed_at,omitempty"`
-	SpaceID                   string                            `json:"space_id"`
-	DomainID                  string                            `json:"domain_id,omitempty"`
-	Origin                    graphchange.OriginMetadata        `json:"origin,omitempty"`
-	BaseRevision              int64                             `json:"base_revision"`
-	RevisionFences            []graphstorage.RevisionFence      `json:"revision_fences,omitempty"`
-	PutNodes                  []domaingraph.Node                `json:"put_nodes,omitempty"`
-	NodePatches               []graphNodePatchRecord            `json:"node_patches,omitempty"`
-	DeleteNodeIDs             []domaingraph.NodeID              `json:"delete_node_ids,omitempty"`
-	PutEdges                  []domaingraph.Edge                `json:"put_edges,omitempty"`
-	DeleteEdgeIDs             []domaingraph.EdgeID              `json:"delete_edge_ids,omitempty"`
-	AutomationFenceNodeIDs    []domaingraph.NodeID              `json:"automation_fence_node_ids,omitempty"`
-	AutomationFenceEdgeIDs    []domaingraph.EdgeID              `json:"automation_fence_edge_ids,omitempty"`
-	DependencyPublications    []derived.DerivedState            `json:"dependency_publications,omitempty"`
-	SecurityMutations         []derived.SecurityOverlayMutation `json:"security_mutations,omitempty"`
-	DomainSchema              *schemamodel.DomainSchema         `json:"domain_schema,omitempty"`
-	DeleteDomainSchema        bool                              `json:"delete_domain_schema,omitempty"`
-	ExpectedCatalogRevision   *uint64                           `json:"expected_catalog_revision,omitempty"`
-	EmbeddingSet              *embeddingmodel.Set               `json:"embedding_set,omitempty"`
-	EmbeddingBatch            *embeddingmodel.Batch             `json:"embedding_batch,omitempty"`
-	EmbeddingTypeDescriptor   *embeddingstorage.TypeDescriptor  `json:"embedding_type_descriptor,omitempty"`
-	EmbeddingInstances        []embeddingmodel.Instance         `json:"embedding_instances,omitempty"`
-	OperationCount            int32                             `json:"operation_count"`
-	Idempotency               *graphCommitIdempotency           `json:"idempotency,omitempty"`
-	IdempotencyAcknowledgment *graphIdempotencyRecordReference  `json:"idempotency_acknowledgment,omitempty"`
-	IdempotencyRetention      *graphIdempotencyRetention        `json:"idempotency_retention,omitempty"`
+	Version                   int                                 `json:"version,omitempty"`
+	CommandID                 string                              `json:"command_id,omitempty"`
+	TransactionID             string                              `json:"transaction_id,omitempty"`
+	CommittedAt               time.Time                           `json:"committed_at,omitempty"`
+	SpaceID                   string                              `json:"space_id"`
+	DomainID                  string                              `json:"domain_id,omitempty"`
+	Origin                    graphchange.OriginMetadata          `json:"origin,omitempty"`
+	BaseRevision              int64                               `json:"base_revision"`
+	RevisionFences            []graphstorage.RevisionFence        `json:"revision_fences,omitempty"`
+	PutNodes                  []domaingraph.Node                  `json:"put_nodes,omitempty"`
+	NodePatches               []graphNodePatchRecord              `json:"node_patches,omitempty"`
+	DeleteNodeIDs             []domaingraph.NodeID                `json:"delete_node_ids,omitempty"`
+	PutEdges                  []domaingraph.Edge                  `json:"put_edges,omitempty"`
+	DeleteEdgeIDs             []domaingraph.EdgeID                `json:"delete_edge_ids,omitempty"`
+	AutomationFenceNodeIDs    []domaingraph.NodeID                `json:"automation_fence_node_ids,omitempty"`
+	AutomationFenceEdgeIDs    []domaingraph.EdgeID                `json:"automation_fence_edge_ids,omitempty"`
+	DependencyPublications    []derived.DerivedState              `json:"dependency_publications,omitempty"`
+	SecurityMutations         []derived.SecurityOverlayMutation   `json:"security_mutations,omitempty"`
+	DomainSchema              *schemamodel.DomainSchema           `json:"domain_schema,omitempty"`
+	DeleteDomainSchema        bool                                `json:"delete_domain_schema,omitempty"`
+	ExpectedCatalogRevision   *uint64                             `json:"expected_catalog_revision,omitempty"`
+	EmbeddingSet              *embeddingmodel.Set                 `json:"embedding_set,omitempty"`
+	EmbeddingSets             []graphstorage.EmbeddingSetMutation `json:"embedding_sets,omitempty"`
+	EmbeddingBatch            *embeddingmodel.Batch               `json:"embedding_batch,omitempty"`
+	EmbeddingTypeDescriptor   *embeddingstorage.TypeDescriptor    `json:"embedding_type_descriptor,omitempty"`
+	EmbeddingInstances        []embeddingmodel.Instance           `json:"embedding_instances,omitempty"`
+	OperationCount            int32                               `json:"operation_count"`
+	Idempotency               *graphCommitIdempotency             `json:"idempotency,omitempty"`
+	IdempotencyAcknowledgment *graphIdempotencyRecordReference    `json:"idempotency_acknowledgment,omitempty"`
+	IdempotencyRetention      *graphIdempotencyRetention          `json:"idempotency_retention,omitempty"`
 }
 
 func graphCommitRecordFromSnapshot(tx sessionmodel.GraphTransaction, snapshot *overlay, fences []graphstorage.RevisionFence) graphCommitRecord {
@@ -301,12 +302,13 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 		}
 	}
-	if payload.EmbeddingSet != nil {
-		if payload.EmbeddingTypeDescriptor == nil {
-			_ = storageTx.Rollback()
-			return 0, payload, graphstorage.CommitInfo{}, fmt.Errorf("embedding set type descriptor is required")
-		}
-		if err := storageTx.PutEmbeddingSet(graphstorage.EmbeddingSetMutation{Set: *payload.EmbeddingSet, Descriptor: *payload.EmbeddingTypeDescriptor}); err != nil {
+	setMutations, err := embeddingSetMutations(payload)
+	if err != nil {
+		_ = storageTx.Rollback()
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
+	for _, mutation := range setMutations {
+		if err := storageTx.PutEmbeddingSet(mutation); err != nil {
 			_ = storageTx.Rollback()
 			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 		}

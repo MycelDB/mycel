@@ -39,6 +39,27 @@ func (m *Module) ReadDomainSchemaTransaction(ctx context.Context, spaceID string
 	return value, store.Revision(), schemaRevision, nil
 }
 
+// ReadDomainSchemaAtTransaction returns the authoritative schema/catalog value
+// visible at one retained domain transaction revision.
+func (m *Module) ReadDomainSchemaAtTransaction(ctx context.Context, spaceID string, domainID graphmodel.DomainID, revision uint64) (schemamodel.DomainSchema, uint64, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" || domainID == uuid.Nil || revision == 0 {
+		return schemamodel.DomainSchema{}, 0, fmt.Errorf("space_id, domain_id, and revision are required")
+	}
+	store, err := m.store(ctx, spaceID, domainID.String())
+	if err != nil {
+		return schemamodel.DomainSchema{}, 0, err
+	}
+	value, schemaRevision, err := store.GetDomainSchemaAt(ctx, revision)
+	if err != nil {
+		if err == graphstorage.ErrNotFound {
+			return schemamodel.DomainSchema{}, 0, schemamodel.ErrNotFound
+		}
+		return schemamodel.DomainSchema{}, 0, mapStorageError(err)
+	}
+	return value, schemaRevision, nil
+}
+
 // EnsureLinearizableDomainSchemaRead fences an authoritative schema/catalog
 // read through the owning graph partition leader.
 func (m *Module) EnsureLinearizableDomainSchemaRead(ctx context.Context, spaceID string) error {

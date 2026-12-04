@@ -220,7 +220,12 @@ func nodeDataRevision(node graph.Node, ref derived.DataRef) (uint64, bool, error
 	if ref.Kind == derived.DataKindEntity {
 		return node.EntityRevision, node.EntityRevision != 0, nil
 	}
-	revision, ok := node.DataRevisions[ref.Normalize().Key()]
+	ref = ref.Normalize()
+	revision, ok := node.DataRevisions[ref.Key()]
+	if !ok && ref.Subpath != "" {
+		ref.Subpath = ""
+		revision, ok = node.DataRevisions[ref.Key()]
+	}
 	return revision, ok, nil
 }
 
@@ -228,7 +233,12 @@ func edgeDataRevision(edge graph.Edge, ref derived.DataRef) (uint64, bool, error
 	if ref.Kind == derived.DataKindEntity {
 		return edge.EntityRevision, edge.EntityRevision != 0, nil
 	}
-	revision, ok := edge.DataRevisions[ref.Normalize().Key()]
+	ref = ref.Normalize()
+	revision, ok := edge.DataRevisions[ref.Key()]
+	if !ok && ref.Subpath != "" {
+		ref.Subpath = ""
+		revision, ok = edge.DataRevisions[ref.Key()]
+	}
 	return revision, ok, nil
 }
 

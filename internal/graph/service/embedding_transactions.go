@@ -38,7 +38,11 @@ const (
 )
 
 type embeddingChangeBatch struct {
-	Version       int                     `json:"version"`
+	Version int                    `json:"version"`
+	Events  []embeddingChangeEvent `json:"events"`
+}
+
+type embeddingChangeEvent struct {
 	Operation     string                  `json:"operation"`
 	SetID         embeddingmodel.SetID    `json:"set_id"`
 	BatchID       embeddingmodel.BatchID  `json:"batch_id,omitempty"`
@@ -64,8 +68,12 @@ func (e *EmbeddingAdmissionError) Error() string {
 
 func embeddingResourceExhausted(reason string, limit, actual int64) error {
 	admission := &EmbeddingAdmissionError{Reason: reason, Limit: limit, Actual: actual}
+	retry := "OPERATOR_ACTION"
+	if reason == EmbeddingReasonPendingProposals {
+		retry = "AFTER_STATE_CHANGE"
+	}
 	st := status.New(codes.ResourceExhausted, admission.Error())
-	withDetails, err := st.WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: "mycel.embedding", Metadata: map[string]string{"limit": strconv.FormatInt(limit, 10), "actual": strconv.FormatInt(actual, 10)}})
+	withDetails, err := st.WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: "myceldb.io", Metadata: map[string]string{"limit": strconv.FormatInt(limit, 10), "actual": strconv.FormatInt(actual, 10), "retry_disposition": retry}})
 	if err != nil {
 		return st.Err()
 	}
@@ -73,7 +81,22 @@ func embeddingResourceExhausted(reason string, limit, actual int64) error {
 }
 
 func recordHasEmbeddingMutation(record graphCommitRecord) bool {
-	return record.EmbeddingSet != nil || record.EmbeddingBatch != nil || record.EmbeddingTypeDescriptor != nil || len(record.EmbeddingInstances) != 0
+	return record.EmbeddingSet != nil || len(record.EmbeddingSets) != 0 || record.EmbeddingBatch != nil || record.EmbeddingTypeDescriptor != nil || len(record.EmbeddingInstances) != 0
+}
+
+func embeddingSetMutations(record graphCommitRecord) ([]graphstorage.EmbeddingSetMutation, error) {
+	if record.EmbeddingSet != nil && len(record.EmbeddingSets) != 0 {
+		return nil, fmt.Errorf("%w: legacy and multi-set embedding mutations cannot be combined", ErrInvalidInput)
+	}
+	if record.EmbeddingSet != nil {
+		if record.EmbeddingTypeDescriptor == nil {
+			return nil, fmt.Errorf("%w: embedding set mutation requires its exact type descriptor", ErrInvalidInput)
+		}
+		return []graphstorage.EmbeddingSetMutation{{Set: *record.EmbeddingSet, Descriptor: *record.EmbeddingTypeDescriptor}}, nil
+	}
+	out := make([]graphstorage.EmbeddingSetMutation, len(record.EmbeddingSets))
+	copy(out, record.EmbeddingSets)
+	return out, nil
 }
 
 func validateEmbeddingCommitRecordShape(record graphCommitRecord) error {
@@ -83,32 +106,57 @@ func validateEmbeddingCommitRecordShape(record graphCommitRecord) error {
 	if len(record.PutNodes) != 0 || len(record.NodePatches) != 0 || len(record.DeleteNodeIDs) != 0 || len(record.PutEdges) != 0 || len(record.DeleteEdgeIDs) != 0 || len(record.DependencyPublications) != 0 || len(record.SecurityMutations) != 0 || record.DomainSchema != nil || record.DeleteDomainSchema || record.ExpectedCatalogRevision != nil {
 		return fmt.Errorf("%w: embedding mutations must use a bounded embedding-only transaction", ErrInvalidInput)
 	}
-	if record.EmbeddingSet != nil && record.EmbeddingBatch != nil {
-		return fmt.Errorf("%w: embedding set lifecycle and batch mutations must use separate transactions", ErrInvalidInput)
+	setMutations, err := embeddingSetMutations(record)
+	if err != nil {
+		return err
 	}
-	if record.EmbeddingSet != nil {
-		if record.EmbeddingTypeDescriptor == nil || len(record.EmbeddingInstances) != 0 {
-			return fmt.Errorf("%w: embedding set mutation requires its exact type descriptor and no vectors", ErrInvalidInput)
+	if len(setMutations) != 0 {
+		if record.EmbeddingBatch == nil && len(record.EmbeddingInstances) != 0 {
+			return fmt.Errorf("%w: embedding set mutations cannot include vectors without an atomic replacement batch", ErrInvalidInput)
 		}
-		if err := record.EmbeddingSet.ValidateMetadata(); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		seen := make(map[embeddingmodel.SetID]struct{}, len(setMutations))
+		for _, mutation := range setMutations {
+			value := mutation.Set
+			if _, exists := seen[value.ID]; exists {
+				return fmt.Errorf("%w: duplicate embedding set mutation", ErrInvalidInput)
+			}
+			seen[value.ID] = struct{}{}
+			if err := value.ValidateMetadata(); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			}
+			fingerprint, err := hex.DecodeString(strings.TrimSpace(value.EmbeddingTypeFingerprint))
+			if err != nil || len(fingerprint) != sha256.Size {
+				return fmt.Errorf("%w: embedding type fingerprint must be a 32-byte hexadecimal digest", ErrInvalidInput)
+			}
+			var expectedFingerprint [32]byte
+			copy(expectedFingerprint[:], fingerprint)
+			if mutation.Descriptor.EmbeddingTypeID != string(value.EmbeddingTypeID) || mutation.Descriptor.EmbeddingTypeFingerprint != expectedFingerprint || mutation.Descriptor.Dimensions == 0 || mutation.Descriptor.Dimensions > embeddingstorage.MaximumDimensions {
+				return fmt.Errorf("%w: embedding set type descriptor mismatch", ErrInvalidInput)
+			}
+			if value.CreateTime.IsZero() || value.UpdateTime.IsZero() || value.UpdateTime.Before(value.CreateTime) {
+				return fmt.Errorf("%w: embedding set create and monotonic update times are required", ErrInvalidInput)
+			}
+			if strings.TrimSpace(value.SpaceID) != strings.TrimSpace(record.SpaceID) || strings.TrimSpace(value.DomainID) != strings.TrimSpace(record.DomainID) {
+				return fmt.Errorf("%w: embedding set scope does not match transaction scope", ErrInvalidInput)
+			}
 		}
-		fingerprint, err := hex.DecodeString(strings.TrimSpace(record.EmbeddingSet.EmbeddingTypeFingerprint))
-		if err != nil || len(fingerprint) != sha256.Size {
-			return fmt.Errorf("%w: embedding type fingerprint must be a 32-byte hexadecimal digest", ErrInvalidInput)
+		if record.EmbeddingBatch == nil {
+			return nil
 		}
-		var expectedFingerprint [32]byte
-		copy(expectedFingerprint[:], fingerprint)
-		if record.EmbeddingTypeDescriptor.EmbeddingTypeID != string(record.EmbeddingSet.EmbeddingTypeID) || record.EmbeddingTypeDescriptor.EmbeddingTypeFingerprint != expectedFingerprint || record.EmbeddingTypeDescriptor.Dimensions == 0 || record.EmbeddingTypeDescriptor.Dimensions > embeddingstorage.MaximumDimensions {
-			return fmt.Errorf("%w: embedding set type descriptor mismatch", ErrInvalidInput)
+		if len(setMutations) > 2 {
+			return fmt.Errorf("%w: atomic embedding replacement may mutate at most the target and prior publication", ErrInvalidInput)
 		}
-		if record.EmbeddingSet.CreateTime.IsZero() || record.EmbeddingSet.UpdateTime.IsZero() || record.EmbeddingSet.UpdateTime.Before(record.EmbeddingSet.CreateTime) {
-			return fmt.Errorf("%w: embedding set create and monotonic update times are required", ErrInvalidInput)
+		foundTarget := false
+		for _, mutation := range setMutations {
+			if mutation.Set.ID == record.EmbeddingBatch.SetID {
+				foundTarget = mutation.Set.State == embeddingmodel.SetStatePublished && mutation.Descriptor == *record.EmbeddingTypeDescriptor
+			} else if mutation.Set.State != embeddingmodel.SetStateSuperseded {
+				return fmt.Errorf("%w: atomic embedding replacement may only supersede the prior publication", ErrInvalidInput)
+			}
 		}
-		if strings.TrimSpace(record.EmbeddingSet.SpaceID) != strings.TrimSpace(record.SpaceID) || strings.TrimSpace(record.EmbeddingSet.DomainID) != strings.TrimSpace(record.DomainID) {
-			return fmt.Errorf("%w: embedding set scope does not match transaction scope", ErrInvalidInput)
+		if !foundTarget {
+			return fmt.Errorf("%w: atomic embedding replacement requires a PUBLISHED target matching its batch", ErrInvalidInput)
 		}
-		return nil
 	}
 	if record.EmbeddingBatch == nil || record.EmbeddingTypeDescriptor == nil || len(record.EmbeddingInstances) == 0 {
 		return fmt.Errorf("%w: embedding batch, type descriptor, and vectors are required", ErrInvalidInput)
@@ -160,37 +208,40 @@ func validateEmbeddingCommitRecordShape(record graphCommitRecord) error {
 }
 
 func embeddingChangeBatchPayload(record graphCommitRecord) ([]byte, error) {
-	change := embeddingChangeBatch{Version: 1}
+	change := embeddingChangeBatch{Version: 2}
 	if record.EmbeddingBatch != nil {
-		change.Operation = "BATCH_PUT"
-		change.SetID = record.EmbeddingBatch.SetID
-		change.BatchID = record.EmbeddingBatch.ID
-		change.VectorCount = uint64(len(record.EmbeddingInstances))
+		event := embeddingChangeEvent{Operation: "BATCH_PUT", SetID: record.EmbeddingBatch.SetID, BatchID: record.EmbeddingBatch.ID, VectorCount: uint64(len(record.EmbeddingInstances)), ContentDigest: hex.EncodeToString(record.EmbeddingBatch.ContentDigest[:])}
 		for _, instance := range record.EmbeddingInstances {
-			change.VectorBytes += uint64(len(instance.VectorFloat32LE))
+			event.VectorBytes += uint64(len(instance.VectorFloat32LE))
 		}
-		change.ContentDigest = hex.EncodeToString(record.EmbeddingBatch.ContentDigest[:])
-	} else if record.EmbeddingSet != nil {
-		switch record.EmbeddingSet.State {
+		change.Events = append(change.Events, event)
+	}
+	mutations, err := embeddingSetMutations(record)
+	if err != nil {
+		return nil, err
+	}
+	for _, mutation := range mutations {
+		value := mutation.Set
+		event := embeddingChangeEvent{SetID: value.ID, State: value.State, Generation: value.Generation}
+		switch value.State {
 		case embeddingmodel.SetStateBuilding:
-			change.Operation = "SET_CREATED"
+			event.Operation = "SET_CREATED"
 		case embeddingmodel.SetStateReady:
-			change.Operation = "SET_FINALIZED"
+			event.Operation = "SET_FINALIZED"
 		case embeddingmodel.SetStatePublished:
-			change.Operation = "SET_PUBLISHED"
+			event.Operation = "SET_PUBLISHED"
 		case embeddingmodel.SetStateSuperseded:
-			change.Operation = "SET_SUPERSEDED"
+			event.Operation = "SET_SUPERSEDED"
 		case embeddingmodel.SetStateAborted:
-			change.Operation = "SET_ABORTED"
+			event.Operation = "SET_ABORTED"
 		case embeddingmodel.SetStateDeleted:
-			change.Operation = "SET_DELETED"
+			event.Operation = "SET_DELETED"
 		default:
-			return nil, fmt.Errorf("unsupported embedding set state %q", record.EmbeddingSet.State)
+			return nil, fmt.Errorf("unsupported embedding set state %q", value.State)
 		}
-		change.SetID = record.EmbeddingSet.ID
-		change.State = record.EmbeddingSet.State
-		change.Generation = record.EmbeddingSet.Generation
-	} else {
+		change.Events = append(change.Events, event)
+	}
+	if len(change.Events) == 0 {
 		return nil, fmt.Errorf("embedding change batch has no logical mutation")
 	}
 	return json.Marshal(change)
@@ -270,12 +321,54 @@ func (m *Module) proposeEmbeddingRaftCommand(ctx context.Context, cmd consensus.
 // CommitEmbeddingSetTransaction commits one create or lifecycle state change at
 // the owning consistency-domain revision.
 func (m *Module) CommitEmbeddingSetTransaction(ctx context.Context, value embeddingmodel.Set, descriptor embeddingstorage.TypeDescriptor, expectedDomainRevision uint64, commandID string) (uint64, error) {
+	return m.CommitEmbeddingSetTransactions(ctx, []graphstorage.EmbeddingSetMutation{{Set: value, Descriptor: descriptor}}, expectedDomainRevision, commandID)
+}
+
+// CommitEmbeddingSetTransactions atomically commits a bounded group of set
+// lifecycle changes. Publication uses this path to publish the replacement and
+// supersede the previous current set at one domain revision.
+func (m *Module) CommitEmbeddingSetTransactions(ctx context.Context, mutations []graphstorage.EmbeddingSetMutation, expectedDomainRevision uint64, commandID string) (uint64, error) {
+	if len(mutations) == 0 {
+		return 0, fmt.Errorf("at least one embedding set mutation is required")
+	}
+	spaceID := strings.TrimSpace(mutations[0].Set.SpaceID)
+	domainID := strings.TrimSpace(mutations[0].Set.DomainID)
+	for _, mutation := range mutations {
+		if strings.TrimSpace(mutation.Set.SpaceID) != spaceID || strings.TrimSpace(mutation.Set.DomainID) != domainID {
+			return 0, fmt.Errorf("embedding set mutations must belong to one consistency domain")
+		}
+	}
 	return m.commitEmbeddingTransaction(ctx, graphCommitRecord{
-		EmbeddingSet:            &value,
+		EmbeddingSets:  append([]graphstorage.EmbeddingSetMutation(nil), mutations...),
+		SpaceID:        spaceID,
+		DomainID:       domainID,
+		BaseRevision:   int64(expectedDomainRevision),
+		OperationCount: int32(len(mutations)),
+	}, expectedDomainRevision, commandID)
+}
+
+// CommitEmbeddingReplacementTransaction atomically commits one single-vector
+// finalized publication, its exact vector batch, and an optional supersession.
+func (m *Module) CommitEmbeddingReplacementTransaction(ctx context.Context, mutations []graphstorage.EmbeddingSetMutation, batch embeddingmodel.Batch, descriptor embeddingstorage.TypeDescriptor, instance embeddingmodel.Instance, expectedDomainRevision uint64, commandID string) (uint64, error) {
+	if len(mutations) == 0 {
+		return 0, fmt.Errorf("atomic embedding replacement requires a publication mutation")
+	}
+	spaceID := strings.TrimSpace(mutations[0].Set.SpaceID)
+	domainID := strings.TrimSpace(mutations[0].Set.DomainID)
+	for _, mutation := range mutations {
+		if strings.TrimSpace(mutation.Set.SpaceID) != spaceID || strings.TrimSpace(mutation.Set.DomainID) != domainID {
+			return 0, fmt.Errorf("atomic embedding replacement mutations must belong to one consistency domain")
+		}
+	}
+	return m.commitEmbeddingTransaction(ctx, graphCommitRecord{
+		EmbeddingSets:           append([]graphstorage.EmbeddingSetMutation(nil), mutations...),
+		EmbeddingBatch:          &batch,
 		EmbeddingTypeDescriptor: &descriptor,
-		SpaceID:                 value.SpaceID,
-		DomainID:                value.DomainID,
+		EmbeddingInstances:      []embeddingmodel.Instance{instance},
+		SpaceID:                 spaceID,
+		DomainID:                domainID,
 		BaseRevision:            int64(expectedDomainRevision),
+		OperationCount:          int32(len(mutations) + 1),
 	}, expectedDomainRevision, commandID)
 }
 
@@ -334,7 +427,9 @@ func (m *Module) commitEmbeddingTransaction(ctx context.Context, record graphCom
 	record.TransactionID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("mycel:embedding-transaction:"+commandID)).String()
 	record.CommittedAt = time.Now().UTC()
 	record.RevisionFences = []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: expectedDomainRevision}}
-	record.OperationCount = 1
+	if record.OperationCount == 0 {
+		record.OperationCount = 1
+	}
 	if err := normalizeGraphCommitRecordDomain(&record); err != nil {
 		return 0, mapEmbeddingCommitError(err)
 	}
@@ -414,6 +509,12 @@ func mapEmbeddingCommitError(err error) error {
 	}
 	if errors.Is(err, ErrEmbeddingConflict) {
 		return status.Error(codes.Aborted, "embedding batch or instance identity conflicts with committed content")
+	}
+	if errors.Is(err, graphstorage.ErrEmbeddingPublicationConflict) {
+		return status.Error(codes.FailedPrecondition, "obsolete embedding publication")
+	}
+	if errors.Is(err, graphstorage.ErrEmbeddingQuota) {
+		return status.Error(codes.ResourceExhausted, "embedding ingestion quota exceeded")
 	}
 	if errors.Is(err, ErrNotFound) {
 		return status.Error(codes.FailedPrecondition, "embedding set is not available in the consistency domain")

@@ -14,6 +14,17 @@ import (
 // instance identities, represented sources and exact Float32 bytes. Physical
 // vector locations and request ordering are deliberately excluded.
 func CanonicalBatchDigest(setID SetID, instances []Instance) ([32]byte, error) {
+	return canonicalInstanceDigest("myceldb.embedding-batch.v1", setID, instances)
+}
+
+// CanonicalSetDigest binds the complete immutable contents of one finalized
+// set. It deliberately uses a distinct domain separator from a transport batch
+// even when the complete set was uploaded in one batch.
+func CanonicalSetDigest(setID SetID, instances []Instance) ([32]byte, error) {
+	return canonicalInstanceDigest("myceldb.embedding-set.v1", setID, instances)
+}
+
+func canonicalInstanceDigest(domain string, setID SetID, instances []Instance) ([32]byte, error) {
 	if setID == "" {
 		return [32]byte{}, errors.New("embedding set id is required")
 	}
@@ -25,7 +36,7 @@ func CanonicalBatchDigest(setID SetID, instances []Instance) ([32]byte, error) {
 		return ordered[i].ID < ordered[j].ID
 	})
 	var out bytes.Buffer
-	writeBytes(&out, []byte("myceldb.embedding-batch.v1"))
+	writeBytes(&out, []byte(domain))
 	writeBytes(&out, []byte(setID))
 	writeUint64(&out, uint64(len(ordered)))
 	for _, instance := range ordered {
