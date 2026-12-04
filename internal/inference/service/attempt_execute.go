@@ -16,13 +16,14 @@ import (
 )
 
 type ExecuteInferenceAttemptInput struct {
-	ResourceScope inference.ResourceScope
-	AttemptID     string
-	Input         string
-	Prompt        string
-	Messages      []inference.Message
-	ImageInputs   []inference.ImageInput
-	Parameters    inference.Parameters
+	ResourceScope             inference.ResourceScope
+	AttemptID                 string
+	Input                     string
+	Prompt                    string
+	Messages                  []inference.Message
+	ImageInputs               []inference.ImageInput
+	Parameters                inference.Parameters
+	BeforeEmbeddingCompletion func(context.Context, []float64) error
 }
 
 type ExecuteInferenceAttemptResult struct {
@@ -136,6 +137,20 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 		err = fmt.Errorf("unsupported inference operation %q", attempt.Operation)
 	}
 	providerCompleted := time.Now().UTC()
+	if err == nil && inference.Operation(attempt.Operation) == inference.OperationEmbeddings && input.BeforeEmbeddingCompletion != nil {
+		if persistErr := input.BeforeEmbeddingCompletion(ctx, append([]float64(nil), response.Embedding...)); persistErr != nil {
+			completion := managedInferencePersistenceFailureCompletion(attempt, connectorType, response, providerStarted, providerCompleted)
+			completed, completionErr := m.CompleteInferenceAttempt(context.WithoutCancel(ctx), completion)
+			if completed.ID == "" {
+				completed = attempt
+			}
+			out := ExecuteInferenceAttemptResult{Attempt: completed, ProviderRequestID: response.ProviderRequestID, Usage: response.Usage}
+			if completionErr != nil {
+				return out, errors.Join(persistErr, completionErr)
+			}
+			return out, persistErr
+		}
+	}
 	completion := managedInferenceAttemptCompletion(attempt, connectorType, response, err, providerStarted, providerCompleted)
 	completed, completionErr := m.CompleteInferenceAttempt(context.WithoutCancel(ctx), completion)
 	if completed.ID == "" {
@@ -190,6 +205,20 @@ func (m *Module) failInferenceAttemptBeforeProvider(ctx context.Context, attempt
 		return out, errors.Join(cause, completionErr)
 	}
 	return out, cause
+}
+
+func managedInferencePersistenceFailureCompletion(attempt inference.InferenceAttempt, connectorType inference.ConnectorType, response connectorResponse, started, completed time.Time) CompleteInferenceAttemptInput {
+	providerMillis := completed.Sub(started).Milliseconds()
+	if providerMillis <= 0 {
+		providerMillis = 1
+	}
+	tokenSource := strings.ToLower(strings.TrimSpace(response.Usage.TokenCountSource))
+	if connectorType == inference.ConnectorFake && tokenSource == "estimated" {
+		tokenSource = "deterministic"
+	} else if tokenSource != "provider_reported" {
+		tokenSource = "unavailable"
+	}
+	return CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: inference.InferenceAttemptFailed, UsageKnown: budgetUsageKnown(response.Usage, connectorType, inference.Operation(attempt.Operation)), OutcomeKnown: true, ProviderDurationKnown: true, InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens, ProviderMillis: providerMillis, ProviderRequestID: response.ProviderRequestID, ErrorReason: "result_persistence_failed", TokenCountSource: tokenSource}
 }
 
 func managedInferenceAttemptCompletion(attempt inference.InferenceAttempt, connectorType inference.ConnectorType, response connectorResponse, providerErr error, started, completed time.Time) CompleteInferenceAttemptInput {

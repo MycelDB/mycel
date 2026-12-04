@@ -71,6 +71,13 @@ func TestListWorkAndFixedSourceSnapshot(t *testing.T) {
 	if err != nil || len(work) != 1 || work[0].Freshness != derivedmodel.FreshnessMissing || len(work[0].Sources) != 1 || work[0].Sources[0].Revision.Revision != 7 {
 		t.Fatalf("work=%+v err=%v", work, err)
 	}
+	building := embeddingmodel.Set{ID: embeddingmodel.SetID(uuid.NewString()), SpaceID: spaceID, DomainID: domain.String(), Owner: work[0].Owner, DefinitionVersionID: versionID, EmbeddingTypeID: catalogmodel.EmbeddingTypeID(version.EmbeddingTypeID), EmbeddingTypeFingerprint: version.EmbeddingTypeFingerprint, Generation: 1, State: embeddingmodel.SetStateBuilding}
+	authority.sets = []embeddingmodel.Set{building}
+	withBuilding, err := module.ListWork(context.Background(), spaceID, domain.String(), 11, WorkFilter{})
+	if err != nil || len(withBuilding) != 1 || withBuilding[0].NextGeneration != 2 {
+		t.Fatalf("work with building generation=%+v err=%v", withBuilding, err)
+	}
+	authority.sets = nil
 	workEpoch, _, err := module.IssueWorkEpoch(context.Background(), work[0])
 	if err != nil {
 		t.Fatal(err)

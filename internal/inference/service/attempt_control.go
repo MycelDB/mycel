@@ -1069,7 +1069,7 @@ func normalizeInferenceAttemptCompletion(item *inferenceAttemptCompletion) error
 func sanitizeInferenceAttemptReason(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
-	case "", "succeeded", "cancelled", "provider_not_started", "provider_outcome_ambiguous", "authorization_revoked", "authorization_fence_failed", "provider_start_fence_failed", "secret_resolution_failed", "provider_deadline_exhausted", "provider_transport_error", "provider_rate_limited", "provider_unavailable", "provider_rejected", "route_contract_unavailable", "connector_error", "invalid_provider_response", "reservation_exceeded":
+	case "", "succeeded", "cancelled", "provider_not_started", "provider_outcome_ambiguous", "authorization_revoked", "authorization_fence_failed", "provider_start_fence_failed", "secret_resolution_failed", "provider_deadline_exhausted", "provider_transport_error", "provider_rate_limited", "provider_unavailable", "provider_rejected", "route_contract_unavailable", "connector_error", "invalid_provider_response", "result_persistence_failed", "reservation_exceeded":
 		return value
 	default:
 		return "connector_error"

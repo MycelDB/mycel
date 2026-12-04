@@ -117,6 +117,7 @@ func newManagedEmbeddingAttemptFixture(t *testing.T, dimensions uint32) managedA
 	}
 	modelInput := modelCatalogInput(scope, "embedding-attempt-model")
 	modelInput.InitialVersion.Model.Kind = string(inference.ModelKindEmbedding)
+	modelInput.InitialVersion.Model.ProviderModelName = "text-embedding-3-small"
 	modelInput.InitialVersion.Model.EmbeddingTypeID = string(typeItem.ID)
 	modelInput.InitialVersion.Model.EmbeddingTypeFingerprint = typeItem.StructuralFingerprint
 	modelInput.InitialVersion.Model.Output = inference.OutputContract{EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, StructuralFingerprint: "embedding-output-fingerprint"}

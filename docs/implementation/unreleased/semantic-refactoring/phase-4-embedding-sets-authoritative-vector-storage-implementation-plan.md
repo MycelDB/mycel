@@ -324,6 +324,34 @@ Connect the Phase 3 backfill and managed-inference foundations:
 Only embedding generation and authoritative set publication execute here. Physical
 search indexes and replacement retrieval execution remain Phase 5.
 
+Implementation status: complete. The Phase 3 leased schema worker now dispatches
+embedding actions while preserving exact lease owner/generation, expiry and local
+partition-leader fences before source reads, provider access and every embedding
+commit. Managed workers discover current missing/stale/invalid work, obtain one
+authorized fixed source snapshot, render definition-ordered provider input without
+persisting source values, and create a deterministic `BUILDING` set through the
+common source-preconditioned lifecycle. Managed inference attempts use stable
+request/attempt identities, authoritative budget admission and provider-start
+fencing. A successful embedding response must durably put and finalize exact
+Float32 bytes before the attempt can become `SUCCEEDED`; persistence failure is a
+known failed attempt, while post-start uncertainty remains `AMBIGUOUS` and cannot
+publish. Publication then reissues current-security-bound source evidence and uses
+the same atomic publish/supersede path as external workers.
+
+Checkpoints persist only bounded identities and digests, never source values or
+vectors. Restart, lease reclaim and leader failover reuse committed sets, batches
+and attempt IDs; a finalized set with durable successful attempt evidence resumes
+publication without another provider call. Definitive failures advance to a new
+budgeted retry attempt while retaining the same empty building set, and changed
+source/publication obligations abort obsolete non-published sets before continuing.
+Derived work generation now allocates after every retained generation,
+so interrupted, competing `EITHER`, and external publication paths preserve
+monotonic generation ordering. External-only schema backfills remain durably
+running until common-path publication satisfies all work, without receiving
+managed credentials. Focused derived, inference, embedding, schema, daemon and
+server suites are green; physical index or replacement retrieval work is not
+introduced.
+
 ### Tranche 4H — SDKs, Console and Mycel Lab
 
 Go and Rust SDKs:

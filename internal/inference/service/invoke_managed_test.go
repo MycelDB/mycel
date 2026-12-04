@@ -98,6 +98,63 @@ func TestManagedInvokeTerminalPublicationFaultLeavesDurableStartedFence(t *testi
 	}
 }
 
+func TestManagedEmbeddingCompletionFencePersistsBeforeSuccessfulAttempt(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedEmbeddingAttemptFixture(t, 2)
+	connector := &connectors.FakeConnector{Vector: []float64{1, 0}}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	persisted := false
+	attemptID := uuid.NewString()
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{SpaceID: fixture.scope.SpaceID, Operation: inference.OperationEmbeddings, UsageMode: inference.UsageModeInteractive, ProfileRef: fixture.profile.ID, ActorPrincipalID: fixture.actorID},
+		Input:   "fixed source", RequestID: uuid.NewString(), BatchItems: 1, ManagedAttemptID: attemptID,
+		BeforeManagedEmbeddingCompletion: func(callbackCtx context.Context, vector []float64) error {
+			if len(vector) != 2 || vector[0] != 1 || vector[1] != 0 {
+				t.Fatalf("completion vector = %v", vector)
+			}
+			attempt, err := fixture.module.GetInferenceAttempt(callbackCtx, fixture.scope, attemptID)
+			if err != nil || attempt.State != inference.InferenceAttemptProviderStarted {
+				t.Fatalf("attempt before durable result staging = %+v, %v", attempt, err)
+			}
+			persisted = true
+			return nil
+		},
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if err != nil || !persisted || response.Status != inference.UsageStatusSucceeded || len(response.Embedding) != 2 {
+		t.Fatalf("managed embedding invoke = %+v persisted=%v err=%v", response, persisted, err)
+	}
+	attempts, err := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if err != nil || len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptSucceeded {
+		t.Fatalf("managed embedding attempts = %+v, %v", attempts, err)
+	}
+}
+
+func TestManagedEmbeddingCompletionFenceFailureDoesNotReturnOrSucceedVector(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedEmbeddingAttemptFixture(t, 2)
+	connector := &connectors.FakeConnector{Vector: []float64{1, 0}}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	persistErr := errors.New("durable embedding staging failed")
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{SpaceID: fixture.scope.SpaceID, Operation: inference.OperationEmbeddings, UsageMode: inference.UsageModeInteractive, ProfileRef: fixture.profile.ID, ActorPrincipalID: fixture.actorID},
+		Input:   "fixed source", RequestID: uuid.NewString(), BatchItems: 1,
+		BeforeManagedEmbeddingCompletion: func(context.Context, []float64) error { return persistErr },
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if !errors.Is(err, persistErr) || len(response.Embedding) != 0 || response.Status != inference.UsageStatusFailed {
+		t.Fatalf("failed managed embedding invoke = %+v, %v", response, err)
+	}
+	attempts, listErr := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if listErr != nil || len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptFailed || attempts[0].ErrorReason != "result_persistence_failed" || !attempts[0].OutcomeKnown {
+		t.Fatalf("failed managed embedding attempts = %+v, %v", attempts, listErr)
+	}
+	calls, _ := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls)
+	}
+}
+
 func TestManagedInvokeRecordsBudgetPreflightDenialAfterAuthorization(t *testing.T) {
 	ctx := context.Background()
 	limits := defaultManagedAttemptLimits()

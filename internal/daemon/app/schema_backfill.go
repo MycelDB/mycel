@@ -65,9 +65,6 @@ type schemaBackfillCheckpoint struct {
 }
 
 func (e schemaBackfillGraphExecutor) CanExecuteSchemaBackfill(action schema.SchemaBackfillAction) bool {
-	// Replacement embedding-set/vector execution starts in Phase 4. Phase 3
-	// executes only canonical graph-field promotion through the existing graph
-	// transaction path; embedding actions remain durable PENDING intent.
 	return action.Kind == schema.SchemaBackfillDynamicField
 }
 

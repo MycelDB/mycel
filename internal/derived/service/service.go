@@ -103,6 +103,7 @@ func (m *Module) ListWork(ctx context.Context, spaceID, domainID string, revisio
 	if err != nil {
 		return nil, err
 	}
+	highestGenerations := highestSetGenerationsByIdentity(sets)
 	versions := activeDefinitionVersions(schema, filter.DefinitionVersionID)
 	work := make([]WorkEvidence, 0)
 	for _, version := range versions {
@@ -135,10 +136,7 @@ func (m *Module) ListWork(ctx context.Context, spaceID, domainID string, revisio
 			if freshness == derivedmodel.FreshnessCurrent || (len(filter.Freshness) != 0 && !filter.Freshness[freshness]) {
 				continue
 			}
-			generation := uint64(1)
-			if current.Generation != 0 {
-				generation = current.Generation + 1
-			}
+			generation := highestGenerations[key] + 1
 			cardinality, required := definitionRequirements(version)
 			var expected *uint64
 			if cardinality == definitionmodel.SourceSingle {
@@ -232,6 +230,7 @@ func (m *Module) invalidationsForUnavailableOwners(ctx context.Context, spaceID,
 		return nil, err
 	}
 	catalog := schema.Catalog.Normalize()
+	highestGenerations := highestSetGenerationsByIdentity(sets)
 	out := make([]Invalidation, 0)
 	for _, set := range sets {
 		key := publicationKey(set.Owner, set.DefinitionVersionID)
@@ -268,7 +267,7 @@ func (m *Module) invalidationsForUnavailableOwners(ctx context.Context, spaceID,
 			continue
 		}
 		cardinality, required := definitionRequirements(version)
-		work := WorkEvidence{SpaceID: spaceID, DomainID: domainID, Owner: set.Owner, DefinitionVersionID: set.DefinitionVersionID, EmbeddingTypeID: string(set.EmbeddingTypeID), EmbeddingTypeFingerprint: set.EmbeddingTypeFingerprint, GenerationMode: version.GenerationMode, Cardinality: cardinality, Required: required, Freshness: derivedmodel.FreshnessInvalid, Sources: cloneSources(set.Sources), CurrentEmbeddingSetID: set.ID, NextGeneration: set.Generation + 1, ExpectedCount: cloneUint64(set.ExpectedCount), WorkRevision: event.Revision, CreateTime: set.CreateTime, UpdateTime: event.CommittedAt}
+		work := WorkEvidence{SpaceID: spaceID, DomainID: domainID, Owner: set.Owner, DefinitionVersionID: set.DefinitionVersionID, EmbeddingTypeID: string(set.EmbeddingTypeID), EmbeddingTypeFingerprint: set.EmbeddingTypeFingerprint, GenerationMode: version.GenerationMode, Cardinality: cardinality, Required: required, Freshness: derivedmodel.FreshnessInvalid, Sources: cloneSources(set.Sources), CurrentEmbeddingSetID: set.ID, NextGeneration: highestGenerations[key] + 1, ExpectedCount: cloneUint64(set.ExpectedCount), WorkRevision: event.Revision, CreateTime: set.CreateTime, UpdateTime: event.CommittedAt}
 		reason := "OWNER_UNAVAILABLE"
 		if contractChanged {
 			reason = "DOMAIN_CONTRACT_CHANGED"
@@ -294,6 +293,14 @@ func (m *Module) ParseWorkEpoch(ctx context.Context, raw, spaceID, domainID stri
 
 func (m *Module) IssueWorkEpoch(ctx context.Context, value WorkEvidence) (string, time.Time, error) {
 	return m.tokens.IssueWorkEpoch(ctx, value)
+}
+
+// IssueSourceSnapshotToken binds a server-owned work identity to one fixed
+// source snapshot. It is used by managed workers when provider execution lasts
+// beyond the short-lived work-discovery token; source revisions and current
+// security are still revalidated by embedding publication.
+func (m *Module) IssueSourceSnapshotToken(ctx context.Context, workEpochID string, value WorkEvidence) ([]byte, time.Time, error) {
+	return m.tokens.IssueSourceSnapshotToken(ctx, workEpochID, value)
 }
 
 func (m *Module) GetSourceSnapshot(ctx context.Context, workEpochID, spaceID, domainID string) (WorkEvidence, []SourceValue, []byte, time.Time, error) {
@@ -545,6 +552,17 @@ func definitionRequirements(version definitionmodel.Version) (definitionmodel.So
 		required = required || binding.Source.Required
 	}
 	return cardinality, required
+}
+
+func highestSetGenerationsByIdentity(values []embeddingmodel.Set) map[string]uint64 {
+	out := make(map[string]uint64)
+	for _, value := range values {
+		key := publicationKey(value.Owner, value.DefinitionVersionID)
+		if value.Generation > out[key] {
+			out[key] = value.Generation
+		}
+	}
+	return out
 }
 
 func publishedSetsByIdentity(values []embeddingmodel.Set) (map[string]embeddingmodel.Set, error) {

@@ -95,6 +95,13 @@ type InvokeRequest struct {
 	// request. Returning an error prevents provider access. Callers use it to
 	// durably establish their provider-start fence.
 	BeforeProviderAttempt func(context.Context, ResolveResult) error
+	// BeforeManagedEmbeddingCompletion is called only for a successful managed
+	// embedding provider response, after output validation and before the
+	// authoritative inference attempt is completed as SUCCEEDED. Managed
+	// generation workers use it to durably stage exact vector bytes through the
+	// common embedding-set path. Returning an error records a known failed
+	// persistence outcome and prevents the vector from being returned.
+	BeforeManagedEmbeddingCompletion func(context.Context, []float64) error
 }
 
 type SemanticBudgetScopeRequest struct {

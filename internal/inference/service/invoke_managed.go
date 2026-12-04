@@ -127,7 +127,7 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 			return failBeforeProvider(err, "provider_start_fence_failed")
 		}
 	}
-	executed, invokeErr := m.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: attempt.ResourceScope, AttemptID: attempt.ID, Input: req.Input, Prompt: req.Prompt, Messages: req.Messages, ImageInputs: req.ImageInputs, Parameters: req.Resolve.Parameters})
+	executed, invokeErr := m.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: attempt.ResourceScope, AttemptID: attempt.ID, Input: req.Input, Prompt: req.Prompt, Messages: req.Messages, ImageInputs: req.ImageInputs, Parameters: req.Resolve.Parameters, BeforeEmbeddingCompletion: req.BeforeManagedEmbeddingCompletion})
 	if executed.Attempt.ID != "" {
 		attempt = executed.Attempt
 	}
