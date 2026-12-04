@@ -32,6 +32,7 @@ reopen Gates 1–12.
 | Phase 3E managed inference control plane | Qualified | [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md) records scheduled attempt reconciliation, provider lost-response handling, deterministic failover, watch resume, restart and fail-closed legacy migration evidence |
 | Phase 3F SDK, Console and Lab clients | Qualified | [`phase-3f-exit-qualification.md`](phase-3f-exit-qualification.md) records Go/Rust lifecycle and opaque-evidence helpers, complete Console replacement controls, write-only credential safety, four clean-source Lab scenarios and cross-repository client validation |
 | Phase 4 embedding sets and authoritative vector storage | Approved | [`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md) and [`phase-4-exit-review.md`](phase-4-exit-review.md) record the additive APIs, exact Float32 authority, transaction-integrated vector storage, lifecycle/publication services, bounded recovery, managed generation, SDK, Console and clean-source Lab evidence |
+| Phase 5 unified index catalog and exact vector retrieval | In progress | [`phase-5-unified-index-exact-retrieval-implementation-plan.md`](phase-5-unified-index-exact-retrieval-implementation-plan.md) maps the public contracts, authoritative catalog/security populations, Flat generations, maintenance scheduler, exact read views, managed query embeddings and client qualification tranches |
 
 ## Baseline rules
 
@@ -58,7 +59,8 @@ Phase 2 is complete under
 [`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 is approved under
 [`phase-3-exit-review.md`](phase-3-exit-review.md). Phase 4 is approved under
 [`phase-4-exit-review.md`](phase-4-exit-review.md), with its tranche record in
-[`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md).
+[`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md). Phase 5 is in progress under
+[`phase-5-unified-index-exact-retrieval-implementation-plan.md`](phase-5-unified-index-exact-retrieval-implementation-plan.md).
 The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting

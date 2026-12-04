@@ -1,0 +1,444 @@
+# Phase 5 unified index catalog and exact vector retrieval implementation plan
+
+Status: In progress
+
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 1–10, 18–23, 25–27 and 29–32, plus ADR-SR-001/002/004/005/008/010/011
+
+## Outcome and boundaries
+
+Phase 5 delivers replicated logical vector-index definitions and versions,
+replica-local Flat exact generations, bounded maintenance, snapshot-complete exact
+vector read views and production-functional typed-vector and managed
+natural-language retrieval.
+
+This phase does not add HNSW, lexical retrieval, Search Profiles, hybrid fusion or
+a replacement GQL `SEARCH` execution path. Those remain Phases 6–10. Existing
+semantic search remains available during the transition. `RetrievalService` is
+registered only when every advertised Phase 5 vector operation, coverage policy,
+security check, structured failure and continuation contract is functional.
+
+Public sequencing remains `mycel-api` → generated daemon bindings → daemon → Go
+SDK → Rust SDK → Console → Mycel Lab. Every tranche preserves Phase 1–4 graph,
+schema, catalog, inference, embedding, snapshot and compatibility behavior.
+
+## Current implementation audit
+
+### Reusable foundations
+
+- `internal/graph/storage` owns the authoritative transaction log, retained graph
+  and embedding versions, current security invalidation/erasure overlays,
+  committed change batches and snapshot/recovery boundary.
+- `internal/embedding/storage` provides exact authoritative Float32 bytes,
+  snapshot-pinned mapping handles, stable scan ordering, compaction pinning and
+  canonical storage validation.
+- `internal/embedding/numerical` provides the accepted canonical scalar cosine,
+  inner-product and squared-L2 kernels and numerical validation.
+- `internal/embedding/service` and `internal/derived/service` provide immutable
+  type/definition/set evidence, freshness/source validation and common
+  publication semantics.
+- `internal/inference/service` owns exact profile/route/authorization/budget,
+  provider-start fencing, attempt evidence and conservative ambiguity.
+- `internal/projection` already provides replicated definitions, desired
+  frontiers, local checkpoints, fencing, replica status, source replay,
+  checksummed artifact manifests and compare-and-swap publication.
+- `internal/query/logical`, `internal/query/physical` and
+  `internal/query/execution` provide neutral planning/execution package
+  boundaries that can host vector operators without coupling them to the daemon
+  API.
+- `internal/daemon/api/client/query_service.go` already rejects retrieval-backed
+  read-write execution with structured reason
+  `TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED` before side effects.
+- `internal/search/reference` contains exact numerical, coverage-policy and GQL
+  retrieval fixtures that remain permanent references.
+
+### Missing Phase 5 functionality
+
+- No source protobufs or generated bindings exist for index lifecycle, retrieval
+  policies, exact retrieval or retrieval maintenance.
+- No authoritative logical index/security-population catalog exists.
+- `internal/projection` has generic control primitives but no vector-index
+  materializer or shared storage-maintenance scheduler.
+- No Flat index generation format, generation manifest, online build/catch-up or
+  activation coordinator exists.
+- Embedding read handles currently pin the latest mapping table; Phase 5 needs a
+  coherent data-revision/set-membership/security view above that handle.
+- No neutral vector exact-search, delta-search, rerank, candidate-set,
+  aggregation or Top-K operators exist.
+- No replacement retrieval planner/service, managed query-embedding execution,
+  retained continuation state or retrieval-specific authorization finalization
+  exists.
+- Go/Rust SDK, Console and Lab have no Phase 5 client/qualification surfaces.
+
+## Fixed implementation decisions
+
+- Logical index definitions, immutable versions, active pointers and
+  security-population versions are authoritative consistency-domain catalog
+  records and participate in the existing graph transaction substrate. They are
+  not stored only in replica-local projection state.
+- Replica-local generation definitions, desired frontiers, checkpoints and
+  status reuse `internal/projection`. Physical Flat files and manifests remain
+  rebuildable and outside authoritative transaction families.
+- The initial catalog creates one homogeneous population per domain only when
+  current policy proves all-or-none domain access. Fine-grained or mixed ACL
+  populations use authorized-ID-first exact authoritative fallback or fail
+  closed. Partitioning is never accepted as authorization evidence.
+- Flat generation identity is stable logical metadata; local file/segment/offset
+  details never enter public, Raft or idempotency identities.
+- Exact retrieval always canonically scores authoritative Float32 bytes. Flat
+  generations are candidate/access artifacts, not alternative vector authority.
+- `INDEX_ONLY`, `SNAPSHOT_COMPLETE` and `WAIT_FOR_INDEX` remain independent of
+  `EXACT`, `APPROXIMATE` and `AUTO`. Phase 5 supports exact execution; an
+  unsupported approximate requirement fails explicitly.
+- `SNAPSHOT_COMPLETE + EXACT` either proves complete eligible published-vector
+  coverage within all budgets or returns a structured failure. It never silently
+  becomes `INDEX_ONLY` or approximate.
+- Natural-language continuation invokes the provider once. Bounded retained
+  server cursor state owns the ephemeral query vector and final order; tokens
+  contain only opaque handles/binding digests. If state cannot be retained, no
+  resumable cursor is returned.
+- Provider, graph scan, physical build, validation, compaction and catch-up work
+  never occurs inside deterministic Raft apply or graph publication-critical
+  sections.
+
+## Delivery tranches
+
+### Tranche 5A — Public contracts and generated bindings
+
+Repositories:
+
+- `mycel-api`
+- generated daemon bindings under `mycel/internal/gen`
+- `mycel-go-sdk/gen/go`
+- `mycel-rust-sdk/crates/mycel/gen/rust`
+
+Deliver:
+
+- `mycel.common.v1` freshness, coverage, accuracy, partial-result, coverage-budget,
+  fallback, metric and per-path revision-evidence contracts;
+- `AdminIndexService` logical definition/version lifecycle and local generation
+  inspection;
+- the initial `AdminRetrievalMaintenanceService` inspect, validate, rebuild,
+  compact, operation watch and cancellation contracts;
+- vector-only `RetrievalService.ExecuteRetrieval` and `ExplainRetrieval`, with an
+  exclusive text/typed-vector input and exact Float32 bytes;
+- typed retrieval/limit/inference error details and stable Phase 5 reasons;
+- index, retrieval, explain and retrieval-maintenance capabilities;
+- descriptor assertions that reject early lexical/composed/Search Profile
+  advertisement, client fingerprints and public physical locations.
+
+The source contract may contain future maintenance operation envelopes needed for
+one stable service family, but the daemon registers only operations that are
+fully functional. `ExecuteSearchProfile` and `ExplainSearchProfile` are not
+advertised in Phase 5.
+
+Implementation status: source contracts complete at `mycel-api` Phase 5 contract
+revision; generated binding alignment is part of this tranche before approval.
+
+### Tranche 5B — Authoritative index and security-population catalog
+
+Packages:
+
+- new `internal/index/model`
+- new `internal/index/service`
+- `internal/graph/storage`
+- `internal/graph/service`
+- `internal/catalog/model`
+- `internal/identity/service/principal`
+
+Implement:
+
+- stable index, version, partition, generation and security-population IDs;
+- immutable structural fingerprints over membership, partitioning, type, metric,
+  algorithm policy and population contract;
+- index version lifecycle `PREPARING → ACTIVE → DEPRECATED → RETIRED → DELETED`;
+- generated local lifecycle `BUILDING → CATCHING_UP → READY → SERVING →
+  SUPERSEDED`, plus `FAILED`;
+- optimistic opaque etags, principal-scoped idempotency and exact replay;
+- one authoritative catalog transaction family covering definitions, versions,
+  active pointers, population versions, dependency usage and logical operation
+  intent with one domain revision and `ChangeBatch`;
+- domain-homogeneous population derivation and fail-closed mixed/fine-grained ACL
+  classification;
+- retained historical catalog versions and snapshot/restore coverage.
+
+Activation remains impossible until Tranche 5D proves one compatible READY
+local generation for every existing non-empty logical partition. Rejected or
+stale catalog commands consume no revision.
+
+### Tranche 5C — Shared maintenance scheduler and Flat generation storage
+
+Packages:
+
+- new `internal/maintenance/scheduler`
+- new `internal/index/storage`
+- new `internal/index/flat`
+- `internal/projection`
+- `internal/daemon/runtime`
+
+Implement:
+
+- a bounded storage-maintenance scheduler with independent CPU, memory, I/O,
+  concurrency and per-domain admission;
+- work classes for build, catch-up, validation, rebuild, merge/compaction and
+  authoritative-vector compaction;
+- no provider or automation work on storage-maintenance permits;
+- Flat generation files with versioned headers, bounded sections, checksums,
+  logical embedding identities, type/population/configuration evidence and no
+  duplicate authoritative vector bytes;
+- crash-safe private build, validation, conditional manifest publication,
+  predecessor pinning and orphan cleanup;
+- projection definitions/frontiers/checkpoints/replica status for each logical
+  version/partition/local generation;
+- fail-closed startup for unknown/corrupt manifests and rebuildable-artifact
+  quarantine without deleting authoritative data.
+
+### Tranche 5D — Online build, catch-up, activation and recovery
+
+Packages:
+
+- `internal/index/service`
+- `internal/index/storage`
+- `internal/projection`
+- `internal/graph/journal`
+- `internal/daemon/app`
+
+Implement:
+
+1. pin authoritative snapshot B and exact catalog/population contracts;
+2. enumerate eligible published embedding instances at B;
+3. build and validate a private Flat generation outside Raft apply;
+4. replay committed logical changes after B idempotently;
+5. publish a contiguous durable checkpoint without gaps or duplicates;
+6. report READY only after configuration, integrity, population and revision
+   validation;
+7. atomically activate the replicated logical version only when every non-empty
+   logical partition has qualifying readiness evidence;
+8. transition compatible local generations to SERVING and retain predecessors
+   for pinned readers/rollback.
+
+Cover concurrent publication/supersession/deletion, partition moves, replay
+repetition, crash before checkpoint, leader promotion without baseline, total
+local generation loss, restart and snapshot installation. Exact fallback alone
+never certifies first activation.
+
+### Tranche 5E — Exact operators, read views and coverage policies
+
+Packages:
+
+- new `internal/retrieval/model`
+- new `internal/retrieval/service`
+- new `internal/retrieval/security`
+- `internal/query/logical`
+- `internal/query/physical`
+- `internal/query/execution`
+- `internal/embedding/numerical`
+- `internal/graph/service`
+
+Implement:
+
+- typed candidate sets bound to data revision, principal, current authorization
+  revision and security population;
+- `ResolveEmbeddings`, `VectorExactSearch`, `VectorDeltaSearch`,
+  `VectorRerank`, candidate intersect/union, entity aggregation and stable Top-K;
+- coherent vector read views binding data snapshot, active logical version,
+  local generation, exact pending authoritative scan, ordinary MVCC visibility,
+  current security overlay and pinned resources;
+- `INDEX_ONLY` with no wait/catch-up/fallback;
+- `WAIT_FOR_INDEX` with bounded wait only;
+- `SNAPSHOT_COMPLETE` with bounded base/delta/wait/pending scan or full exact
+  authoritative fallback;
+- all accepted default/hard coverage ceilings, explicit failures and optional
+  caller-lowered limits;
+- missing embeddings as authorized `MISSING` evidence distinct from index lag;
+- canonical score, raw metric/orientation, inclusive threshold and stable tie
+  ordering identical to exhaustive scalar reference;
+- current-security recheck around finalization and authorized-ID-first mixed-ACL
+  exact fallback without unrestricted search/post-filtering.
+
+### Tranche 5F — Managed query embeddings and retained continuation state
+
+Packages:
+
+- `internal/retrieval/service`
+- `internal/inference/service`
+- `internal/daemon/auth`
+- `internal/session/service`
+
+Implement:
+
+- `ResolveQueryEmbedding` through one exact pinned query inference-profile
+  version and compatible definition/type contract;
+- atomic attempt admission and conservative budget reservation, current
+  authorization/revocation recheck, durable provider-start fence, provider call
+  outside deterministic/graph locks, durable terminal evidence and exact Float32
+  validation;
+- execution-local reuse only for exact profile/type/preprocessing/parameters,
+  principal/security and budget context, with independent authorization per
+  consuming path;
+- no provider effect for caller-supplied typed vectors;
+- bounded principal/security/snapshot-bound cursor state containing an ephemeral
+  query vector or materialized final order, with two-minute default lease and no
+  heartbeat extension;
+- one provider attempt across all natural-language pages; explicit
+  `CURSOR_EXPIRED`/`SNAPSHOT_EXPIRED` rather than recomputation;
+- cancellation/deadline and post-provider-start ambiguity that never receives an
+  automatic retry disposition.
+
+### Tranche 5G — Daemon APIs, authorization and structured errors
+
+Packages:
+
+- new `internal/daemon/api/admin/index_service.go`
+- new `internal/daemon/api/admin/retrieval_maintenance_service.go`
+- new `internal/daemon/api/client/retrieval_service.go`
+- `internal/daemon/server`
+- `internal/identity/service/principal`
+
+Implement thin authenticated adapters for all functional Phase 5 operations.
+Use exact capability registry names and domain/space scopes. Normalize expected
+failures through gRPC status, `google.rpc.ErrorInfo` domain `myceldb.io`, standard
+Google details and bounded typed Mycel details without message parsing or
+sensitive metadata. Register index, maintenance and retrieval services only after
+all advertised methods construct successfully.
+
+`ExecuteRetrieval` rejects every read-write transaction, including an empty
+overlay, before index/vector/provider/budget work. `ExplainRetrieval` remains
+side-effect free and reports the read-only execution precondition.
+
+### Tranche 5H — SDKs, Console and Mycel Lab
+
+Go and Rust SDKs:
+
+- typed independent policy and caller-lowered budget builders;
+- exact typed-vector and natural-language helpers;
+- validated exact Float32 inputs with no client fingerprint channel;
+- explain, maintenance operation watch/reconnect/cancel and request-preserving
+  pagination helpers;
+- one normalized structured-error model preserving unknown reasons, typed
+  details and retry disposition without parsing human messages;
+- continuation helpers that never expose or resend provider-generated vectors
+  and reject repeated tokens.
+
+Console:
+
+- feature-oriented index/version/generation inspection and lifecycle controls;
+- typed-vector and natural-language exact retrieval with exclusive inputs;
+- query text and numeric vector drafts memory-only and cleared after completion,
+  cancellation or navigation;
+- readiness, fallback, missing-derived, per-path revision and structured-error
+  rendering with decimal-string-safe integers;
+- explicit review for activation, rebuild, compaction, cancellation and other
+  restrictive/destructive operations;
+- Tauri retains opaque cursors, etags, fingerprints and provider/query-vector
+  state; TypeScript receives no opaque evidence or raw Float32 bytes.
+
+Mycel Lab:
+
+- non-destructive exact-reference equivalence through both SDKs;
+- typed-vector/natural-language equivalence with deterministic fake provider;
+- one-provider-attempt continuation and cursor expiry;
+- mixed-ACL authorized fallback and authorization-revision races;
+- every coverage limit and missing-derived/index-lag distinction;
+- online build, lag, failed replacement, promoted-leader fencing and rebuild;
+- exact source/image provenance, bounded/redacted artifacts and clean-source
+  qualification;
+- destructive cluster disruption remains separately approval-bound and requires
+  `--confirm-destructive`.
+
+### Tranche 5I — Exit qualification
+
+Run the complete non-destructive validation train, clean-source Lab scenarios and
+controlled exact-retrieval benchmarks. Record exact source revisions, generated
+API pins, report digests, no-generated-drift checks and the Phase 5 exit review.
+Phase 6 cannot begin until exact reference/security/coverage correctness is green.
+
+## Coverage limits
+
+Initial defaults/hard ceilings:
+
+| Resource | Default | Hard ceiling |
+|---|---:|---:|
+| Pending revision span | 10,000 | 100,000 |
+| Pending exact vectors | 50,000 | 200,000 |
+| Full vector fallback population | 100,000 | 500,000 |
+| Authoritative vector bytes scanned | 512 MiB | 2 GiB |
+| Coverage working memory | 128 MiB | 512 MiB |
+| Index wait | 2 seconds | 30 seconds |
+
+All applicable limits apply simultaneously. Zero never means unbounded. Callers
+may lower but cannot raise effective policy. Limit failures reveal no unauthorized
+population counts.
+
+## Persistence, migration and rollback
+
+- Logical catalog/population records are authoritative and use additive
+  transaction-family formats with fail-closed version handling.
+- Flat generations are new rebuildable artifacts. Unknown or corrupt generation
+  formats are fenced/quarantined and rebuilt side-by-side; they never trigger
+  authoritative embedding deletion.
+- Existing schema equality/ordered indexes remain graph query indexes and are not
+  silently reinterpreted as replacement retrieval indexes.
+- Existing semantic/vector files remain transitional. `KEMBSEG2` is never opened
+  as a Phase 5 generation or authoritative vector source.
+- A failed new version/build leaves the active logical version and predecessor
+  generation intact.
+- Rollback disables/unregisters Phase 5 serving and rebuilds local generations;
+  it does not down-convert or delete Phase 4 authoritative vectors.
+
+## Executable acceptance
+
+### API and generated bindings
+
+```sh
+cd mycel-api && make format && make test
+cd mycel && MYCEL_API_ROOT=../mycel-api ./scripts/generate-proto.sh
+cd mycel-go-sdk && MYCEL_API_ROOT=../mycel-api make generate
+cd mycel-rust-sdk && MYCEL_API_ROOT=../mycel-api make generate
+```
+
+### Daemon
+
+```sh
+cd mycel
+GOWORK=off go test ./internal/index/... ./internal/retrieval/... \
+  ./internal/projection ./internal/embedding/... ./internal/graph/storage \
+  ./internal/graph/service ./internal/query/... ./internal/daemon/api/admin \
+  ./internal/daemon/api/client
+GOWORK=off make test
+git diff --check
+```
+
+### Cross-repository
+
+```sh
+cd mycel-go-sdk && GOWORK=off make test
+cd mycel-rust-sdk && make ci
+cd mycel-console && npm test -- --runInBand && npm run build
+cd mycel-console && cargo test --manifest-path src-tauri/Cargo.toml
+cd mycel-lab && GOWORK=off make test && make check-docs
+cd mycel && make docs-check
+```
+
+Do not run destructive Compose or k3d qualification without separate explicit
+approval, immutable image digests, dedicated artifact roots and cleanup intent.
+
+## Exit criteria
+
+- logical index/security-population catalogs are authoritative, revisioned,
+  replayable and snapshot-safe;
+- Flat exact generations build online, catch up contiguously, activate safely,
+  recover/rebuild locally and retain predecessors for pinned readers;
+- exact typed-vector and managed natural-language retrieval are functional
+  through daemon, both SDKs and Console;
+- natural-language continuation performs one provider attempt and never exposes
+  query text or generated vectors in tokens/evidence;
+- exact identities/order/scores equal exhaustive canonical Float32 reference;
+- every coverage/security/authorization/retention/limit boundary fails closed
+  with structured evidence and no unauthorized statistics;
+- read-write retrieval fails before index/provider/budget/mutation effects;
+- maintenance operations are bounded, reconnectable, cancellable where safe and
+  distinguish logical intent from local progress;
+- clean-source Lab exact/security/recovery/client scenarios pass;
+- existing semantic search remains functional and HNSW/lexical/hybrid services
+  are not enabled early;
+- Phase 5 exit review is approved before Phase 6 begins.
