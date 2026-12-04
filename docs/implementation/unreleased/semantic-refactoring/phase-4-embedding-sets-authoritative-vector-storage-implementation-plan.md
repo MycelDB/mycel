@@ -1,0 +1,386 @@
+# Phase 4 embedding sets and authoritative vector storage implementation plan
+
+Status: In progress
+
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 2–6, 8 and 26, plus ADR-SR-001/002/004/005/008/010/011
+
+## Outcome and boundaries
+
+Phase 4 delivers independently addressable embedding sets and authoritative
+Float32 vectors. Managed generation, external workers and direct caller uploads
+converge on one source-preconditioned set publication protocol. Embedding metadata,
+logical vector bytes and the corresponding `ChangeBatch` participate in the owning
+consistency domain's authoritative transaction substrate. Search indexes remain
+optional access paths and are not introduced by this phase.
+
+This phase registers `EmbeddingService` and `DerivedDataService` only after every
+method, resumability contract, authorization check and structured failure is
+functional. Existing semantic search and maintenance remain operational through
+the transitional stack. Phase 4 does not register `RetrievalService`, introduce
+HNSW or replacement lexical indexes, or switch existing semantic reads to the new
+vector store.
+
+Public sequencing remains `mycel-api` → generated daemon bindings → daemon → Go
+SDK → Rust SDK → Console → Mycel Lab. Every tranche must preserve existing graph,
+schema, catalog, inference and semantic behavior.
+
+## Delivery tranches
+
+### Tranche 4A — Public contracts and generated bindings
+
+Add additive target contracts under `mycel.client.v1`:
+
+- `embedding.proto`: set create, resumable batch put, finalize, publish, abort,
+  get/list/export/delete and atomic single-vector replacement;
+- `derived_data.proto`: missing/stale work discovery, authorized source snapshots,
+  publication against opaque source evidence and resumable invalidation streams;
+- Phase 4 capability enum values for embedding-set and derived-data read/write
+  operations.
+
+Contract rules:
+
+- all resource IDs, page tokens, publication tokens, source-snapshot tokens,
+  revision tokens and cursors are opaque;
+- clients never construct, parse, compare or order opaque evidence;
+- raw vectors cross the API only as exact little-endian IEEE-754 Float32 bytes;
+- vector-bearing requests and responses never expose replica-local segment IDs,
+  slots, paths or physical locations;
+- every mutation has an idempotency key, and vector batches additionally have a
+  stable batch ID plus caller-supplied SHA-256 canonical-content digest;
+- set and batch progress uses domain revisions rather than Raft indexes;
+- JavaScript-visible revisions, generations, counts, byte totals and stream
+  sequences remain represented as opaque decimal strings by Console adapters;
+- source values and vectors are forbidden from tokens, errors, diagnostics and
+  logs;
+- list and stream continuation evidence is request-, scope-, read-context- and
+  current-security-bound;
+- existing legacy semantic RPCs remain available during the transitional period.
+
+Extend descriptor assertions for every Phase 4 service, RPC, request/response,
+stream shape, idempotency field, pagination field, capability and exact Float32
+byte contract. Regenerate daemon, Go and Rust bindings without hand edits.
+
+### Tranche 4B — Numerical contract and logical set model
+
+Packages:
+
+- new `internal/embedding/model`
+- new `internal/embedding/numerical`
+- `internal/catalog/model`
+- deterministic reference fixtures under `internal/search/reference`
+
+Implement:
+
+- stable embedding-set, embedding-instance, batch and work-epoch identities;
+- lifecycle `BUILDING -> READY -> PUBLISHED -> SUPERSEDED`, with `BUILDING` or
+  `READY` abortable and published/superseded contents immutable;
+- uniqueness of owner/definition-version/generation, set/instance key and stable
+  embedding identity;
+- single-cardinality zero-or-one and multiple-cardinality zero-or-many, including
+  valid finalized empty multiple sets;
+- exact Float64-to-Float32 round-to-nearest, ties-to-even conversion after pinned
+  preprocessing and before validation, hashing, storage or scoring;
+- rejection of NaN, infinity, Float32 overflow, dimension mismatch,
+  incompatible spaces, invalid normalization and zero vectors where forbidden;
+- preservation of finite subnormals and signed-zero bytes;
+- canonical ascending-dimension Float64-FMA cosine, squared-L2 and inner-product
+  reference kernels, higher-is-better score orientation, bounded cosine clamp,
+  inclusive thresholds and stable logical-identity tie ordering.
+
+No provider call, scan or physical storage operation is permitted in deterministic
+apply or publication-critical graph locks.
+
+### Tranche 4C — Authoritative vector segments and read handles
+
+Packages:
+
+- new `internal/embedding/storage`
+- new `internal/embedding/vectorstore`
+- storage integration in `internal/graph/storage`
+
+Implement homogeneous pools per exact embedding type with:
+
+- 4 KiB versioned headers;
+- little-endian dense Float32 components;
+- 64-byte-aligned padded fixed-width slots;
+- approximately 1 MiB CRC32C data blocks;
+- whole-segment SHA-256 manifests;
+- 256 MiB target segments and a 1 GiB hard segment ceiling;
+- checked offset/length arithmetic;
+- a durable logical embedding-ID-to-replica-local-location table separate from
+  numerical bytes.
+
+Initial storage APIs provide snapshot-pinned read handles, exact ID and batch
+retrieval, streaming scans and read-only views valid only until handle close.
+Physical segment IDs and slots are replica-local, never replicated and never
+public. Existing legacy `KEMBSEG2` or semantic vector files are not opened as the
+replacement format and do not establish migration authority.
+
+### Tranche 4D — Bounded authoritative vector transactions and Raft
+
+Packages:
+
+- `internal/graph/service`
+- `internal/graph/storage`
+- `internal/graph/journal`
+- `internal/clustering/consensus`
+
+Add vector metadata, vector bytes and location mappings as participating families
+in the Phase 1 authoritative transaction protocol:
+
+1. validate against committed set, definition, type, quota and source state;
+2. append hidden vector bytes, metadata and mapping records;
+3. sync every participating family;
+4. append and sync one checksummed authoritative transaction commit record;
+5. publish one domain revision and one visible commit watermark.
+
+Raft commands carry only logical identities, set ID, batch ID, SHA-256 canonical
+content digest, dimensions and raw Float32 bytes. Physical placement remains local
+and replayable. Admission occurs before proposal and enforces:
+
+- 4 MiB default and 8 MiB hard serialized command size;
+- 256 default and 1,024 hard vectors per command;
+- 8,192 dimensions and 32 KiB raw bytes per vector;
+- eight pending vector proposals per partition by default;
+- stable `RESOURCE_EXHAUSTED` reasons without consuming a domain revision.
+
+Deterministic apply has no wall-clock timeout. Rejected commands consume no domain
+revision. Replaying the same command or batch identity returns its original
+revision and progress. Conflicting batch identities, digests, instance keys or
+payloads fail closed without partial writes.
+
+`ChangeBatch` records logical set publication/supersession/abort/delete events but
+never duplicates raw vectors or physical locations.
+
+### Tranche 4E — Set lifecycle, publication and derived-data APIs
+
+Packages:
+
+- new `internal/embedding/service`
+- `internal/derived/dependency`
+- `internal/daemon/api/client`
+- `internal/daemon/app`
+
+Implement the common set protocol:
+
+- create captures owner, exact definition version/type fingerprint, origin,
+  generation, source snapshots, work epoch, expected count and an opaque
+  publication precondition;
+- batch put validates dimensions, numerical contracts, source references, stable
+  identities, canonical digest and quotas, then returns durable resumable
+  progress;
+- finalize validates cardinality, expected count, unique keys and complete set
+  digest and freezes the set as `READY`;
+- publish revalidates owner, definition/version, source revisions, upstream
+  validity, work epoch, current publication and generation ordering in one
+  authoritative commit, atomically publishes the new set and supersedes the old;
+- abort commits an authoritative tombstone; elapsed time alone never deletes
+  authoritative `BUILDING` data;
+- delete requires no active publication or retained snapshot/dependency reference;
+- atomic single-vector replacement performs equivalent validation and publication
+  without exposing an intermediate searchable state.
+
+Initial limits are 32 active `BUILDING` sets and 1 GiB total unfinalized bytes per
+explicit authorization/accounting scope, with a 1 GiB default and 4 GiB hard
+single-set limit. Exhaustion blocks embedding ingestion, never ordinary graph
+writes.
+
+`DerivedDataService` exposes authorized missing/stale work, returns source values
+at one fixed snapshot with an opaque publication token, publishes an already
+finalized set against that evidence and streams current-security-bound
+invalidations. Raw source values never enter cursor tokens, durable work evidence,
+errors or diagnostics. `MYCEL_MANAGED`, `EXTERNAL` and `EITHER` definitions use the
+same correctness path; leases reduce duplicate work but are not publication
+authority. For `EITHER`, the first valid publication for a work epoch wins.
+
+Thin authenticated adapters are added, but neither service is registered until
+all Phase 4 RPCs and structured errors are complete.
+
+### Tranche 4F — Recovery, snapshots, backup/restore and compaction
+
+Add authoritative vector families to restart, Raft snapshot/install and user
+backup/restore:
+
+- graph snapshot manifests bind the transaction watermark, committed vector-batch
+  watermark, segment lengths/digests, block checksums and location-table boundary;
+- snapshot transfer uses 4 MiB default chunks with a 16 MiB hard ceiling,
+  persists verified progress and resumes at verified boundaries;
+- installation remains bounded-memory and rate-limited;
+- a replica remains unready until every committed transaction, segment, block,
+  mapping and watermark validates;
+- missing or corrupt committed bytes/mappings fail closed as authoritative data
+  loss; corrupt uncommitted prepared bytes remain invisible and reclaimable;
+- backup/restore preserves one complete committed watermark across graph, schema,
+  dependency, embedding metadata and vector families;
+- compaction copies live/retained vectors, syncs replacements, conditionally
+  publishes new mappings and retains old mappings/files until pinned readers and
+  snapshots release them;
+- crash before mapping publication leaves reclaimable orphan output; crash after
+  publication recovers the new mapping.
+
+Raft log compaction cannot pass a vector batch until a durable snapshot covers it.
+Vector segments are authoritative and cannot be discarded or rebuilt like index
+artifacts.
+
+### Tranche 4G — Managed generation and schema backfill execution
+
+Connect the Phase 3 backfill and managed-inference foundations:
+
+- embedding backfill workers retain exact lease owner/generation and partition
+  leadership fencing;
+- workers obtain authorized fixed source snapshots outside Raft apply, reserve
+  inference budget/attempts through `internal/inference`, invoke providers only
+  after durable provider-start fencing, validate/convert output and publish
+  through the common set path;
+- ambiguous provider outcomes never publish speculative vectors;
+- external workers receive no managed credentials and use the same source and
+  publication preconditions;
+- stale source or upstream derived data rejects publication without mutating the
+  current set;
+- a successful publication checkpoints/completes the corresponding durable
+  backfill action idempotently;
+- restart, lease expiry and leader failover resume from committed set/batch and
+  backfill progress without duplicate provider effects for the same attempt ID.
+
+Only embedding generation and authoritative set publication execute here. Physical
+search indexes and replacement retrieval execution remain Phase 5.
+
+### Tranche 4H — SDKs, Console and Mycel Lab
+
+Go and Rust SDKs:
+
+- native Float32 builders and exact little-endian byte import/export;
+- explicit checked Float64 convenience conversion only where documented;
+- resumable bounded batch upload helpers preserving caller requests and stable
+  batch identities/digests;
+- set builders, source/publication preconditions, export streams and typed
+  obsolete/source-precondition errors;
+- repeated-page-token and repeated-cursor rejection;
+- no helpers that construct, parse, compare or order opaque server evidence.
+
+Console:
+
+- feature-oriented embedding-set inspection, upload/finalize/publish/abort/export
+  and deletion workflows;
+- explicit review for publish, abort and delete;
+- Tauri retains opaque evidence and handles raw vector bytes outside browser
+  persistence and diagnostics;
+- all JavaScript-visible revisions, generations, counts and byte totals are
+  decimal strings;
+- no physical locations, structural fingerprints, source-snapshot tokens or
+  publication tokens are exposed to TypeScript.
+
+Mycel Lab:
+
+- non-destructive contract scenarios for set lifecycle/idempotency, source-stale
+  publication rejection, restart/replay, bounded snapshot/rejoin and client
+  operability;
+- exact source/image provenance, bounded/redacted artifacts and clean-source
+  qualification;
+- destructive multi-node failover, backup/restore and compaction runs remain
+  separately approval-bound and require `--confirm-destructive`.
+
+## Storage and publication invariants
+
+- Embedding metadata, authoritative vector bytes, mappings and `ChangeBatch`
+  commit atomically with one domain transaction revision.
+- Public revisions are domain transaction revisions, never Raft indexes.
+- Rejected commands consume no revision; replay returns the original revision.
+- Uncommitted prepared bytes and mappings remain invisible.
+- Physical placement is replica-local and never part of Raft or public identity.
+- A set becomes searchable only after one atomic publication commit; readers never
+  observe mixed generations.
+- Finalized set contents are immutable. Failed replacement leaves the prior
+  publication intact.
+- Older generations cannot overwrite newer published generations.
+- Source and upstream freshness preconditions are revalidated at publication.
+- No provider call, remote catalog call, graph scan, segment compaction or index
+  work occurs in deterministic apply.
+- Ordinary deletion remains revisioned MVCC data. Current security invalidation
+  and erasure exclude affected vectors from every snapshot immediately.
+- Time alone never deletes authoritative `BUILDING` data.
+- Snapshot/restore preserves one complete committed watermark across all
+  authoritative families.
+- Unknown or corrupt authoritative formats fail closed. No migration guesses an
+  embedding type, definition, source or vector-space relationship.
+
+## Migration
+
+- Inventory legacy semantic records and vector files without opening them as the
+  replacement authoritative format.
+- Automatically migrate only records with an unambiguous owner, definition/type,
+  dimensions, numerical contract, source revision and generation relationship.
+- Convert accepted values once to the Phase 4 Float32 contract and publish through
+  normal set transactions with deterministic identities and audit evidence.
+- Ambiguous provider/model/type, source, preprocessing, generation or publication
+  relationships remain explicit operator blockers.
+- Existing semantic search stays on the transitional store until Phase 5 has a
+  qualified replacement retrieval path; Phase 4 migration must not silently
+  switch reads or delete legacy vectors.
+
+## Executable acceptance
+
+### API and bindings
+
+```sh
+make -C mycel-api format
+make -C mycel-api test
+MYCEL_API_ROOT=../mycel-api ./mycel/scripts/generate-proto.sh
+MYCEL_API_ROOT=../mycel-api ./mycel-go-sdk/scripts/generate-proto.sh
+make -C mycel-rust-sdk generate
+```
+
+### Daemon focused suites
+
+```sh
+cd mycel
+GOWORK=off go test ./internal/embedding/... ./internal/derived/... ./internal/graph/storage ./internal/graph/service ./internal/daemon/api/client ./internal/clustering/consensus
+GOWORK=off make test
+git diff --check
+```
+
+Required coverage includes:
+
+- set lifecycle, cardinality and completed empty multiple sets;
+- batch/command replay and conflicting duplicate identities/digests;
+- concurrent publishers, `EITHER` work-epoch races and obsolete generations;
+- source changes after worker read and upstream invalidation;
+- exact byte preservation through Raft replay, restart, snapshot/rejoin,
+  backup/restore and compaction;
+- every command/count/dimension/set/quota/backpressure boundary and stable reason;
+- crash before/after commit and before/after location-map publication;
+- leader failover during `BUILDING` and interrupted upload resume/abort;
+- malformed/truncated/unknown segments and fail-closed readiness;
+- pinned handle survival through compaction and rejection after close;
+- Float32 conversion, signed zero, subnormals, normalization, zero vectors,
+  cancellation and maximum dimensions;
+- canonical score, threshold and identity/tie equivalence on AMD64 and ARM64;
+- SDK upload/export/idempotency/pagination helpers;
+- Console evidence isolation and destructive-action review;
+- Lab non-destructive Phase 4 contract evidence.
+
+### Cross-repository
+
+Run every repository's documented non-destructive validation after generated
+alignment. Serial `GOWORK=off make test` remains authoritative for Mycel. Do not
+run destructive Compose/k3d qualification without separate explicit approval,
+immutable image digests, dedicated artifact roots and cleanup intent.
+
+## Exit criteria
+
+- `EmbeddingService` and `DerivedDataService` are fully functional, registered and
+  usable through the daemon, both SDKs and the compatibility-pinned Console;
+- managed, external and caller-uploaded vectors share one preconditioned
+  authoritative publication path;
+- set state, vector bytes, mappings and change records are atomic at one domain
+  revision;
+- exact Float32 bytes survive replay, restart, snapshots, backup/restore and
+  compaction;
+- source-stale, obsolete-generation, incompatible-type and quota failures are
+  structured, fail closed and leave the prior publication intact;
+- embedding schema backfills execute with lease, leadership, attempt and source
+  fencing;
+- existing semantic search remains functional and no replacement retrieval/index
+  service is enabled early;
+- clean-source non-destructive qualification is green and the Phase 4 exit review
+  is recorded before Phase 5 begins.

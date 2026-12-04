@@ -31,6 +31,7 @@ reopen Gates 1–12.
 | Phase 3D schema planning and distributed backfills | Qualified | [`phase-3d-exit-qualification.md`](phase-3d-exit-qualification.md) records split-leader claim reconciliation, retirement fences, leased worker failover, crash/reclaim, canonical node/edge promotion and restart evidence |
 | Phase 3E managed inference control plane | Qualified | [`phase-3e-exit-qualification.md`](phase-3e-exit-qualification.md) records scheduled attempt reconciliation, provider lost-response handling, deterministic failover, watch resume, restart and fail-closed legacy migration evidence |
 | Phase 3F SDK, Console and Lab clients | Qualified | [`phase-3f-exit-qualification.md`](phase-3f-exit-qualification.md) records Go/Rust lifecycle and opaque-evidence helpers, complete Console replacement controls, write-only credential safety, four clean-source Lab scenarios and cross-repository client validation |
+| Phase 4 embedding sets and authoritative vector storage | In progress | [`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md) defines the additive APIs, Float32 numerical contract, authoritative segments, bounded Raft batches, publication protocol, recovery, managed generation and client qualification tranches |
 
 ## Baseline rules
 
@@ -54,8 +55,9 @@ evidence is recorded in
 [`phase-1-exit-review.md`](phase-1-exit-review.md).
 
 Phase 2 is complete under
-[`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 is in progress under
-[`phase-3-schema-catalog-inference-implementation-plan.md`](phase-3-schema-catalog-inference-implementation-plan.md).
+[`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 is approved under
+[`phase-3-exit-review.md`](phase-3-exit-review.md). Phase 4 is in progress under
+[`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md).
 The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting
@@ -187,7 +189,8 @@ limits, token capacities, and integer-micros prices remain decimal strings.
 Sensitive endpoint and capability parameter definitions expose no defaults,
 allowed values, or persisted values. All JavaScript-visible 64-bit counters and
 resource revisions remain decimal strings. Executable Lab drivers and the full
-cross-repository Phase 3 exit review remain in progress.
+cross-repository Phase 3 exit review are complete; Phase 4 now owns physical
+embedding-set generation, authoritative vector bytes and publication.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated
