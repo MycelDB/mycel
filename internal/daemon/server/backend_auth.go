@@ -37,7 +37,13 @@ func clusterBackendUnaryAuthInterceptor(token string) grpc.UnaryServerIntercepto
 func clusterBackendStreamAuthInterceptor(token string) grpc.StreamServerInterceptor {
 	token = strings.TrimSpace(token)
 	return func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if token != "" && isClusterBackendMethod(info.FullMethod) && !clusterBackendTokenOK(stream.Context(), token) {
+		method := info.FullMethod
+		// Forwarded blob streams carry a trusted caller identity. Never
+		// accept this method on a tokenless development backend.
+		if method == clusterpb.ClusterBackendService_ForwardCreateBlobNode_FullMethodName && token == "" {
+			return status.Error(codes.Unauthenticated, "cluster backend authentication required")
+		}
+		if token != "" && isClusterBackendMethod(method) && !clusterBackendTokenOK(stream.Context(), token) {
 			return status.Error(codes.Unauthenticated, "cluster backend authentication required")
 		}
 		return handler(srv, stream)

@@ -285,7 +285,10 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	metadataCatalogAPI := clientapi.NewMetadataCatalogService(cfg.SessionManager, cfg.GraphManager).WithSpaceManager(cfg.SpaceManager).WithClientRequestRouter(clientRouter)
 	if cfg.ClusteringManager != nil {
-		cfg.ClusteringManager.SetBackendClientRequestForwarder(clientapi.ForwardedClientHandler{LocalNode: localNode, Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Search: searchAPI, Metadata: metadataCatalogAPI})
+		cfg.ClusteringManager.SetBackendClientRequestForwarder(clientapi.ForwardedClientHandler{
+			LocalNode: localNode, BlobForwardingClusterID: cfg.ClusteringManager.ClientForwardingClusterID,
+			Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Search: searchAPI, Metadata: metadataCatalogAPI,
+		})
 	}
 	clientv1.RegisterSpaceServiceServer(grpcServer, clientapi.NewSpaceService(cfg.SpaceManager))
 	clientv1.RegisterDomainServiceServer(grpcServer, clientapi.NewDomainService(cfg.SpaceManager))
@@ -339,6 +342,7 @@ func defaultPublicMethods() map[string]bool {
 		commonv1.AuthService_Login_FullMethodName:                                       true,
 		commonv1.AuthService_Refresh_FullMethodName:                                     true,
 		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName:              true,
+		clusterpb.ClusterBackendService_ForwardCreateBlobNode_FullMethodName:            true, // authenticated by the backend stream interceptor; not quiesce-exempt
 		clusterpb.ClusterBackendService_RegisterNode_FullMethodName:                     true,
 		clusterpb.ClusterBackendService_GetClusterView_FullMethodName:                   true,
 		clusterpb.ClusterBackendService_UpdateNodeStatus_FullMethodName:                 true,
