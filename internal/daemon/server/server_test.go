@@ -291,7 +291,7 @@ func TestServerTLSAndMTLS(t *testing.T) {
 	defer cancel()
 	dir := t.TempDir()
 	caCert, caKey, caPath := writeTestCA(t, dir)
-	serverCert, serverKey := writeTestCert(t, dir, "server", caCert, caKey, true)
+	serverCert, serverKey := writeTestCert(t, dir, "server", caCert, caKey, true, net.ParseIP("127.0.0.1"))
 	clientCert, clientKey := writeTestCert(t, dir, "client", caCert, caKey, false)
 	tlsCfg, err := LoadTLSConfig(serverCert, serverKey, caPath, true)
 	if err != nil {
@@ -367,7 +367,7 @@ func writeTestCA(t *testing.T, dir string) (*x509.Certificate, *rsa.PrivateKey, 
 	return cert, key, path
 }
 
-func writeTestCert(t *testing.T, dir string, name string, ca *x509.Certificate, caKey *rsa.PrivateKey, server bool) (string, string) {
+func writeTestCert(t *testing.T, dir string, name string, ca *x509.Certificate, caKey *rsa.PrivateKey, server bool, serverIPs ...net.IP) (string, string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -379,7 +379,7 @@ func writeTestCert(t *testing.T, dir string, name string, ca *x509.Certificate, 
 	if server {
 		usage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 		dns = []string{"localhost"}
-		ips = []net.IP{net.ParseIP("127.0.0.1")}
+		ips = serverIPs
 	}
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, ExtKeyUsage: usage, DNSNames: dns, IPAddresses: ips, BasicConstraintsValid: true}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)

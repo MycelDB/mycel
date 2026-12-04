@@ -292,7 +292,7 @@ func initializeExperimentalRaft(ctx context.Context, rt *daemonruntime.Runtime, 
 		Partition: partitionStateMachine,
 	}
 	diagnostics := consensus.NewTransportDiagnostics(rt.Logger)
-	raftBackendClient := backend.Client{AuthToken: cfg.BackendAuthToken}
+	raftBackendClient := rt.BackendClient
 	raftBackendPool := backend.NewRaftClientConnPool(raftBackendClient)
 	go func() {
 		<-ctx.Done()

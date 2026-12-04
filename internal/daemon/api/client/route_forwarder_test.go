@@ -47,7 +47,7 @@ func TestBackendClientRequestRouterForwardsUnaryToRemoteHome(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	defer server.Stop()
 
-	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local", "bufnet"}, "")
+	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local", "bufnet"}, clusterbackend.Client{})
 	router.Client.DialOptions = []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }), grpc.WithTransportCredentials(insecure.NewCredentials())}
 	res := &clientv1.GetSessionResponse{}
 	forwarded, err := router.ForwardUnary(ctx, clientv1.SessionService_GetSession_FullMethodName, "s.2.00000000-0000-0000-0000-000000000001", "", &clientv1.GetSessionRequest{SessionId: "s.2.00000000-0000-0000-0000-000000000001"}, res)
@@ -64,7 +64,7 @@ func TestBackendClientRequestRouterForwardsUnaryToRemoteHome(t *testing.T) {
 }
 
 func TestBackendClientRequestRouterRejectsStreamingRemoteTransactionWithActionableError(t *testing.T) {
-	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local", "remote"}, "")
+	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local", "remote"}, clusterbackend.Client{})
 	err := router.EnsureLocalTransaction(context.Background(), "tx.2.00000000-0000-0000-0000-000000000002")
 	if !errors.Is(err, routing.ErrRouteUnavailable) {
 		t.Fatalf("EnsureLocalTransaction() err=%v, want route unavailable", err)
@@ -75,7 +75,7 @@ func TestBackendClientRequestRouterRejectsStreamingRemoteTransactionWithActionab
 }
 
 func TestBackendClientRequestRouterFailClosedForLegacyID(t *testing.T) {
-	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local"}, "")
+	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local"}, clusterbackend.Client{})
 	forwarded, err := router.ForwardUnary(context.Background(), clientv1.SessionService_GetSession_FullMethodName, "00000000-0000-0000-0000-000000000001", "", &clientv1.GetSessionRequest{}, &clientv1.GetSessionResponse{})
 	if forwarded || !errors.Is(err, routing.ErrUnknownSessionHome) {
 		t.Fatalf("ForwardUnary() forwarded=%v err=%v, want unknown-home fail-closed", forwarded, err)
@@ -87,7 +87,7 @@ func TestBackendClientRequestRouterFailClosedForLegacyID(t *testing.T) {
 }
 
 func TestBackendClientRequestRouterClassifiesForwardedGRPCRouteFailures(t *testing.T) {
-	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local", "remote"}, "")
+	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), consensus.NodeID(1), []string{"local", "remote"}, clusterbackend.Client{})
 	router.recordForwardFailure(clientv1.SessionService_GetSession_FullMethodName, "s.2.00000000-0000-0000-0000-000000000001", "", 2, status.Error(codes.FailedPrecondition, "session belongs to another home node"))
 	diag := router.Diagnostics()
 	if diag.HomeMismatchFailures != 1 || diag.LastFailureReason != string(routing.ReasonHomeMismatch) {

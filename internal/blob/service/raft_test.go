@@ -150,7 +150,7 @@ func TestBlobRaftMetadataReplicatesAndFetchesPayloadAcrossThreeNodes(t *testing.
 		}
 		groupsByNode[nodeID] = mg
 		m.EnableExperimentalRaft(mg, partitionCount)
-		m.EnableExperimentalRaftNetworking(nodeID, addrs, "", clusterID)
+		m.EnableExperimentalRaftNetworking(nodeID, addrs, clusterbackend.Client{}, clusterID)
 		for _, g := range mg.Groups() {
 			for _, router := range routers {
 				router.Register(g)
@@ -267,7 +267,7 @@ func TestBlobRaftUploadSurvivesLeaderFailover(t *testing.T) {
 		}
 		groupsByNode[nodeID] = mg
 		m.EnableExperimentalRaft(mg, partitionCount)
-		m.EnableExperimentalRaftNetworking(nodeID, addrs, "", clusterID)
+		m.EnableExperimentalRaftNetworking(nodeID, addrs, clusterbackend.Client{}, clusterID)
 		for _, g := range mg.Groups() {
 			for _, router := range routers {
 				router.Register(g)
@@ -387,7 +387,7 @@ func TestBlobRaftStateMachineFetchesMissingPayloadFromPeer(t *testing.T) {
 		t.Fatalf("init target failed: %v", result.Error)
 	}
 	target.EnableExperimentalRaft(nil, 64)
-	target.EnableExperimentalRaftNetworking(2, []string{lis.Addr().String(), ""}, "", "cluster-1")
+	target.EnableExperimentalRaftNetworking(2, []string{lis.Addr().String(), ""}, clusterbackend.Client{}, "cluster-1")
 	payload, err := jsonMarshal(blobMetaPutRecord{Meta: meta, PayloadDescriptor: descriptorFromMeta(meta)})
 	if err != nil {
 		t.Fatal(err)

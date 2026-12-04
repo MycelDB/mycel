@@ -18,6 +18,7 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ### Fixed
 
+- Multi-voter TLS deployments now verify outbound cluster peer certificates instead of dialing the shared gRPC/Raft listener in plaintext. Set `MYCELD_CLUSTER_PEER_TLS_CA_FILE` on each TLS-enabled voter; see [cluster TLS configuration](docs/operations/procedures/raft-cluster-operations.md#tls-for-cluster-peers) (#437).
 - Repository backup prechecks now wait within the configured convergence deadline for missing Raft quorum-read evidence and report the affected groups. Capture still requires fresh post-quiesce barriers and fails closed if any are unverified (#415).
 - Clustered client forwarding activates after authoritative system Raft metadata and partition startup are ready, without restarting the daemon. Lexical and hybrid search and lexical index status return `Unavailable` if they require a remote leader but cannot be routed, rather than reading the follower's local projection (#422).
 - Graceful daemon shutdown keeps Raft RPCs available briefly for in-flight graph commits and releases pending proposal waiters when their Raft group stops (#429).
