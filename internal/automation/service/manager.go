@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	automation "github.com/myceldb/mycel/internal/automation/model"
 	"github.com/myceldb/mycel/internal/automation/storage"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -78,7 +79,7 @@ type AutomationManager struct {
 	raftPartitionCount                                     uint32
 	raftLocalNode                                          consensus.NodeID
 	raftNodeAddrs                                          []string
-	raftBackendAuthToken                                   string
+	raftBackendClient                                      backend.Client
 	maxInputTokens                                         int64
 	maxOutputTokens                                        int64
 	metricsProcessed                                       int64

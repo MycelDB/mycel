@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
@@ -80,7 +81,7 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 	entered, delivered := make(chan struct{}), make(chan struct{})
 	cfg.GraphManager = &commitAwaitingRaft{Manager: cfg.GraphManager, entered: entered, delivered: delivered}
 	cfg.ClusteringServer = shutdownRaftBackend{delivered: delivered}
-	cfg.ClusterBackendAuthToken = "fixture-cluster-token"
+	cfg.BackendClient = backend.Client{AuthToken: "fixture-cluster-token"}
 	srv, stopped, err := Start(serverCtx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +169,7 @@ func TestGracefulShutdownKeepsRaftRPCsAvailableForAdmittedCommit(t *testing.T) {
 	if _, err := system.LinearizableRead(ctx); err != nil {
 		t.Fatalf("quorum read interrupted during commit drain: %v", err)
 	}
-	peerCtx := metadata.AppendToOutgoingContext(ctx, clusterBackendTokenHeader, cfg.ClusterBackendAuthToken)
+	peerCtx := metadata.AppendToOutgoingContext(ctx, clusterBackendTokenHeader, cfg.BackendClient.AuthToken)
 	if _, err := clusterpb.NewClusterBackendServiceClient(conn).DeliverRaftMessages(peerCtx, &clusterpb.DeliverRaftMessagesRequest{}); err != nil {
 		t.Fatalf("Raft RPC interrupted during commit drain: %v", err)
 	}

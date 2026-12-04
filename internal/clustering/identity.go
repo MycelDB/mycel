@@ -3,6 +3,7 @@ package clustering
 import (
 	"time"
 
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/model"
 )
 
@@ -15,7 +16,7 @@ type Options struct {
 	NodeName                 string
 	ClusterName              string
 	BackendAdvertiseAddr     string
-	BackendAuthToken         string
+	BackendClient            backend.Client
 	NodePublicKeyFingerprint string
 
 	// RaftMode makes local identity a cache of authoritative system Raft

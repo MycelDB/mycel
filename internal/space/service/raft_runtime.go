@@ -12,17 +12,17 @@ import (
 	"github.com/myceldb/mycel/internal/clustering/routing"
 )
 
-func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, localNode consensus.NodeID, nodeAddrs []string, backendAuthToken string) {
+func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, localNode consensus.NodeID, nodeAddrs []string, client backend.Client) {
 	if groups == nil || localNode == 0 {
 		return
 	}
 	m.raftGroups = groups
 	m.raftLocalNode = localNode
 	m.raftNodeAddrs = append([]string(nil), nodeAddrs...)
-	m.raftBackendAuthToken = backendAuthToken
+	m.raftBackendClient = client
 	var forwarder routing.Forwarder
 	if len(nodeAddrs) > 0 {
-		forwarder = raftSpaceForwarder{NodeAddrs: append([]string(nil), nodeAddrs...), Client: backend.Client{AuthToken: backendAuthToken}}
+		forwarder = raftSpaceForwarder{NodeAddrs: append([]string(nil), nodeAddrs...), Client: client}
 	}
 	m.partitionExec = routing.NewRaftExecutor(m.partitionCount, localNode, consensus.NewMultiGroupLeaderResolver(groups), forwarder)
 }

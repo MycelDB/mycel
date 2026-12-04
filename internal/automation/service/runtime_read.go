@@ -10,7 +10,6 @@ import (
 
 	automation "github.com/myceldb/mycel/internal/automation/model"
 	"github.com/myceldb/mycel/internal/automation/storage"
-	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/partitioning"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -170,7 +169,7 @@ func (m *AutomationManager) readAutomationRuntimePartition(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	res, err := backend.Client{AuthToken: m.raftBackendAuthToken}.ExecuteRaftAutomationRuntimeRead(ctx, m.raftNodeAddrs[idx], partitionID, payload)
+	res, err := m.raftBackendClient.ExecuteRaftAutomationRuntimeRead(ctx, m.raftNodeAddrs[idx], partitionID, payload)
 	if err != nil {
 		return err
 	}

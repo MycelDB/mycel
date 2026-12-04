@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
@@ -290,7 +291,7 @@ func (c *phaseDIntegrationCluster) waitForGraphRevision(ctx context.Context, t *
 	t.Helper()
 	leader := c.leaderForSpace(ctx, t, spaceID)
 	for _, node := range c.nodes {
-		node.graph.EnableExperimentalRaftNetworking(leader, nil, "")
+		node.graph.EnableExperimentalRaftNetworking(leader, nil, backend.Client{})
 	}
 	defer c.configureGraphLocalIDs()
 	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {

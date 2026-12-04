@@ -57,8 +57,8 @@ type BackendClientRequestRouter struct {
 
 // clusterID supplies the current, concurrency-safe forwarding identity. It
 // returns empty while configured clustering is not ready; nil disables routing.
-func NewBackendClientRequestRouter(clusterID func() string, localNode consensus.NodeID, nodeAddrs []string, authToken string) *BackendClientRequestRouter {
-	return &BackendClientRequestRouter{clusterID: clusterID, LocalNode: localNode, NodeAddrs: append([]string(nil), nodeAddrs...), Client: clusterbackend.Client{AuthToken: authToken}}
+func NewBackendClientRequestRouter(clusterID func() string, localNode consensus.NodeID, nodeAddrs []string, client clusterbackend.Client) *BackendClientRequestRouter {
+	return &BackendClientRequestRouter{clusterID: clusterID, LocalNode: localNode, NodeAddrs: append([]string(nil), nodeAddrs...), Client: client}
 }
 
 func (r *BackendClientRequestRouter) ForwardUnary(ctx context.Context, operation string, sessionID string, transactionID string, req proto.Message, res proto.Message) (bool, error) {

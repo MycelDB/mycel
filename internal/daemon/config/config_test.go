@@ -295,6 +295,48 @@ func TestLoadFromEnvSingleNodeRaftAllowsEmptyBackendAuthToken(t *testing.T) {
 	}
 }
 
+func TestLoadFromEnvClusterPeerTLS(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		env        map[string]string
+	}{
+		{"non-tls-cluster", "", nil},
+		{"tls-without-peer-trust", "multi-node Raft listener requires MYCELD_CLUSTER_PEER_TLS_CA_FILE", map[string]string{"MYCELD_TLS_CERT_FILE": "server.pem", "MYCELD_TLS_KEY_FILE": "server-key.pem"}},
+		{"peer-trust-without-listener-tls", "requires TLS on the shared daemon listener", map[string]string{"MYCELD_CLUSTER_PEER_TLS_CA_FILE": "peers.pem"}},
+		{"tls-with-peer-trust", "", map[string]string{"MYCELD_TLS_CERT_FILE": "server.pem", "MYCELD_TLS_KEY_FILE": "server-key.pem", "MYCELD_CLUSTER_PEER_TLS_CA_FILE": "peers.pem"}},
+		{"partial-client-credentials", "must be set together", map[string]string{"MYCELD_CLUSTER_PEER_TLS_CERT_FILE": "client.pem"}},
+		{"mtls-without-peer-client-cert", "required client certificates needs", map[string]string{"MYCELD_TLS_CERT_FILE": "server.pem", "MYCELD_TLS_KEY_FILE": "server-key.pem", "MYCELD_TLS_CLIENT_CA_FILE": "client-ca.pem", "MYCELD_TLS_REQUIRE_CLIENT_CERT": "true", "MYCELD_CLUSTER_PEER_TLS_CA_FILE": "peers.pem"}},
+		{"mtls-with-peer-client-cert", "", map[string]string{"MYCELD_TLS_CERT_FILE": "server.pem", "MYCELD_TLS_KEY_FILE": "server-key.pem", "MYCELD_TLS_CLIENT_CA_FILE": "client-ca.pem", "MYCELD_TLS_REQUIRE_CLIENT_CERT": "true", "MYCELD_CLUSTER_PEER_TLS_CA_FILE": "peers.pem", "MYCELD_CLUSTER_PEER_TLS_CERT_FILE": "client.pem", "MYCELD_CLUSTER_PEER_TLS_KEY_FILE": "client-key.pem"}},
+		{"single-voter-tls-without-peer-trust", "", map[string]string{"MYCELD_CLUSTER_RAFT_NODE_COUNT": "1", "MYCELD_CLUSTER_RAFT_REPLICA_FACTOR": "1", "MYCELD_CLUSTER_RAFT_NODE_ADDRS": "node1:9091", "MYCELD_TLS_CERT_FILE": "server.pem", "MYCELD_TLS_KEY_FILE": "server-key.pem"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MYCELD_DATA_DIR", t.TempDir())
+			t.Setenv("MYCELD_MODE", "mesh")
+			t.Setenv("MYCELD_CLUSTER_RAFT_NODE_COUNT", "3")
+			t.Setenv("MYCELD_CLUSTER_RAFT_REPLICA_FACTOR", "3")
+			t.Setenv("MYCELD_CLUSTER_RAFT_NODE_ADDRS", "node1:9091,node2:9091,node3:9091")
+			t.Setenv("MYCELD_CLUSTER_BACKEND_AUTH_TOKEN", "fixture")
+			for _, key := range []string{"MYCELD_TLS_CERT_FILE", "MYCELD_TLS_KEY_FILE", "MYCELD_TLS_CLIENT_CA_FILE", "MYCELD_TLS_REQUIRE_CLIENT_CERT", "MYCELD_CLUSTER_PEER_TLS_CA_FILE", "MYCELD_CLUSTER_PEER_TLS_CERT_FILE", "MYCELD_CLUSTER_PEER_TLS_KEY_FILE"} {
+				t.Setenv(key, "")
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := LoadFromEnv()
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("LoadFromEnv() error = %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil || cfg.Cluster.PeerTLSCAFile != tc.env["MYCELD_CLUSTER_PEER_TLS_CA_FILE"] ||
+				cfg.Cluster.PeerTLSCertFile != tc.env["MYCELD_CLUSTER_PEER_TLS_CERT_FILE"] || cfg.Cluster.PeerTLSKeyFile != tc.env["MYCELD_CLUSTER_PEER_TLS_KEY_FILE"] {
+				t.Fatalf("LoadFromEnv() did not accept peer TLS settings: %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadFromEnvAccessTokenTTLOverride(t *testing.T) {
 	t.Setenv("MYCELD_DATA_DIR", t.TempDir())
 	t.Setenv("MYCELD_ACCESS_TOKEN_TTL", "750ms")

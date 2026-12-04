@@ -82,10 +82,10 @@ type ClusterBackupRunStatus struct {
 	Cancel           bool
 }
 
-func (m *Module) EnableClusterBackupNetworking(localRaftNodeID uint64, raftNodeAddrs []string, backendAuthToken string) {
+func (m *Module) EnableClusterBackupNetworking(localRaftNodeID uint64, raftNodeAddrs []string, client backend.Client) {
 	m.clusterLocalRaftNode = consensus.NodeID(localRaftNodeID)
 	m.clusterNodeAddrs = append([]string(nil), raftNodeAddrs...)
-	m.clusterBackendClient = backend.Client{AuthToken: backendAuthToken}
+	m.clusterBackendClient = client
 }
 
 func (m *Module) StartClusterBackup(ctx context.Context, input StartClusterBackupInput) (ClusterBackupRunStatus, error) {

@@ -43,7 +43,7 @@ func TestStatelessSearchForwardsAfterStartupMetadataOnExistingServer(t *testing.
 			t.Fatal(err)
 		}
 		cfg.ClusteringManager, cfg.ClusteringServer = mgr, mgr.BackendService()
-		cfg.ClusterBackendAuthToken = backendToken
+		cfg.BackendClient = backend.Client{AuthToken: backendToken}
 		cfg.ClusterConfig = config.ClusterConfig{RaftLocalNodeID: int(local), RaftNodeCount: 3, RaftPartitionCount: 1, RaftReplicaFactor: 3, RaftNodeAddrs: []string{"127.0.0.1:1", "127.0.0.1:1", "127.0.0.1:1"}}
 		cfg.GraphManager = startupSearchGraph{Manager: cfg.GraphManager, local: local}
 		cfg.LexicalManager = lexical
