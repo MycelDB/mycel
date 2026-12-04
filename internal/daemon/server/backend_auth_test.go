@@ -75,6 +75,20 @@ func TestClusterBackendStreamAuthInterceptorRequiresToken(t *testing.T) {
 	}
 }
 
+func TestForwardCreateBlobNodeRequiresConfiguredBackendToken(t *testing.T) {
+	info := &grpc.StreamServerInfo{FullMethod: clusterpb.ClusterBackendService_ForwardCreateBlobNode_FullMethodName}
+	for _, token := range []string{"", "fixture-token"} {
+		called := false
+		err := clusterBackendStreamAuthInterceptor(token)(nil, backendAuthTestServerStream{}, info, func(any, grpc.ServerStream) error {
+			called = true
+			return nil
+		})
+		if called || status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("blob stream without authentication dispatched=%v error=%v", called, err)
+		}
+	}
+}
+
 func TestClusterBackendUnaryAuthInterceptorNoTokenConfiguredAllows(t *testing.T) {
 	interceptor := clusterBackendUnaryAuthInterceptor("")
 	info := &grpc.UnaryServerInfo{FullMethod: clusterpb.ClusterBackendService_GetClusterView_FullMethodName}
