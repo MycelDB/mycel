@@ -44,6 +44,20 @@ func (s RaftStateMachine) ApplyCommand(ctx context.Context, apply consensus.Appl
 
 func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup) { m.raftGroups = groups }
 
+func (m *Module) EnsureLinearizableRead(ctx context.Context) error {
+	if m.raftGroups == nil {
+		return nil
+	}
+	group, ok := m.raftGroups.Group(consensus.SystemGroupID)
+	if !ok || group == nil || group.Leader() == 0 {
+		return fmt.Errorf("principal authorization system group is unavailable")
+	}
+	if _, err := group.LinearizableRead(ctx); err != nil {
+		return fmt.Errorf("principal authorization linearizable read is unavailable: %w", err)
+	}
+	return nil
+}
+
 func (m *Module) commitPrincipalPutRaft(ctx context.Context, principal Principal, prefix string) (Principal, error) {
 	cmd, err := m.buildPrincipalPutRaftCommand(principal, prefix+"-"+uuid.NewString())
 	if err != nil {

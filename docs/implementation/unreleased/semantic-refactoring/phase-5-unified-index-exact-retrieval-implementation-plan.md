@@ -51,11 +51,8 @@ schema, catalog, inference, embedding, snapshot and compatibility behavior.
 - `internal/search/reference` contains exact numerical, coverage-policy and GQL
   retrieval fixtures that remain permanent references.
 
-### Missing Phase 5 functionality
+### Remaining Phase 5 functionality
 
-- No source protobufs or generated bindings exist for index lifecycle, retrieval
-  policies, exact retrieval or retrieval maintenance.
-- No authoritative logical index/security-population catalog exists.
 - `internal/projection` has generic control primitives but no vector-index
   materializer or shared storage-maintenance scheduler.
 - No Flat index generation format, generation manifest, online build/catch-up or
@@ -131,8 +128,9 @@ one stable service family, but the daemon registers only operations that are
 fully functional. `ExecuteSearchProfile` and `ExplainSearchProfile` are not
 advertised in Phase 5.
 
-Implementation status: source contracts complete at `mycel-api` Phase 5 contract
-revision; generated binding alignment is part of this tranche before approval.
+Implementation status: complete. Source contracts are published at `mycel-api`
+`406f5eabe899ca7918fb4f455a9278ff6c7bfbe9`; daemon, Go SDK and Rust SDK
+generated bindings are aligned and validated.
 
 ### Tranche 5B — Authoritative index and security-population catalog
 
@@ -164,6 +162,22 @@ Implement:
 Activation remains impossible until Tranche 5D proves one compatible READY
 local generation for every existing non-empty logical partition. Rejected or
 stale catalog commands consume no revision.
+
+Implementation status: complete. `internal/index/model` and
+`internal/index/service` now provide stable logical/local identities, canonical
+fingerprints, opaque etags, lifecycle validation, exact principal-scoped replay,
+immutable definition/type resolution, homogeneous population classification and
+fail-closed fine-grained policy handling. The complete catalog aggregate is
+persisted through the existing authoritative domain-schema family with a
+versioned `index.catalog.change.v1` ChangeBatch, optimistic domain/catalog
+preconditions, historical reads, restart and graph snapshot/restore coverage.
+Ordinary grant/revocation changes authorization evidence without changing the
+physical population contract. Unknown ChangeBatch versions/operations, corrupt
+catalog values, stale etags and mixed/fine-grained populations fail closed.
+Runtime construction is all-or-nothing through the internal Phase 5 index-catalog
+holder; public API registration remains deferred to Tranche 5G. Validation passed
+with serial `GOWORK=off make test` and focused index, identity, graph, schema and
+daemon-app suites. Tranche 5C is next.
 
 ### Tranche 5C — Shared maintenance scheduler and Flat generation storage
 

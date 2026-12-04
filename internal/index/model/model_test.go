@@ -1,0 +1,151 @@
+package model
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+)
+
+func TestStructuralFingerprintCanonicalizesSetLikeConfiguration(t *testing.T) {
+	version := validVersion(t)
+	left, err := StructuralFingerprint(version)
+	if err != nil {
+		t.Fatalf("StructuralFingerprint() error = %v", err)
+	}
+	version.Membership.EmbeddingDefinitionVersionIDs = []string{version.Membership.EmbeddingDefinitionVersionIDs[1], version.Membership.EmbeddingDefinitionVersionIDs[0], version.Membership.EmbeddingDefinitionVersionIDs[0]}
+	version.VectorConfiguration.PermittedAlgorithms = []Algorithm{AlgorithmFlat, AlgorithmFlat}
+	right, err := StructuralFingerprint(version)
+	if err != nil {
+		t.Fatalf("StructuralFingerprint(reordered) error = %v", err)
+	}
+	if left != right {
+		t.Fatalf("fingerprints differ: %q != %q", left, right)
+	}
+	version.VectorConfiguration.Metric = MetricSquaredL2
+	changed, err := StructuralFingerprint(version)
+	if err != nil {
+		t.Fatalf("StructuralFingerprint(changed) error = %v", err)
+	}
+	if changed == left {
+		t.Fatal("metric change did not change structural fingerprint")
+	}
+}
+
+func TestVersionValidateRejectsUnsupportedAlgorithmsAndFingerprintMismatch(t *testing.T) {
+	version := validVersion(t)
+	if err := version.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	version.VectorConfiguration.PermittedAlgorithms = []Algorithm{AlgorithmHNSW}
+	if err := version.Validate(); err == nil {
+		t.Fatal("Validate() accepted HNSW in Phase 5")
+	}
+	version = validVersion(t)
+	version.StructuralFingerprint = digestOf("wrong")
+	if err := version.Validate(); err == nil {
+		t.Fatal("Validate() accepted a mismatched structural fingerprint")
+	}
+}
+
+func TestValidateCatalogChecksActivePointerAndPopulationBinding(t *testing.T) {
+	version := validVersion(t)
+	index := Index{
+		ID: version.IndexID, SpaceID: version.SpaceID, DomainID: version.DomainID, Key: "primary", DisplayName: "Primary",
+		Kind: KindVector, ActiveVersionID: version.ID, Revision: 7, CreateTime: version.CreateTime, UpdateTime: version.UpdateTime,
+	}
+	index.ETag, _ = IndexETag(index)
+	populationVersion := SecurityPopulationVersion{
+		ID: version.SecurityPopulation.SecurityPopulationVersionID, SecurityPopulationID: version.SecurityPopulation.SecurityPopulationID,
+		Version: 1, SpaceID: version.SpaceID, DomainID: version.DomainID, Class: SecurityPopulationHomogeneous,
+		MembershipPolicyFingerprint: version.SecurityPopulation.MembershipPolicyFingerprint,
+		Revision:                    5, CreateTime: version.CreateTime,
+	}
+	population := SecurityPopulation{
+		ID: populationVersion.SecurityPopulationID, SpaceID: version.SpaceID, DomainID: version.DomainID,
+		CurrentVersionID: populationVersion.ID, Revision: 5, CreateTime: version.CreateTime, UpdateTime: version.UpdateTime,
+	}
+	if err := ValidateCatalog(
+		map[IndexID]Index{index.ID: index},
+		map[IndexVersionID]Version{version.ID: version},
+		map[SecurityPopulationID]SecurityPopulation{population.ID: population},
+		map[SecurityPopulationVersionID]SecurityPopulationVersion{populationVersion.ID: populationVersion},
+		map[OperationID]OperationIntent{}, map[string]IdempotencyRecord{},
+	); err != nil {
+		t.Fatalf("ValidateCatalog() error = %v", err)
+	}
+	version.SecurityPopulation.MembershipPolicyFingerprint = digestOf("other")
+	version.StructuralFingerprint, _ = StructuralFingerprint(version)
+	version.ETag, _ = VersionETag(version)
+	if err := ValidateCatalog(
+		map[IndexID]Index{index.ID: index},
+		map[IndexVersionID]Version{version.ID: version},
+		map[SecurityPopulationID]SecurityPopulation{population.ID: population},
+		map[SecurityPopulationVersionID]SecurityPopulationVersion{populationVersion.ID: populationVersion},
+		map[OperationID]OperationIntent{}, map[string]IdempotencyRecord{},
+	); err == nil {
+		t.Fatal("ValidateCatalog() accepted a mismatched population binding")
+	}
+}
+
+func TestLifecycleTransitionsAreClosed(t *testing.T) {
+	allowed := [][2]VersionLifecycle{
+		{VersionLifecyclePreparing, VersionLifecycleActive},
+		{VersionLifecycleActive, VersionLifecycleDeprecated},
+		{VersionLifecycleDeprecated, VersionLifecycleActive},
+		{VersionLifecycleDeprecated, VersionLifecycleRetired},
+		{VersionLifecycleRetired, VersionLifecycleDeleted},
+	}
+	for _, transition := range allowed {
+		if err := ValidateLifecycleTransition(transition[0], transition[1]); err != nil {
+			t.Fatalf("ValidateLifecycleTransition(%s, %s) error = %v", transition[0], transition[1], err)
+		}
+	}
+	if err := ValidateLifecycleTransition(VersionLifecycleActive, VersionLifecycleRetired); err == nil {
+		t.Fatal("active version retired without deprecation")
+	}
+	if err := ValidateLifecycleTransition(VersionLifecycleRetired, VersionLifecycleActive); err == nil {
+		t.Fatal("retired version reactivated")
+	}
+}
+
+func validVersion(t *testing.T) Version {
+	t.Helper()
+	now := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	version := Version{
+		ID: IndexVersionID(uuid.NewString()), IndexID: IndexID(uuid.NewString()), Version: 1,
+		SpaceID: "space-a", DomainID: uuid.NewString(), Kind: KindVector,
+		Membership:   MembershipDefinition{EmbeddingDefinitionVersionIDs: []string{uuid.NewString(), uuid.NewString()}},
+		Partitioning: PartitionDefinition{Mode: PartitionModeSingle, MissingValuePolicy: MissingPartitionValueReject},
+		VectorConfiguration: VectorConfiguration{
+			EmbeddingTypeID: uuid.NewString(), EmbeddingTypeFingerprint: digestOf("type"), Metric: MetricCosine,
+			PermittedAlgorithms: []Algorithm{AlgorithmFlat},
+		},
+		SecurityPopulation: SecurityPopulationBinding{
+			SecurityPopulationID: SecurityPopulationID(uuid.NewString()), SecurityPopulationVersionID: SecurityPopulationVersionID(uuid.NewString()),
+			MembershipPolicyFingerprint: digestOf("policy"),
+		},
+		ResolvedDependencies: []catalogmodel.ResolvedDependency{{
+			Identity:              catalogmodel.ResourceIdentity{ResourceType: "embedding_definition", ResourceID: uuid.NewString(), VersionID: uuid.NewString()},
+			StructuralFingerprint: digestOf("dependency"), DependencyKind: "INDEX_MEMBERSHIP",
+		}},
+		Lifecycle: VersionLifecycleActive, Readiness: catalogmodel.ReadinessReady, ActivationRevision: 7,
+		Revision: 7, CreateTime: now, UpdateTime: now,
+	}
+	var err error
+	version.StructuralFingerprint, err = StructuralFingerprint(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version.ETag, err = VersionETag(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return version
+}
+
+func digestOf(value string) string {
+	digest, _ := RequestDigest(value)
+	return digest
+}

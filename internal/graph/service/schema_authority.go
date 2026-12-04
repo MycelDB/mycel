@@ -75,6 +75,18 @@ func (m *Module) EnsureLinearizableDomainSchemaRead(ctx context.Context, spaceID
 // and its logical ChangeBatch through the same direct, WAL, or Raft graph-domain
 // transaction path used by graph mutations.
 func (m *Module) CommitDomainSchemaTransaction(ctx context.Context, spaceID string, value schemamodel.DomainSchema, deleteSchema bool, expectedDomainRevision uint64, expectedCatalogRevision *uint64, commandID string) (uint64, error) {
+	return m.commitDomainSchemaTransaction(ctx, spaceID, value, deleteSchema, expectedDomainRevision, expectedCatalogRevision, commandID, "", nil)
+}
+
+// CommitDomainSchemaTransactionWithChangeBatch commits the complete catalog
+// aggregate with one caller-supplied, validated logical ChangeBatch. It is used
+// by catalog authorities whose local maintenance workers need an exact logical
+// intent stream without exposing physical artifact details.
+func (m *Module) CommitDomainSchemaTransactionWithChangeBatch(ctx context.Context, spaceID string, value schemamodel.DomainSchema, deleteSchema bool, expectedDomainRevision uint64, expectedCatalogRevision *uint64, commandID, changeBatchKind string, changeBatchPayload []byte) (uint64, error) {
+	return m.commitDomainSchemaTransaction(ctx, spaceID, value, deleteSchema, expectedDomainRevision, expectedCatalogRevision, commandID, changeBatchKind, changeBatchPayload)
+}
+
+func (m *Module) commitDomainSchemaTransaction(ctx context.Context, spaceID string, value schemamodel.DomainSchema, deleteSchema bool, expectedDomainRevision uint64, expectedCatalogRevision *uint64, commandID, changeBatchKind string, changeBatchPayload []byte) (uint64, error) {
 	spaceID = strings.TrimSpace(spaceID)
 	commandID = strings.TrimSpace(commandID)
 	if spaceID == "" || commandID == "" || value.DomainID == uuid.Nil {
@@ -101,11 +113,16 @@ func (m *Module) CommitDomainSchemaTransaction(ctx context.Context, spaceID stri
 		RevisionFences:          []graphstorage.RevisionFence{{Kind: "domain", ID: value.DomainID, Revision: expectedDomainRevision}},
 		DeleteDomainSchema:      deleteSchema,
 		ExpectedCatalogRevision: cloneUint64Pointer(expectedCatalogRevision),
+		ChangeBatchKind:         strings.TrimSpace(changeBatchKind),
+		ChangeBatchPayload:      append([]byte(nil), changeBatchPayload...),
 		OperationCount:          1,
 	}
 	if !deleteSchema {
 		cloned := value
 		record.DomainSchema = &cloned
+	}
+	if err := validateCustomChangeBatch(record); err != nil {
+		return 0, err
 	}
 	if err := m.checkGraphCommitRecordBytes(record); err != nil {
 		return 0, err

@@ -392,6 +392,11 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		_ = rt.Close()
 		return nil, fmt.Errorf("configure phase 4 embedding and derived data services: %w", err)
 	}
+	phase5Services, err := newPhase5IndexServices(graphService, catalogService, principalService)
+	if err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("configure phase 5 index catalog service: %w", err)
+	}
 	backfillLeaders := schemaBackfillLeaderGate{graph: graphService}
 	embeddingBackfills := &schemaBackfillEmbeddingExecutor{derived: phase4Services.derived, embeddings: phase4Services.embeddings, inference: inferenceService, actions: schemaService, spaces: spaceService, leaders: backfillLeaders}
 	schemaBackfillWorker := schemaservice.NewSchemaBackfillWorker(schemaservice.SchemaBackfillWorkerConfig{Enabled: true, Interval: 5 * time.Second, LeaseDuration: 30 * time.Second, RetryDelay: 30 * time.Second, BatchSize: 100, WorkerID: identity.NodeID}, schemaService, schemaBackfillScopeLister{spaces: spaceService}, backfillLeaders, schemaBackfillExecutor{graph: schemaBackfillGraphExecutor{graph: graphService}, embedding: embeddingBackfills})
@@ -473,7 +478,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			return artifacts, nil
 		})
 	}
-	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService, phase4Services, catalogClaimReconciler, inferenceAttemptReconciler, schemaBackfillWorker}); err != nil {
+	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService, phase4Services, phase5Services, catalogClaimReconciler, inferenceAttemptReconciler, schemaBackfillWorker}); err != nil {
 		_ = rt.Close()
 		return nil, err
 	}

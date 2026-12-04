@@ -61,6 +61,8 @@ type graphCommitRecord struct {
 	DomainSchema              *schemamodel.DomainSchema           `json:"domain_schema,omitempty"`
 	DeleteDomainSchema        bool                                `json:"delete_domain_schema,omitempty"`
 	ExpectedCatalogRevision   *uint64                             `json:"expected_catalog_revision,omitempty"`
+	ChangeBatchKind           string                              `json:"change_batch_kind,omitempty"`
+	ChangeBatchPayload        []byte                              `json:"change_batch_payload,omitempty"`
 	EmbeddingSet              *embeddingmodel.Set                 `json:"embedding_set,omitempty"`
 	EmbeddingSets             []graphstorage.EmbeddingSetMutation `json:"embedding_sets,omitempty"`
 	EmbeddingBatch            *embeddingmodel.Batch               `json:"embedding_batch,omitempty"`
@@ -102,6 +104,30 @@ func sortedDerivedPublications(values map[string]derived.DerivedState) []derived
 		out = append(out, state)
 	}
 	return out
+}
+
+func validateCustomChangeBatch(payload graphCommitRecord) error {
+	kind := strings.TrimSpace(payload.ChangeBatchKind)
+	if kind == "" {
+		if len(payload.ChangeBatchPayload) != 0 {
+			return fmt.Errorf("graph change batch payload requires a kind")
+		}
+		return nil
+	}
+	if kind != graphstorage.ChangeBatchKindIndexCatalog {
+		return fmt.Errorf("unsupported graph change batch kind %q", kind)
+	}
+	if payload.DomainSchema == nil || payload.DeleteDomainSchema || len(payload.PutNodes) != 0 || len(payload.NodePatches) != 0 || len(payload.DeleteNodeIDs) != 0 || len(payload.PutEdges) != 0 || len(payload.DeleteEdgeIDs) != 0 || recordHasEmbeddingMutation(payload) {
+		return fmt.Errorf("index catalog change batch requires one schema/catalog-only mutation")
+	}
+	var batch graphstorage.IndexCatalogChangeBatch
+	if len(payload.ChangeBatchPayload) == 0 || json.Unmarshal(payload.ChangeBatchPayload, &batch) != nil {
+		return fmt.Errorf("index catalog change batch payload must be valid JSON")
+	}
+	if _, err := graphstorage.EncodeIndexCatalogChangeBatch(batch); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *Module) applyGraphCommit(ctx context.Context, rec wal.Record) error {
@@ -192,6 +218,9 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 	if err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, mapDependencyError(err)
 	}
+	if err := validateCustomChangeBatch(payload); err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
 	event, usageChanges, err := m.graphChangeEventFromRaftRecord(ctx, payload, payload.CommandID)
 	if err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, err
@@ -202,7 +231,10 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 	event.DependencyPublications = append([]derived.DerivedState(nil), payload.DependencyPublications...)
 	event.SecurityMutations = append([]derived.SecurityOverlayMutation(nil), payload.SecurityMutations...)
 	changeBatch := graphstorage.ChangeBatchInput{Kind: graphstorage.ChangeBatchKindGraph}
-	if recordHasEmbeddingMutation(payload) {
+	if strings.TrimSpace(payload.ChangeBatchKind) != "" {
+		changeBatch.Kind = strings.TrimSpace(payload.ChangeBatchKind)
+		changeBatch.Payload = append([]byte(nil), payload.ChangeBatchPayload...)
+	} else if recordHasEmbeddingMutation(payload) {
 		changeBatch.Kind = graphstorage.ChangeBatchKindEmbedding
 		changeBatch.Payload, err = embeddingChangeBatchPayload(payload)
 	} else {

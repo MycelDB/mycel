@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	definition "github.com/myceldb/mycel/internal/embedding/definition"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
 )
 
 // Validate checks schema self-consistency.
@@ -23,6 +24,9 @@ func Validate(s DomainSchema) error {
 		return err
 	}
 	if err := validateSchemaBackfillActions(s.Catalog.BackfillActions); err != nil {
+		return err
+	}
+	if err := indexmodel.ValidateCatalog(s.Catalog.Indexes, s.Catalog.IndexVersions, s.Catalog.SecurityPopulations, s.Catalog.SecurityPopulationVersions, s.Catalog.IndexOperations, s.Catalog.IndexIdempotency); err != nil {
 		return err
 	}
 	nodeTypes := map[string]NodeType{}

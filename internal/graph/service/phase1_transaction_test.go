@@ -138,6 +138,8 @@ func TestDirectWALAndRaftSchemaCatalogCommitsProduceEquivalentAuthoritativeState
 		RevisionFences:          []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 0}},
 		DomainSchema:            &value,
 		ExpectedCatalogRevision: &expectedCatalogRevision,
+		ChangeBatchKind:         graphstorage.ChangeBatchKindIndexCatalog,
+		ChangeBatchPayload:      []byte(`{"version":1,"operation":"CREATE_INDEX","revision":1,"result_kind":"INDEX","result_id":"fixture"}`),
 		OperationCount:          1,
 	}
 
@@ -175,6 +177,9 @@ func TestDirectWALAndRaftSchemaCatalogCommitsProduceEquivalentAuthoritativeState
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(batches) != 1 || batches[0].Kind != graphstorage.ChangeBatchKindIndexCatalog || string(batches[0].Payload) != string(record.ChangeBatchPayload) {
+			t.Fatalf("index catalog change batches = %#v", batches)
+		}
 		transactions, err := store.TransactionSnapshots(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -200,6 +205,20 @@ func TestDirectWALAndRaftSchemaCatalogCommitsProduceEquivalentAuthoritativeState
 	}
 }
 
+func TestCustomChangeBatchValidationFailsClosed(t *testing.T) {
+	domainID := domaingraph.DomainID(uuid.New())
+	schema := schemamodel.DomainSchema{DomainID: domainID, Name: "documents", Mode: schemamodel.SchemaModeStrict}
+	if err := validateCustomChangeBatch(graphCommitRecord{DomainSchema: &schema, ChangeBatchKind: "unknown.catalog.v1", ChangeBatchPayload: []byte(`{}`)}); err == nil {
+		t.Fatal("unknown custom change batch kind was accepted")
+	}
+	if err := validateCustomChangeBatch(graphCommitRecord{DomainSchema: &schema, ChangeBatchKind: graphstorage.ChangeBatchKindIndexCatalog, ChangeBatchPayload: []byte(`not-json`)}); err == nil {
+		t.Fatal("corrupt index catalog change batch was accepted")
+	}
+	if err := validateCustomChangeBatch(graphCommitRecord{DomainSchema: &schema, PutNodes: []domaingraph.Node{{ID: uuid.New(), DomainID: domainID}}, ChangeBatchKind: graphstorage.ChangeBatchKindIndexCatalog, ChangeBatchPayload: []byte(`{}`)}); err == nil {
+		t.Fatal("index catalog change batch with graph mutations was accepted")
+	}
+}
+
 func TestGraphSnapshotPreservesAuthoritativeSchemaCatalogWatermark(t *testing.T) {
 	ctx := context.Background()
 	partitionCount := uint32(64)
@@ -219,7 +238,7 @@ func TestGraphSnapshotPreservesAuthoritativeSchemaCatalogWatermark(t *testing.T)
 	second := first
 	second.Name = "documents-v2"
 	second.Catalog.Revision = 2
-	secondRecord := graphCommitRecord{SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: 1, DomainSchema: &second, RevisionFences: []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 1}}, OperationCount: 1}
+	secondRecord := graphCommitRecord{SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: 1, DomainSchema: &second, RevisionFences: []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 1}}, ChangeBatchKind: graphstorage.ChangeBatchKindIndexCatalog, ChangeBatchPayload: []byte(`{"version":1,"operation":"CREATE_INDEX_VERSION","revision":2,"result_kind":"INDEX_VERSION","result_id":"fixture"}`), OperationCount: 1}
 	secondCommand, err := module.buildGraphCommitRaftCommand(secondRecord, partitionCount, "schema-snapshot-v2")
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +272,13 @@ func TestGraphSnapshotPreservesAuthoritativeSchemaCatalogWatermark(t *testing.T)
 	}
 	if len(versions) != 2 || versions[0].Revision != 1 || versions[1].Revision != 2 {
 		t.Fatalf("restored schema versions=%+v", versions)
+	}
+	batches, err := store.CommittedChangeBatches(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 2 || batches[1].Kind != graphstorage.ChangeBatchKindIndexCatalog || string(batches[1].Payload) != string(secondRecord.ChangeBatchPayload) {
+		t.Fatalf("restored index catalog change batch=%#v", batches)
 	}
 }
 

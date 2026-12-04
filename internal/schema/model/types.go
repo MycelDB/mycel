@@ -8,6 +8,7 @@ import (
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	graph "github.com/myceldb/mycel/internal/graph/model"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 )
 
@@ -76,11 +77,17 @@ type DomainCatalog struct {
 	AppliedSchemaPlans          map[string]AppliedSchemaPlan
 	BackfillActions             map[string]SchemaBackfillAction
 	ClaimTombstones             map[string]catalogmodel.LocalClaimTombstone
+	Indexes                     map[indexmodel.IndexID]indexmodel.Index
+	IndexVersions               map[indexmodel.IndexVersionID]indexmodel.Version
+	SecurityPopulations         map[indexmodel.SecurityPopulationID]indexmodel.SecurityPopulation
+	SecurityPopulationVersions  map[indexmodel.SecurityPopulationVersionID]indexmodel.SecurityPopulationVersion
+	IndexOperations             map[indexmodel.OperationID]indexmodel.OperationIntent
+	IndexIdempotency            map[string]indexmodel.IdempotencyRecord
 	Idempotency                 map[string]string
 }
 
 func (c DomainCatalog) Empty() bool {
-	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.BackfillActions) == 0 && len(c.ClaimTombstones) == 0 && len(c.Idempotency) == 0
+	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.BackfillActions) == 0 && len(c.ClaimTombstones) == 0 && len(c.Indexes) == 0 && len(c.IndexVersions) == 0 && len(c.SecurityPopulations) == 0 && len(c.SecurityPopulationVersions) == 0 && len(c.IndexOperations) == 0 && len(c.IndexIdempotency) == 0 && len(c.Idempotency) == 0
 }
 
 func (c DomainCatalog) Normalize() DomainCatalog {
@@ -122,6 +129,24 @@ func (c DomainCatalog) Normalize() DomainCatalog {
 	}
 	if c.ClaimTombstones == nil {
 		c.ClaimTombstones = map[string]catalogmodel.LocalClaimTombstone{}
+	}
+	if c.Indexes == nil {
+		c.Indexes = map[indexmodel.IndexID]indexmodel.Index{}
+	}
+	if c.IndexVersions == nil {
+		c.IndexVersions = map[indexmodel.IndexVersionID]indexmodel.Version{}
+	}
+	if c.SecurityPopulations == nil {
+		c.SecurityPopulations = map[indexmodel.SecurityPopulationID]indexmodel.SecurityPopulation{}
+	}
+	if c.SecurityPopulationVersions == nil {
+		c.SecurityPopulationVersions = map[indexmodel.SecurityPopulationVersionID]indexmodel.SecurityPopulationVersion{}
+	}
+	if c.IndexOperations == nil {
+		c.IndexOperations = map[indexmodel.OperationID]indexmodel.OperationIntent{}
+	}
+	if c.IndexIdempotency == nil {
+		c.IndexIdempotency = map[string]indexmodel.IdempotencyRecord{}
 	}
 	if c.Idempotency == nil {
 		c.Idempotency = map[string]string{}

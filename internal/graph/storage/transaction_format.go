@@ -24,6 +24,11 @@ const ChangeBatchKindGraph = "graph.change.v1"
 // Payloads never include raw vectors or replica-local physical locations.
 const ChangeBatchKindEmbedding = "embedding.change.v1"
 
+// ChangeBatchKindIndexCatalog identifies authoritative logical index catalog
+// changes. Payloads contain logical identities only and never physical paths,
+// vector bytes, source values, or authorization policy contents.
+const ChangeBatchKindIndexCatalog = "index.catalog.change.v1"
+
 var preparedRecordMagic = []byte("KPREP1\n")
 
 // FamilyKind identifies one authoritative record family participating in a
@@ -48,6 +53,25 @@ const (
 type ChangeBatchInput struct {
 	Kind    string
 	Payload []byte
+}
+
+// IndexCatalogChangeBatch is the bounded logical intent persisted for one
+// authoritative index-catalog mutation. It intentionally excludes physical
+// generation locations, policy contents, source values, and vectors.
+type IndexCatalogChangeBatch struct {
+	Version           uint32 `json:"version"`
+	Operation         string `json:"operation"`
+	Revision          uint64 `json:"revision"`
+	ResultKind        string `json:"result_kind"`
+	ResultID          string `json:"result_id"`
+	SecondaryResultID string `json:"secondary_result_id,omitempty"`
+}
+
+func EncodeIndexCatalogChangeBatch(batch IndexCatalogChangeBatch) ([]byte, error) {
+	if err := validateIndexCatalogChangeBatch(batch); err != nil {
+		return nil, err
+	}
+	return json.Marshal(batch)
 }
 
 // CommittedChangeBatch is a logical journal record made visible by one
@@ -180,6 +204,9 @@ func encodeChangeBatchRecord(revision uint64, transactionID uuid.UUID, commandID
 	if kind == "" {
 		kind = ChangeBatchKindGraph
 	}
+	if err := validateChangeBatchKind(kind, input.Payload); err != nil {
+		return nil, CommittedChangeBatch{}, err
+	}
 	record := changeBatchRecord{
 		Version:       changeBatchRecordVersion,
 		Revision:      revision,
@@ -220,6 +247,9 @@ func ValidateTransactionSnapshot(snapshot TransactionSnapshot) error {
 	if batch.Version != changeBatchRecordVersion || batch.Revision == 0 || batch.TransactionID == uuid.Nil || strings.TrimSpace(batch.CommandID) == "" || strings.TrimSpace(batch.Kind) == "" || batch.PayloadSHA256 != sha256Hex(batch.Payload) {
 		return fmt.Errorf("%w: invalid snapshot change batch", ErrInvalidRecord)
 	}
+	if err := validateChangeBatchKind(batch.Kind, batch.Payload); err != nil {
+		return err
+	}
 	if batch.Revision != snapshot.Commit.Revision || batch.TransactionID.String() != snapshot.Commit.TransactionID || batch.CommandID != snapshot.Commit.CommandID {
 		return fmt.Errorf("%w: snapshot transaction identity mismatch", ErrInvalidRecord)
 	}
@@ -240,6 +270,9 @@ func decodeChangeBatchRecord(payload []byte) (CommittedChangeBatch, error) {
 	}
 	if strings.TrimSpace(record.CommandID) == "" || strings.TrimSpace(record.Kind) == "" || record.PayloadSHA256 != sha256Hex(record.Payload) {
 		return CommittedChangeBatch{}, fmt.Errorf("%w: invalid change batch identity or checksum", ErrInvalidRecord)
+	}
+	if err := validateChangeBatchKind(record.Kind, record.Payload); err != nil {
+		return CommittedChangeBatch{}, err
 	}
 	return CommittedChangeBatch{Version: record.Version, Revision: record.Revision, TransactionID: transactionID, CommandID: record.CommandID, Kind: record.Kind, Payload: append([]byte(nil), record.Payload...), PayloadSHA256: record.PayloadSHA256}, nil
 }
@@ -320,6 +353,33 @@ func validateTransactionCommit(record TransactionCommitRecord) error {
 
 func samePreparedRecordReference(left, right PreparedRecordReference) bool {
 	return left.Family == right.Family && left.RecordKind == right.RecordKind && left.Ordinal == right.Ordinal && left.EntityID == right.EntityID && left.Location == right.Location && left.PayloadLength == right.PayloadLength && left.PayloadSHA256 == right.PayloadSHA256
+}
+
+func validateChangeBatchKind(kind string, payload []byte) error {
+	switch strings.TrimSpace(kind) {
+	case ChangeBatchKindGraph, ChangeBatchKindEmbedding:
+		return nil
+	case ChangeBatchKindIndexCatalog:
+		var batch IndexCatalogChangeBatch
+		if len(payload) == 0 || json.Unmarshal(payload, &batch) != nil {
+			return fmt.Errorf("%w: invalid index catalog change batch payload", ErrInvalidRecord)
+		}
+		return validateIndexCatalogChangeBatch(batch)
+	default:
+		return fmt.Errorf("%w: unsupported change batch kind %q", ErrUnsupported, kind)
+	}
+}
+
+func validateIndexCatalogChangeBatch(batch IndexCatalogChangeBatch) error {
+	if batch.Version != 1 || batch.Revision == 0 || strings.TrimSpace(batch.ResultKind) == "" || strings.TrimSpace(batch.ResultID) == "" {
+		return fmt.Errorf("%w: incomplete index catalog change batch", ErrInvalidRecord)
+	}
+	switch strings.TrimSpace(batch.Operation) {
+	case "CREATE_INDEX", "CREATE_INDEX_VERSION", "ACTIVATE_INDEX_VERSION", "REACTIVATE_INDEX_VERSION", "DEPRECATE_INDEX_VERSION", "RETIRE_INDEX_VERSION", "DELETE_INDEX":
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported index catalog operation %q", ErrUnsupported, batch.Operation)
+	}
 }
 
 func sha256Hex(payload []byte) string {
