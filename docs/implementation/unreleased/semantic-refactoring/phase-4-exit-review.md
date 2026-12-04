@@ -113,9 +113,9 @@ not implied by this approval.
 | Repository | Revision |
 |---|---|
 | `mycel-api` | `ac3506c60c60ef0f461fc1a32c08bb8bfc10e270` |
-| `mycel` | `045d6cd427935daa6a410924c4a708b9e61be460` |
+| `mycel` | `89b33c21f81c1fc67a77d2363a5313aa688a540d` |
 | `mycel-go-sdk` | `88dcc4b66241a02cef0b8a637e729b758c6af468` |
-| `mycel-rust-sdk` | `630d3fd2c88f18e3cb6bae1975a60073d2a941e9` |
+| `mycel-rust-sdk` | `5c9c1a7bdb3f252d85cc6dc0b1dbc2ee9c4a298a` |
 | `mycel-console` | `ad10820cbc72dfd39853bfb922b90f483a147629` |
 | `mycel-lab` | `5b03f1eaa8fe3b6d42d4c3542e1d3339a5a902cd` |
 
@@ -124,7 +124,9 @@ Before exit, `refactor_semantic` was synchronized with the latest
 incorporated verified TLS for outbound cluster peer RPCs while retaining Phase 4
 service registration, catalog Raft state, 16 MiB public gRPC vector transport
 limits and shared peer-client authentication/TLS policy. Serial authoritative
-Mycel validation passed after conflict resolution.
+Mycel validation passed after conflict resolution. The Rust SDK submodule was
+then aligned to the final Phase 4 API revision; regeneration produced no binding
+drift because the final API change added structured error-registry entries only.
 
 ## Validation
 
@@ -178,10 +180,10 @@ GOWORK=off go run ./cmd/mycel-lab phase4 run-all \
 
 | Scenario | Checks | Result | Report SHA-256 |
 |---|---:|---:|---|
-| `SR-EMBEDDING-LIFECYCLE-001` | 6 | passed | `sha256:d91935d8ab4f1a19d63037e33d25d594745866212f1631f7bfb8da1ff6dc8db2` |
-| `SR-EMBEDDING-RECOVERY-001` | 5 | passed | `sha256:56660b143c6f18ed4afb05f2a797e48d2195750ac4dbc94c1e814248a2b7d214` |
-| `SR-EMBEDDING-SNAPSHOT-001` | 6 | passed | `sha256:ea08a721c8d0e8e601db3c46c1d7586b19a602fd6594418b4b6765589a8ab666` |
-| `SR-EMBEDDING-CLIENTS-001` | 7 | passed | `sha256:10aa008f824826791767e7663ac9b233acd4dc85f9b7c1848dd5090f58ce12cd` |
+| `SR-EMBEDDING-LIFECYCLE-001` | 6 | passed | `sha256:41e1ec8a27cfced2c0a0a293827bbe00ef6b26f657c7bf854b72a90aa43d7713` |
+| `SR-EMBEDDING-RECOVERY-001` | 5 | passed | `sha256:da2c8024015ccd6b1dead7d8d1a10ce2bdbc56b6386c6d39d27267ec0b53981e` |
+| `SR-EMBEDDING-SNAPSHOT-001` | 6 | passed | `sha256:51c030ca2587b3608f3110a94c3c112a9023eae20142612e19e8cd466d99a34d` |
+| `SR-EMBEDDING-CLIENTS-001` | 7 | passed | `sha256:149d8517b1aa25c48820418c6eda1b6ff1a43e804fb57abc2dd8e9f28d4faa64` |
 
 Every report recorded clean and stable source, complete checks, successful
 redaction, bounded logs and no created environment or image provenance
