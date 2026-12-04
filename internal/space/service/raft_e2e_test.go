@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	config "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	daemonruntime "github.com/myceldb/mycel/internal/runtime/runtimetest"
@@ -26,7 +27,7 @@ func TestModuleCreateSpaceWithResultUsesRaftProposalWhenEnabled(t *testing.T) {
 	for _, group := range mg.Groups() {
 		router.Register(group)
 	}
-	m.EnableExperimentalRaft(mg, 1, nil, "")
+	m.EnableExperimentalRaft(mg, 1, nil, backend.Client{})
 	stopTick := make(chan struct{})
 	defer close(stopTick)
 	go func() {

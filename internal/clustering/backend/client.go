@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"crypto/tls"
 	"strings"
 
 	"github.com/myceldb/mycel/internal/clustering/model"
@@ -15,6 +16,7 @@ type Client struct {
 	DialOptions []grpc.DialOption
 	AuthToken   string
 
+	peerTLS            *tls.Config // immutable TLS template, with a per-dial peer name
 	forwardingConnPool *ForwardingConnPool
 }
 
@@ -45,6 +47,9 @@ func (c Client) authContext(ctx context.Context) context.Context {
 }
 
 func (c Client) dial(ctx context.Context, addr string) (*grpc.ClientConn, error) {
+	if c.peerTLS != nil {
+		return c.dialTLS(ctx, addr)
+	}
 	opts := c.DialOptions
 	if len(opts) == 0 {
 		opts = []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}

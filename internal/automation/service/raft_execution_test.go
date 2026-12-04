@@ -1654,7 +1654,7 @@ func (c automationExecutionRaftCluster) startAutomationRuntimeReadBackends(t *te
 		listeners = append(listeners, listener)
 	}
 	for nodeID, mgr := range c.managers {
-		mgr.EnableExperimentalRaftNetworking(nodeID, addrs, "")
+		mgr.EnableExperimentalRaftNetworking(nodeID, addrs, clusterbackend.Client{})
 	}
 	return func() {
 		for _, server := range servers {

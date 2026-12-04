@@ -37,6 +37,7 @@ type Runtime struct {
 	Logger *slog.Logger
 
 	ClusterManager *clustering.Manager
+	BackendClient  backend.Client
 	NodeIdentity   *model.NodeIdentity
 	NodeState      model.NodeState
 

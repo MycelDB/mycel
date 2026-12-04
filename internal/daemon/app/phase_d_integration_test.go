@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
@@ -554,11 +555,11 @@ func (c *phaseDIntegrationCluster) start(ctx context.Context, t *testing.T) {
 
 func (c *phaseDIntegrationCluster) enableRaftForNode(id consensus.NodeID, node *phaseDIntegrationNode) {
 	node.catalog.EnableExperimentalRaft(node.groups)
-	node.space.EnableExperimentalRaft(node.groups, id, nil, "")
+	node.space.EnableExperimentalRaft(node.groups, id, nil, backend.Client{})
 	node.schema.EnableExperimentalRaft(node.groups, c.partitionCount)
 	node.graph.EnableExperimentalRaft(node.groups, c.partitionCount)
 	node.graph.EnableProjectionLifecycle(node.groups, id, c.partitionCount)
-	node.graph.EnableExperimentalRaftNetworking(id, nil, "")
+	node.graph.EnableExperimentalRaftNetworking(id, nil, backend.Client{})
 	node.blob.EnableExperimentalRaft(node.groups, c.partitionCount)
 	node.inference.EnableExperimentalAuthorizationRaft(node.groups)
 	node.semantic.EnableExperimentalRaft(node.groups, c.partitionCount)
@@ -794,7 +795,7 @@ func (c *phaseDIntegrationCluster) waitForLeadersOn(ctx context.Context, t *test
 
 func (c *phaseDIntegrationCluster) configureGraphLocalIDs() {
 	for id, node := range c.nodes {
-		node.graph.EnableExperimentalRaftNetworking(id, nil, "")
+		node.graph.EnableExperimentalRaftNetworking(id, nil, backend.Client{})
 	}
 }
 
@@ -979,7 +980,7 @@ func (c *phaseDIntegrationCluster) waitForGraphNodeOn(ctx context.Context, t *te
 	t.Helper()
 	leader := c.leaderForSpace(ctx, t, spaceID)
 	for _, node := range c.nodes {
-		node.graph.EnableExperimentalRaftNetworking(leader, nil, "")
+		node.graph.EnableExperimentalRaftNetworking(leader, nil, backend.Client{})
 	}
 	defer c.configureGraphLocalIDs()
 	last := ""

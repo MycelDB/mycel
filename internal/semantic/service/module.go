@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/graph/model"
@@ -88,7 +89,7 @@ type Module struct {
 	raftPartitionCount               uint32
 	raftLocalNode                    consensus.NodeID
 	raftNodeAddrs                    []string
-	raftBackendAuthToken             string
+	raftBackendClient                backend.Client
 	projectionRegistries             *projection.RegistryManager
 	conditionalRuleSupportProbe      func(context.Context, consensus.NodeID, domainspace.SpaceID) error
 	semanticLeadershipProbe          func(domainspace.SpaceID) (consensus.NodeID, uint64, bool, error)

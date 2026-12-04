@@ -1668,7 +1668,7 @@ func TestSemanticRaftDerivedOperationsForwardToPartitionLeader(t *testing.T) {
 		}
 	}()
 	for _, nodeID := range peers {
-		modules[nodeID].EnableExperimentalRaftNetworking(nodeID, addrs, "test-cluster-token")
+		modules[nodeID].EnableExperimentalRaftNetworking(nodeID, addrs, clusterbackend.Client{AuthToken: "test-cluster-token"})
 	}
 	stopTick := make(chan struct{})
 	tickDone := make(chan struct{})

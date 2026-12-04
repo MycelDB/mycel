@@ -313,7 +313,7 @@ func (n *phaseERoutingNode) installRouterTo(listener *bufconn.Listener, token st
 }
 
 func (n *phaseERoutingNode) installRouterWithDialer(dialer func(context.Context, string) (net.Conn, error), token string) {
-	n.router = NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), n.id, []string{"node-a", "node-b", "node-c"}, token)
+	n.router = NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), n.id, []string{"node-a", "node-b", "node-c"}, clusterbackend.Client{AuthToken: token})
 	n.router.Client.DialOptions = []grpc.DialOption{grpc.WithContextDialer(dialer), grpc.WithTransportCredentials(insecure.NewCredentials())}
 	n.sessionsAPI.WithClientRequestRouter(n.router)
 	n.transactionsAPI.WithClientRequestRouter(n.router)

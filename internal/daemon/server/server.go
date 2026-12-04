@@ -77,7 +77,7 @@ type Config struct {
 	QuiesceExempt            map[string]bool
 	Logger                   *slog.Logger
 	TLSConfig                *tls.Config
-	ClusterBackendAuthToken  string
+	BackendClient            backend.Client
 	ClusteringManager        *clustering.Manager
 	ClusteringServer         clusterpb.ClusterBackendServiceServer
 	WALStatus                adminapi.WALStatusProvider
@@ -179,8 +179,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	baseOptions := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(16 * 1024 * 1024),
 		grpc.MaxSendMsgSize(16 * 1024 * 1024),
-		grpc.ChainUnaryInterceptor(clusterBackendUnaryAuthInterceptor(cfg.ClusterBackendAuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
-		grpc.ChainStreamInterceptor(clusterBackendStreamAuthInterceptor(cfg.ClusterBackendAuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
+		grpc.ChainUnaryInterceptor(clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
+		grpc.ChainStreamInterceptor(clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
 	}
 	if cfg.TLSConfig != nil {
 		baseOptions = append(baseOptions, grpc.Creds(credentials.NewTLS(cfg.TLSConfig)))
@@ -188,7 +188,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	serverOptions := append(baseOptions, opts...)
 	grpcServer := grpc.NewServer(serverOptions...)
 	acceptingWrites := func() bool { return cfg.IngressGate.Status().AcceptingWrites }
-	backendClient := (backend.Client{AuthToken: cfg.ClusterBackendAuthToken}).WithForwardingConnPool(cfg.ForwardingConnPool)
+	backendClient := cfg.BackendClient.WithForwardingConnPool(cfg.ForwardingConnPool)
 	monitor := readiness.New(cfg.ClusteringManager, cfg.RaftGroups, cfg.ClusterConfig.RaftNodeAddrs, acceptingWrites, backendClient.VerifyRaftReadiness)
 	if svc, ok := cfg.ClusteringServer.(*backend.Service); ok && cfg.RaftGroups != nil {
 		svc.WithReadinessVerifier(func(ctx context.Context, request consensus.ReadinessProofRequest) error {
@@ -246,7 +246,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		adminv1.RegisterAdminAutomationServiceServer(grpcServer, adminapi.NewAdminAutomationService(cfg.AutomationManager, cfg.PrincipalManager).WithDomainResolver(cfg.SpaceManager).WithCursorKey(procedureInferenceCursorKey))
 	}
 	if cfg.ClusteringManager != nil {
-		clusterAdmin := adminapi.NewAdminClusterService(cfg.ClusteringManager, cfg.PrincipalManager).WithWALStatus(cfg.WALStatus, cfg.WALCheckpoint).WithClusterRuntime(cfg.ClusterConfig, cfg.RaftGroups, cfg.RaftTransportDiagnostics).WithApplicationReadiness(monitor.Snapshot)
+		clusterAdmin := adminapi.NewAdminClusterService(cfg.ClusteringManager, cfg.PrincipalManager).WithWALStatus(cfg.WALStatus, cfg.WALCheckpoint).WithClusterRuntime(cfg.ClusterConfig, cfg.RaftGroups, cfg.RaftTransportDiagnostics).WithApplicationReadiness(monitor.Snapshot).WithGraphConsistencyPeerCollector(backendClient)
 		if provider, ok := cfg.BackupManager.(adminapi.DerivedReadinessProvider); ok {
 			clusterAdmin.WithDerivedReadiness(provider)
 		}
@@ -278,9 +278,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.ClusteringManager != nil && cfg.ClusterConfig.RaftLocalNodeID > 0 && cfg.ClusterConfig.RaftRuntimeConfigured() {
 		// The backend must start before system Raft can converge. Resolve the
 		// authoritative forwarding identity at request time, not at startup.
-		router := clientapi.NewBackendClientRequestRouter(cfg.ClusteringManager.ClientForwardingClusterID, localNode, cfg.ClusterConfig.RaftNodeAddrs, cfg.ClusterBackendAuthToken)
-		router.Client = router.Client.WithForwardingConnPool(cfg.ForwardingConnPool)
-		clientRouter = router
+		clientRouter = clientapi.NewBackendClientRequestRouter(cfg.ClusteringManager.ClientForwardingClusterID, localNode, cfg.ClusterConfig.RaftNodeAddrs, backendClient)
 	}
 	sessionAPI := clientapi.NewSessionService(cfg.SessionManager, cfg.SpaceManager).WithClientRequestRouter(clientRouter)
 	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
