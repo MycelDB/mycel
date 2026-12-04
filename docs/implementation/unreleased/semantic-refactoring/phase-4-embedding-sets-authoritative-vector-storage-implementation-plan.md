@@ -60,6 +60,11 @@ Extend descriptor assertions for every Phase 4 service, RPC, request/response,
 stream shape, idempotency field, pagination field, capability and exact Float32
 byte contract. Regenerate daemon, Go and Rust bindings without hand edits.
 
+Implementation status: complete. The additive API contracts, Phase 4 capability
+enums and descriptor assertions are green. Go and Rust bindings are regenerated
+from `mycel-api`; the daemon API pin is aligned. The services remain intentionally
+unregistered until Tranche 4E is complete.
+
 ### Tranche 4B — Numerical contract and logical set model
 
 Packages:
@@ -90,6 +95,13 @@ Implement:
 No provider call, scan or physical storage operation is permitted in deterministic
 apply or publication-critical graph locks.
 
+Implementation status: foundation complete. Stable set/instance/batch/work-epoch
+models, lifecycle/cardinality validation, canonical content digests, accepted
+Float64-to-Float32 conversion, numerical validation and canonical scalar metric
+kernels are implemented and tested. Catalog registration now rejects numerical
+contracts that do not preserve finite subnormals and signed-zero bytes. The model
+is not yet attached to the authoritative transaction family.
+
 ### Tranche 4C — Authoritative vector segments and read handles
 
 Packages:
@@ -115,6 +127,13 @@ retrieval, streaming scans and read-only views valid only until handle close.
 Physical segment IDs and slots are replica-local, never replicated and never
 public. Existing legacy `KEMBSEG2` or semantic vector files are not opened as the
 replacement format and do not establish migration authority.
+
+Implementation status: foundation complete. The replacement store now has 4 KiB
+versioned/checksummed headers, exact little-endian Float32 slots, 64-byte padding,
+bounded CRC32C blocks, SHA-256 manifests, committed manifest watermarks,
+fail-closed startup verification, uncommitted-tail truncation, homogeneous segment
+rollover and snapshot-pinned logical read handles. Transaction-family integration,
+compaction publication and snapshot/backup transport remain in Tranches 4D/4F.
 
 ### Tranche 4D — Bounded authoritative vector transactions and Raft
 
