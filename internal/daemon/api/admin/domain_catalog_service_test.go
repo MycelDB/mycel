@@ -92,7 +92,7 @@ func TestEmbeddingDefinitionAPIBindsAndReleasesGlobalClaim(t *testing.T) {
 func TestEmbeddingDefinitionRejectedCreatePersistsAbandonedTombstoneBeforeRelease(t *testing.T) {
 	ctx := authenticatedContext()
 	service, global, domain, scope := newDomainCatalogAPI(t)
-	typeItem, err := global.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "abandoned-type", DisplayName: "Abandoned type", SpaceID: "fixture/abandoned/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, UnitL2Tolerance: 1e-4}, IdempotencyKey: "abandoned-type"})
+	typeItem, err := global.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "abandoned-type", DisplayName: "Abandoned type", SpaceID: "fixture/abandoned/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true, UnitL2Tolerance: 1e-4}, IdempotencyKey: "abandoned-type"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestEmbeddingTypeClaimReconciliationUsesAuthoritativeLocalTombstones(t *tes
 	ctx := authenticatedContext()
 	service, global, domain, rawScope := newDomainCatalogAPI(t)
 	scope := schemaservice.DomainCatalogScope{SpaceID: rawScope.GetSpaceId(), DomainID: graph.DomainID(uuid.MustParse(rawScope.GetDomainId()))}
-	typeItem, err := global.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "reconcile-type", DisplayName: "Reconcile type", SpaceID: "fixture/reconcile/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, UnitL2Tolerance: 1e-4}, IdempotencyKey: "reconcile-type"})
+	typeItem, err := global.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "reconcile-type", DisplayName: "Reconcile type", SpaceID: "fixture/reconcile/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true, UnitL2Tolerance: 1e-4}, IdempotencyKey: "reconcile-type"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -258,7 +258,7 @@ func TestReplacementInferenceCredentialMetadataOnlyLifecycle(t *testing.T) {
 func TestEmbeddingTypeClaimReconciliationUsesAuthoritativeProfileTombstone(t *testing.T) {
 	ctx := authenticatedContext()
 	service, typeCatalog := newManagedInferenceServiceWithTypeCatalog(t)
-	typeItem, err := typeCatalog.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "profile-reconcile-type", DisplayName: "Profile reconcile type", SpaceID: "fixture/profile-reconcile/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, UnitL2Tolerance: 1e-4}, IdempotencyKey: "profile-reconcile-type"})
+	typeItem, err := typeCatalog.CreateEmbeddingType(context.Background(), catalogservice.CreateEmbeddingTypeInput{Key: "profile-reconcile-type", DisplayName: "Profile reconcile type", SpaceID: "fixture/profile-reconcile/v1", Dimensions: 4, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true, UnitL2Tolerance: 1e-4}, IdempotencyKey: "profile-reconcile-type"})
 	if err != nil {
 		t.Fatal(err)
 	}
