@@ -1,6 +1,6 @@
 # Phase 4 embedding sets and authoritative vector storage implementation plan
 
-Status: In progress
+Status: Complete; approved under [`phase-4-exit-review.md`](phase-4-exit-review.md)
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 2–6, 8 and 26, plus ADR-SR-001/002/004/005/008/010/011
 
@@ -386,6 +386,18 @@ Mycel Lab:
   qualification;
 - destructive multi-node failover, backup/restore and compaction runs remain
   separately approval-bound and require `--confirm-destructive`.
+
+Implementation status: complete. Go and Rust SDKs now provide exact Float32
+encoding/decoding, explicitly checked Float64 conversion, canonical digests,
+deterministic replay-safe bounded batches, resumable uploads, request-preserving
+pagination, validated export/invalidation streams and opaque evidence handles.
+Console exposes the capability-gated set lifecycle through narrow Tauri commands;
+raw vector bytes and publication/source evidence stay outside browser state,
+JavaScript-visible integers remain decimal strings, and publish, abort and delete
+require explicit review. Mycel Lab provides four clean-source, bounded and
+redacted non-destructive scenarios covering lifecycle/idempotency, recovery,
+snapshot/rejoin and client operability. All four scenarios passed against the
+published revisions recorded in [`phase-4-exit-review.md`](phase-4-exit-review.md).
 
 ## Storage and publication invariants
 
