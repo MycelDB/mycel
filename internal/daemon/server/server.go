@@ -177,6 +177,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		}
 	}
 	baseOptions := []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(16 * 1024 * 1024),
+		grpc.MaxSendMsgSize(16 * 1024 * 1024),
 		grpc.ChainUnaryInterceptor(clusterBackendUnaryAuthInterceptor(cfg.ClusterBackendAuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
 		grpc.ChainStreamInterceptor(clusterBackendStreamAuthInterceptor(cfg.ClusterBackendAuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
 	}

@@ -132,8 +132,9 @@ Implementation status: foundation complete. The replacement store now has 4 KiB
 versioned/checksummed headers, exact little-endian Float32 slots, 64-byte padding,
 bounded CRC32C blocks, SHA-256 manifests, committed manifest watermarks,
 fail-closed startup verification, uncommitted-tail truncation, homogeneous segment
-rollover and snapshot-pinned logical read handles. Transaction-family integration,
-compaction publication and snapshot/backup transport remain in Tranches 4D/4F.
+rollover and snapshot-pinned logical read handles. Transaction-family integration
+is complete in Tranche 4D, and durable location-table publication, bounded
+snapshot/install, backup capture and compaction are complete in Tranche 4F.
 
 ### Tranche 4D — Bounded authoritative vector transactions and Raft
 
@@ -184,9 +185,10 @@ key, digest or type identities consume no revision. Direct, WAL and Raft apply
 produce equivalent logical state while choosing independent physical placement.
 Admission enforces the 4/8 MiB command, 256/1,024 vector, 8,192-dimension,
 32 KiB-vector and eight-pending-proposal boundaries with stable
-`RESOURCE_EXHAUSTED` reasons. Raft snapshots currently fail closed once embedding
-data exists; bounded vector-family snapshot transport and installation remain in
-Tranche 4F and Raft compaction must not advance through that fence.
+`RESOURCE_EXHAUSTED` reasons. The temporary authoritative-embedding Raft snapshot
+fence was removed only after Tranche 4F added vector-family transport,
+installation and validation; Raft compaction still advances only after successful
+durable state-machine snapshot creation.
 
 ### Tranche 4E — Set lifecycle, publication and derived-data APIs
 
@@ -275,6 +277,29 @@ backup/restore:
 Raft log compaction cannot pass a vector batch until a durable snapshot covers it.
 Vector segments are authoritative and cannot be discarded or rebuilt like index
 artifacts.
+
+Implementation status: complete. Graph Raft snapshot format 9 binds the domain
+transaction watermark, vector-batch watermark, exact set/batch/instance state,
+location-table boundary and `MYCLVEC1` segment manifests. Vector payloads are
+captured and verified in 4 MiB chunks with a 16 MiB ceiling. Installation writes
+and syncs one chunk at a time, persists verified progress, resumes only at verified
+chunk boundaries, defaults to a 64 MiB/s recovery limit and leaves the replica
+unready until the complete logical and physical embedding snapshot validates.
+Oversized Raft `MsgSnap` envelopes are also split into checksummed 4 MiB backend
+chunks, staged one verified chunk at a time and rate-limited without blocking the
+Raft ready loop. Snapshot restore replays logical embedding transactions into fresh replica-local
+placement and verifies exact vector hashes before atomic store replacement.
+
+The durable `locations.json` table publishes checksummed compaction generations
+without changing domain revisions. Recovery applies those replica-local overrides
+to original transaction references, so a crash after table publication recovers
+new placement while output created before publication remains reclaimable.
+Compaction rewrites every live or retained mapping, checkpoints replacement
+segments, conditionally publishes only if mappings are unchanged, and defers old
+segment reclamation while read handles pin them. User backup staging includes
+segment manifests, exact vector files and the location table under the existing
+quiesced complete-data snapshot, and restore startup validates them fail closed.
+The previous authoritative-embedding snapshot fence is removed.
 
 ### Tranche 4G — Managed generation and schema backfill execution
 

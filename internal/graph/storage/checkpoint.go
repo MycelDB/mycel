@@ -989,7 +989,11 @@ func inferCheckpointStoreIDs(path string) (spaceID, domainID string) {
 	parts := strings.Split(clean, string(os.PathSeparator))
 	for i := 0; i+3 < len(parts); i++ {
 		if parts[i] == "graphs" && parts[i+2] == "domains" {
-			return parts[i+1], parts[i+3]
+			domainID := parts[i+3]
+			if marker := strings.Index(domainID, ".snapshot-restore-"); marker >= 0 {
+				domainID = domainID[:marker]
+			}
+			return parts[i+1], domainID
 		}
 	}
 	return "", ""

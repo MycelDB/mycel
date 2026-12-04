@@ -31,6 +31,7 @@ type Store struct {
 	checksumBlockSize  uint32
 	segments           map[SegmentID]*Segment
 	pins               map[SegmentID]uint64
+	retirePending      map[SegmentID]struct{}
 	closed             bool
 }
 
@@ -62,6 +63,7 @@ func Open(config Config) (*Store, error) {
 		checksumBlockSize:  checksumBlockSize,
 		segments:           make(map[SegmentID]*Segment),
 		pins:               make(map[SegmentID]uint64),
+		retirePending:      make(map[SegmentID]struct{}),
 	}
 	if err := store.load(); err != nil {
 		_ = store.Close()
@@ -87,8 +89,12 @@ func (s *Store) load() error {
 			vectorFiles[strings.TrimSuffix(name, ".vec")] = struct{}{}
 		case strings.HasSuffix(name, ".manifest.json"):
 			manifestFiles[strings.TrimSuffix(name, ".manifest.json")] = struct{}{}
-		case strings.HasSuffix(name, ".manifest.json.tmp"):
+		case strings.HasSuffix(name, ".manifest.json.tmp"), name == mappingTableFilename+".tmp":
 			_ = os.Remove(filepath.Join(s.directory, name))
+		case name == mappingTableFilename:
+			if _, _, err := readMappingTable(filepath.Join(s.directory, name)); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unknown file %s in authoritative vector segment directory", name)
 		}
@@ -401,12 +407,20 @@ func (s *Store) NewReadHandle(revision uint64, mappings map[embeddingmodel.Embed
 
 func (s *Store) releasePins(pinned map[SegmentID]struct{}) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	retire := make([]SegmentID, 0)
 	for id := range pinned {
 		if s.pins[id] <= 1 {
 			delete(s.pins, id)
+			if _, pending := s.retirePending[id]; pending {
+				delete(s.retirePending, id)
+				retire = append(retire, id)
+			}
 		} else {
 			s.pins[id]--
 		}
+	}
+	s.mu.Unlock()
+	if len(retire) > 0 {
+		_, _ = s.RetireSegments(retire)
 	}
 }

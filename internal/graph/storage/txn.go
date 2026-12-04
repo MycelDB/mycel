@@ -338,6 +338,10 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 		timing.EmbeddingBatches = 1
 		timing.EmbeddingVectors = len(t.embeddingBatchPut.Instances)
 	}
+	if len(t.embeddingSetPuts) > 0 || t.embeddingBatchPut != nil {
+		t.store.vectorMaintenanceMu.Lock()
+		defer t.store.vectorMaintenanceMu.Unlock()
+	}
 	lockStart := time.Now()
 	t.store.mu.Lock()
 	timing.WaitLock = time.Since(lockStart)

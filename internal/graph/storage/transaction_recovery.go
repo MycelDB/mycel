@@ -163,6 +163,16 @@ func (s *LocalStore) loadAuthoritativeTransactions(ctx context.Context) error {
 		s.changeBatches[transaction.record.Revision] = cloneCommittedChangeBatch(changeBatch)
 		s.lastCommitLocation = transaction.location
 	}
+	if s.vectorMappingTable != nil {
+		if s.vectorMappingTable.Revision > s.revision || len(s.vectorMappingOverrides) > len(s.embeddingMappings) {
+			return fmt.Errorf("%w: vector mapping table watermark or count is invalid", ErrInvalidRecord)
+		}
+		for id, override := range s.vectorMappingOverrides {
+			if location, ok := s.embeddingMappings[id]; !ok || location != override.Location {
+				return fmt.Errorf("%w: vector mapping table does not match committed embeddings", ErrInvalidRecord)
+			}
+		}
+	}
 	return s.rebuildSecurityOverlayLocked()
 }
 

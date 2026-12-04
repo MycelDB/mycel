@@ -1,7 +1,10 @@
 package backend
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -52,6 +55,30 @@ func TestDeliverRaftMessagesRoutesDecodedEnvelope(t *testing.T) {
 	}
 	if len(sender.envs) != 1 || sender.envs[0].GroupID != "space-partition-3" || sender.envs[0].From != 1 || sender.envs[0].To != 2 {
 		t.Fatalf("unexpected delivered envelopes: %+v", sender.envs)
+	}
+}
+
+func TestDeliverRaftMessagesReassemblesBoundedSnapshotChunks(t *testing.T) {
+	message := raftpb.Message{From: 1, To: 2, Type: raftpb.MsgSnap, Snapshot: &raftpb.Snapshot{Data: bytes.Repeat([]byte{7}, RaftSnapshotTransferChunkSize+1024), Metadata: raftpb.SnapshotMetadata{Index: 9, Term: 3}}}
+	envelope, err := consensus.EncodeMessage("space-partition-3", 1, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transferID, chunks := raftSnapshotTransferChunks(envelope)
+	sender := &captureRaftSender{}
+	svc := NewService(model.NodeIdentity{Version: model.NodeIdentityVersion, NodeID: "node_a", ClusterID: "cluster_a"}, model.NodeStateClustered, nil).WithRaftRouter(sender)
+	for index, chunk := range chunks {
+		digest := sha256.Sum256(chunk)
+		_, err := svc.DeliverRaftMessages(context.Background(), &clusterpb.DeliverRaftMessagesRequest{ProtocolVersion: clusterpb.ClusterProtocolVersion_CLUSTER_PROTOCOL_VERSION_V1, Messages: []*clusterpb.RaftMessageEnvelope{{GroupId: string(envelope.GroupID), FromNodeId: uint64(envelope.From), Message: chunk, TransferId: transferID, ChunkIndex: uint32(index), ChunkCount: uint32(len(chunks)), TotalSizeBytes: uint64(len(envelope.Message)), ChunkSha256: hex.EncodeToString(digest[:])}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index+1 < len(chunks) && len(sender.envs) != 0 {
+			t.Fatal("partial snapshot transfer was routed before completion")
+		}
+	}
+	if len(sender.envs) != 1 || !bytes.Equal(sender.envs[0].Message, envelope.Message) || sender.envs[0].To != 2 {
+		t.Fatalf("delivered=%+v", sender.envs)
 	}
 }
 

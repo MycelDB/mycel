@@ -519,7 +519,14 @@ func (s *LocalStore) validateEmbeddingTransactionMappings(vectors map[string]Pre
 		if !ok || !embeddingLocationMatchesReference(mapping, vector) {
 			return fmt.Errorf("%w: committed embedding mapping does not match vector %s", ErrInvalidRecord, id)
 		}
-		descriptor, err := s.vectors.Descriptor(mapping.Location)
+		location := mapping.Location
+		if override, ok := s.vectorMappingOverrides[mapping.EmbeddingID]; ok {
+			if override.VectorSHA256 != mapping.VectorSHA256 {
+				return fmt.Errorf("%w: committed embedding mapping override checksum mismatch for vector %s", ErrInvalidRecord, id)
+			}
+			location = override.Location
+		}
+		descriptor, err := s.vectors.Descriptor(location)
 		if err != nil || descriptor.EmbeddingTypeID != mapping.EmbeddingTypeID || descriptor.EmbeddingTypeFingerprint != mapping.EmbeddingTypeFingerprint || descriptor.Dimensions != mapping.Dimensions {
 			return fmt.Errorf("%w: committed embedding mapping type does not match vector %s", ErrInvalidRecord, id)
 		}

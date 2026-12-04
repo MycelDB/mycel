@@ -47,24 +47,26 @@ type Options struct {
 }
 
 type LocalStore struct {
-	mu            sync.RWMutex
-	path          string
-	encryption    *encryption.Service
-	faults        *faultinject.Controller
-	state         StoreState
-	manifest      manifest
-	nodes         *segment
-	edges         *segment
-	txns          *segment
-	journal       *segment
-	schemas       *segment
-	embeddings    *segment
-	vectors       *embeddingstorage.Store
-	nodeRecords   map[graph.NodeID]graph.Node
-	edgeRecords   map[graph.EdgeID]graph.Edge
-	nodeMeta      map[graph.NodeID]NodeMeta
-	edgeMeta      map[graph.EdgeID]EdgeMeta
-	nodesByDomain map[graph.DomainID]map[graph.NodeID]struct{}
+	mu                  sync.RWMutex
+	vectorMaintenanceMu sync.Mutex
+	vectorCompactionMu  sync.Mutex
+	path                string
+	encryption          *encryption.Service
+	faults              *faultinject.Controller
+	state               StoreState
+	manifest            manifest
+	nodes               *segment
+	edges               *segment
+	txns                *segment
+	journal             *segment
+	schemas             *segment
+	embeddings          *segment
+	vectors             *embeddingstorage.Store
+	nodeRecords         map[graph.NodeID]graph.Node
+	edgeRecords         map[graph.EdgeID]graph.Edge
+	nodeMeta            map[graph.NodeID]NodeMeta
+	edgeMeta            map[graph.EdgeID]EdgeMeta
+	nodesByDomain       map[graph.DomainID]map[graph.NodeID]struct{}
 	// Current and retained-history node orders are derived cursor indexes. The
 	// current tree excludes tombstones; the history tree retains IDs so
 	// revision-pinned scans can resolve the visible version pagewise.
@@ -103,6 +105,8 @@ type LocalStore struct {
 	embeddingInstances        map[embeddingmodel.EmbeddingID]embeddingInstanceRecord
 	embeddingInstanceKeys     map[embeddingmodel.SetID]map[string]embeddingmodel.EmbeddingID
 	embeddingMappings         map[embeddingmodel.EmbeddingID]embeddingstorage.Location
+	vectorMappingTable        *embeddingstorage.MappingTable
+	vectorMappingOverrides    map[embeddingmodel.EmbeddingID]embeddingstorage.MappingEntry
 	revision                  uint64
 	retentionWatermark        uint64
 	// nodeModRev/edgeModRev record the store revision at which each entity was
@@ -237,6 +241,15 @@ func (s *LocalStore) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if table, present, err := s.vectors.LoadMappingTable(); err != nil {
+		return err
+	} else if present {
+		s.vectorMappingTable = &table
+		s.vectorMappingOverrides = make(map[embeddingmodel.EmbeddingID]embeddingstorage.MappingEntry, len(table.Entries))
+		for _, entry := range table.Entries {
+			s.vectorMappingOverrides[entry.EmbeddingID] = entry
+		}
+	}
 	s.state = StoreStateRebuildingIndex
 	loaded, err := s.loadCheckpoint(ctx)
 	if err != nil {
@@ -253,6 +266,7 @@ func (s *LocalStore) open(ctx context.Context) error {
 	if err := s.loadAuthoritativeTransactions(ctx); err != nil {
 		return err
 	}
+	_, _ = s.vectors.RetireSegmentsNotReferenced(s.embeddingMappings)
 	s.rebuildNodePropertyOrdersLocked()
 	s.state = StoreStateReady
 	return nil

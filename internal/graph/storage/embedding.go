@@ -282,6 +282,12 @@ func (s *LocalStore) replayEmbeddingSegmentFrom(path string, offset int64, commi
 			if record.header.entityID.String() != string(value.EmbeddingID) {
 				return fmt.Errorf("%w: embedding mapping record identity mismatch", ErrInvalidRecord)
 			}
+			if override, ok := s.vectorMappingOverrides[value.EmbeddingID]; ok {
+				if override.VectorSHA256 != value.VectorSHA256 {
+					return fmt.Errorf("%w: embedding mapping override checksum mismatch", ErrInvalidRecord)
+				}
+				value.Location = override.Location
+			}
 			physicalDescriptor, err := s.vectors.Descriptor(value.Location)
 			if err != nil || physicalDescriptor.EmbeddingTypeID != value.EmbeddingTypeID || physicalDescriptor.EmbeddingTypeFingerprint != value.EmbeddingTypeFingerprint || physicalDescriptor.Dimensions != value.Dimensions {
 				return fmt.Errorf("%w: embedding mapping type does not match its vector segment", ErrInvalidRecord)
@@ -470,11 +476,12 @@ func (s *LocalStore) GetEmbeddingInstance(ctx context.Context, id embeddingmodel
 	}
 	record, ok := s.embeddingInstances[id]
 	location, mapped := s.embeddingMappings[id]
-	s.mu.RUnlock()
 	if !ok || !mapped {
+		s.mu.RUnlock()
 		return embeddingmodel.Instance{}, 0, ErrNotFound
 	}
 	vector, err := s.vectors.Read(location)
+	s.mu.RUnlock()
 	if err != nil {
 		return embeddingmodel.Instance{}, 0, fmt.Errorf("%w: read committed embedding vector: %v", ErrInvalidRecord, err)
 	}
@@ -484,8 +491,7 @@ func (s *LocalStore) GetEmbeddingInstance(ctx context.Context, id embeddingmodel
 }
 
 // HasAuthoritativeEmbeddingData reports whether this consistency domain has any
-// committed embedding metadata or mappings. Raft snapshotting uses it to fail
-// closed until Tranche 4F adds vector-family snapshot transport.
+// committed embedding metadata or mappings that must participate in snapshots.
 func (s *LocalStore) HasAuthoritativeEmbeddingData(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -502,14 +508,22 @@ func (s *LocalStore) HasAuthoritativeEmbeddingData(ctx context.Context) (bool, e
 // one domain revision. Replica-local locations remain encapsulated by the
 // returned handle and are never part of public or Raft contracts.
 func (s *LocalStore) NewEmbeddingReadHandle(ctx context.Context) (*embeddingstorage.ReadHandle, error) {
-	mappings, revision, err := s.EmbeddingMappings(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if revision == 0 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return nil, err
+	}
+	if s.revision == 0 {
 		return nil, ErrNotFound
 	}
-	return s.vectors.NewReadHandle(revision, mappings)
+	mappings := make(map[embeddingmodel.EmbeddingID]embeddingstorage.Location, len(s.embeddingMappings))
+	for id, location := range s.embeddingMappings {
+		mappings[id] = location
+	}
+	return s.vectors.NewReadHandle(s.revision, mappings)
 }
 
 func (s *LocalStore) EmbeddingMappings(ctx context.Context) (map[embeddingmodel.EmbeddingID]embeddingstorage.Location, uint64, error) {
@@ -595,6 +609,12 @@ func vectorPreparedReference(id embeddingmodel.EmbeddingID, ordinal uint32, loca
 
 func (s *LocalStore) validateCommittedVectorReference(reference PreparedRecordReference) ([]byte, error) {
 	location := embeddingstorage.Location{SegmentID: embeddingstorage.SegmentID(reference.Location.Segment), Slot: uint64(reference.Location.Offset)}
+	if override, ok := s.vectorMappingOverrides[embeddingmodel.EmbeddingID(reference.EntityID)]; ok {
+		if override.VectorSHA256 != reference.PayloadSHA256 {
+			return nil, fmt.Errorf("%w: committed vector mapping override checksum mismatch", ErrInvalidRecord)
+		}
+		location = override.Location
+	}
 	vector, err := s.vectors.Read(location)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -286,15 +287,73 @@ func TestEmbeddingAdmissionRejectsVectorCountBeforeRevision(t *testing.T) {
 	}
 }
 
-func TestGraphRaftSnapshotFailsClosedBeforeEmbeddingVectorTransport(t *testing.T) {
+func TestGraphRaftSnapshotTransfersAuthoritativeEmbeddingVectors(t *testing.T) {
 	ctx := context.Background()
-	set, descriptor, _, _ := serviceEmbeddingFixture(t)
-	module := newTestGraphRaftModule(t, ctx, t.TempDir())
-	if revision, err := module.CommitEmbeddingSetTransaction(ctx, set, descriptor, 0, "snapshot-embedding-set"); err != nil || revision != 1 {
+	set, descriptor, batch, instances := serviceEmbeddingFixture(t)
+	source := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if revision, err := source.CommitEmbeddingSetTransaction(ctx, set, descriptor, 0, "snapshot-embedding-set"); err != nil || revision != 1 {
 		t.Fatalf("set revision=%d err=%v", revision, err)
 	}
-	if _, err := module.snapshotRaftPartition(ctx, 0, 1); err == nil || !strings.Contains(err.Error(), "vector snapshot transport") {
-		t.Fatalf("snapshot error=%v", err)
+	progress, err := source.CommitEmbeddingBatchTransaction(ctx, set.SpaceID, set.DomainID, batch, descriptor, instances, 1, "snapshot-embedding-batch")
+	if err != nil || progress.Batch.CommittedRevision != 2 {
+		t.Fatalf("progress=%+v err=%v", progress, err)
+	}
+	snapshot, err := source.snapshotRaftPartition(ctx, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if err := target.restoreRaftPartition(ctx, snapshot, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	storedSet, _, revision, err := target.ReadEmbeddingSetTransaction(ctx, set.SpaceID, set.DomainID, set.ID, 0)
+	if err != nil || revision != 2 || storedSet.EmbeddingCount != uint64(len(instances)) {
+		t.Fatalf("set=%+v revision=%d err=%v", storedSet, revision, err)
+	}
+	restored, _, err := target.ListEmbeddingInstancesTransaction(ctx, set.SpaceID, set.DomainID, set.ID, 0)
+	if err != nil || len(restored) != len(instances) {
+		t.Fatalf("instances=%+v err=%v", restored, err)
+	}
+	wantVectors := make(map[embeddingmodel.EmbeddingID][]byte, len(instances))
+	for _, instance := range instances {
+		wantVectors[instance.ID] = instance.VectorFloat32LE
+	}
+	for _, instance := range restored {
+		if !bytes.Equal(instance.VectorFloat32LE, wantVectors[instance.ID]) {
+			t.Fatalf("vector %s=%v want=%v", instance.ID, instance.VectorFloat32LE, wantVectors[instance.ID])
+		}
+	}
+}
+
+func TestGraphRaftSnapshotRejectsCorruptAuthoritativeVectorChunk(t *testing.T) {
+	ctx := context.Background()
+	set, descriptor, batch, instances := serviceEmbeddingFixture(t)
+	source := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if _, err := source.CommitEmbeddingSetTransaction(ctx, set, descriptor, 0, "snapshot-corrupt-set"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.CommitEmbeddingBatchTransaction(ctx, set.SpaceID, set.DomainID, batch, descriptor, instances, 1, "snapshot-corrupt-batch"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := source.snapshotRaftPartition(ctx, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot graphRaftSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Spaces[0].Embedding == nil || len(snapshot.Spaces[0].Embedding.Vectors.Segments) == 0 || len(snapshot.Spaces[0].Embedding.Vectors.Segments[0].Chunks) == 0 {
+		t.Fatalf("snapshot is missing vector chunks: %+v", snapshot.Spaces[0].Embedding)
+	}
+	snapshot.Spaces[0].Embedding.Vectors.Segments[0].Chunks[0].Data[0] ^= 0xff
+	corrupt, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := newTestGraphRaftModule(t, ctx, t.TempDir())
+	if err := target.restoreRaftPartition(ctx, corrupt, 0, 1); err == nil || !strings.Contains(err.Error(), "chunk checksum") {
+		t.Fatalf("restore error=%v", err)
 	}
 }
 

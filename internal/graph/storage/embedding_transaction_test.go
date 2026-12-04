@@ -617,3 +617,156 @@ func TestAtomicEmbeddingReplacementCommitsVectorAndPublicationTogether(t *testin
 		t.Fatalf("instance=%+v revision=%d err=%v", got, revision, err)
 	}
 }
+
+func TestEmbeddingCompactionOrphanBeforePublicationIsReclaimedOnRestart(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, descriptor := testEmbeddingSet(uuid.NewString(), uuid.NewString())
+	commitEmbeddingSetForTest(t, ctx, store, set, descriptor, "embedding-compaction-orphan-set")
+	batch, instances := embeddingBatchForTest(t, set, exactVector(1, 2, 3))
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, batch, instances, "embedding-compaction-orphan-batch"); err != nil {
+		t.Fatal(err)
+	}
+	mappings := make(map[embeddingmodel.EmbeddingID]embeddingstorage.Location, len(store.embeddingMappings))
+	descriptors := make(map[embeddingmodel.EmbeddingID]embeddingstorage.TypeDescriptor, len(store.embeddingMappings))
+	for id, location := range store.embeddingMappings {
+		mappings[id] = location
+		descriptors[id] = descriptor
+	}
+	_, created, err := store.vectors.RewriteMappings(ctx, store.Revision(), mappings, descriptors)
+	if err != nil || len(created) == 0 {
+		t.Fatalf("created=%+v err=%v", created, err)
+	}
+	orphanPath := filepath.Join(dir, "vectors", string(created[0])+".vec")
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+		t.Fatalf("orphan segment remained after restart: %v", err)
+	}
+	got, _, err := reopened.GetEmbeddingInstance(ctx, instances[0].ID)
+	if err != nil || string(got.VectorFloat32LE) != string(instances[0].VectorFloat32LE) {
+		t.Fatalf("instance=%+v err=%v", got, err)
+	}
+}
+
+func TestEmbeddingMappingPublicationRecoversAfterCrashBeforeInMemorySwitch(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, descriptor := testEmbeddingSet(uuid.NewString(), uuid.NewString())
+	commitEmbeddingSetForTest(t, ctx, store, set, descriptor, "embedding-compaction-crash-set")
+	batch, instances := embeddingBatchForTest(t, set, exactVector(1, 2, 3))
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, batch, instances, "embedding-compaction-crash-batch"); err != nil {
+		t.Fatal(err)
+	}
+	original := make(map[embeddingmodel.EmbeddingID]embeddingstorage.Location, len(store.embeddingMappings))
+	descriptors := make(map[embeddingmodel.EmbeddingID]embeddingstorage.TypeDescriptor, len(store.embeddingMappings))
+	for id, location := range store.embeddingMappings {
+		original[id] = location
+		descriptors[id] = descriptor
+	}
+	rewritten, _, err := store.vectors.RewriteMappings(ctx, store.Revision(), original, descriptors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.vectors.PublishMappingTable(store.Revision(), rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := store.vectors.RetireUnmappedSegments(); err != nil || len(retired) == 0 {
+		t.Fatalf("retired=%+v err=%v", retired, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, revision, err := reopened.GetEmbeddingInstance(ctx, instances[0].ID)
+	if err != nil || revision != 2 || string(got.VectorFloat32LE) != string(instances[0].VectorFloat32LE) {
+		t.Fatalf("instance=%+v revision=%d err=%v", got, revision, err)
+	}
+	if reopened.embeddingMappings[instances[0].ID] != rewritten[instances[0].ID] {
+		t.Fatalf("mapping=%+v want=%+v", reopened.embeddingMappings[instances[0].ID], rewritten[instances[0].ID])
+	}
+}
+
+func TestEmbeddingVectorCompactionPreservesPinnedReadersAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaceID, domainID := uuid.NewString(), uuid.NewString()
+	set, descriptor := testEmbeddingSet(spaceID, domainID)
+	commitEmbeddingSetForTest(t, ctx, store, set, descriptor, "embedding-compaction-set")
+	vectors := [][]byte{exactVector(0x3f800000, 0x40000000, 0x40400000), exactVector(0x40800000, 0x40a00000, 0x40c00000)}
+	batch, instances := embeddingBatchForTest(t, set, vectors...)
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, batch, instances, "embedding-compaction-batch"); err != nil {
+		t.Fatal(err)
+	}
+	oldLocations := make(map[embeddingmodel.EmbeddingID]embeddingstorage.Location, len(store.embeddingMappings))
+	for id, location := range store.embeddingMappings {
+		oldLocations[id] = location
+	}
+	pinned, err := store.NewEmbeddingReadHandle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.CompactEmbeddingVectors(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Revision != 2 || result.MappingCount != len(instances) || len(result.CreatedSegments) == 0 {
+		t.Fatalf("result=%+v", result)
+	}
+	for _, instance := range instances {
+		if store.embeddingMappings[instance.ID] == oldLocations[instance.ID] {
+			t.Fatalf("embedding %s was not relocated", instance.ID)
+		}
+		if got, err := pinned.Get(instance.ID); err != nil || string(got) != string(instance.VectorFloat32LE) {
+			t.Fatalf("pinned vector=%x err=%v", got, err)
+		}
+	}
+	if len(result.RetiredSegments) != 0 {
+		t.Fatalf("pinned source segments were retired: %+v", result.RetiredSegments)
+	}
+	if err := pinned.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, location := range oldLocations {
+		path := filepath.Join(dir, "vectors", string(location.SegmentID)+".vec")
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unpinned predecessor segment remained: %v", err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for _, instance := range instances {
+		got, revision, err := reopened.GetEmbeddingInstance(ctx, instance.ID)
+		if err != nil || revision != 2 || string(got.VectorFloat32LE) != string(instance.VectorFloat32LE) {
+			t.Fatalf("reopened instance=%+v revision=%d err=%v", got, revision, err)
+		}
+	}
+}

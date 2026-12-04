@@ -190,7 +190,14 @@ Sensitive endpoint and capability parameter definitions expose no defaults,
 allowed values, or persisted values. All JavaScript-visible 64-bit counters and
 resource revisions remain decimal strings. Executable Lab drivers and the full
 cross-repository Phase 3 exit review are complete; Phase 4 now owns physical
-embedding-set generation, authoritative vector bytes and publication.
+embedding-set generation, authoritative vector bytes and publication. Phase 4
+Tranches 4A through 4F are complete: graph Raft snapshot format 9 now transports
+checksummed authoritative vector families in bounded chunks, resumable install
+keeps replicas unready through full validation, quiesced backups preserve exact
+segments and mapping tables, and conditional compaction publishes durable
+replica-local mapping generations while pinned readers retain predecessor files.
+Managed generation/backfill and cross-repository client qualification remain in
+Tranches 4G and 4H.
 
 Future destructive or release-qualification runs remain separately
 approval-bound and must use immutable images, exact source provenance and dedicated

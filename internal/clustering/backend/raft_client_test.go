@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"sync"
@@ -75,6 +76,32 @@ func TestRaftMessageSenderReusesPooledConnection(t *testing.T) {
 	}
 	if got := backendServer.Calls(); got != 2 {
 		t.Fatalf("backend call count = %d, want 2", got)
+	}
+}
+
+func TestRaftMessageSenderChunksLargeSnapshots(t *testing.T) {
+	backendServer := &captureRaftBackendServer{}
+	listener := bufconn.Listen(16 * 1024 * 1024)
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(16 * 1024 * 1024))
+	clusterpb.RegisterClusterBackendServiceServer(server, backendServer)
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+	client := Client{DialOptions: []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return listener.DialContext(ctx)
+	}), grpc.WithTransportCredentials(insecure.NewCredentials())}}
+	pool := NewRaftClientConnPool(client)
+	defer pool.Close()
+	sender := RaftMessageSender{Client: client, Addr: "bufnet", Pool: pool}
+	message := raftpb.Message{From: 1, To: 2, Type: raftpb.MsgSnap, Snapshot: &raftpb.Snapshot{Data: bytes.Repeat([]byte{3}, RaftSnapshotTransferChunkSize+1024), Metadata: raftpb.SnapshotMetadata{Index: 8, Term: 2}}}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.SendRaftMessage(context.Background(), consensus.MessageEnvelope{GroupID: "space-partition-2", From: 1, To: 2, Message: data}); err != nil {
+		t.Fatal(err)
+	}
+	if got := backendServer.Calls(); got != 2 {
+		t.Fatalf("backend call count=%d want=2", got)
 	}
 }
 
