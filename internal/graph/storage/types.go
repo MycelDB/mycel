@@ -13,16 +13,18 @@ import (
 )
 
 var (
-	ErrNotFound              = errors.New("graph storage: not found")
-	ErrClosed                = errors.New("graph storage: closed")
-	ErrInvalidRecord         = errors.New("graph storage: invalid record")
-	ErrUnsupported           = errors.New("graph storage: unsupported value")
-	ErrTxnClosed             = errors.New("graph storage: transaction closed")
-	ErrConflict              = errors.New("graph storage: revision conflict")
-	ErrRevisionFenceConflict = errors.New("graph storage: revision fence conflict")
-	ErrIdempotencyConflict   = errors.New("graph storage: idempotency key conflict")
-	ErrIdempotencyCapacity   = errors.New("graph storage: idempotency capacity exhausted")
-	ErrSnapshotExpired       = errors.New("graph storage: snapshot revision expired")
+	ErrNotFound                = errors.New("graph storage: not found")
+	ErrClosed                  = errors.New("graph storage: closed")
+	ErrInvalidRecord           = errors.New("graph storage: invalid record")
+	ErrUnsupported             = errors.New("graph storage: unsupported value")
+	ErrTxnClosed               = errors.New("graph storage: transaction closed")
+	ErrConflict                = errors.New("graph storage: revision conflict")
+	ErrRevisionFenceConflict   = errors.New("graph storage: revision fence conflict")
+	ErrIdempotencyConflict     = errors.New("graph storage: idempotency key conflict")
+	ErrIdempotencyCapacity     = errors.New("graph storage: idempotency capacity exhausted")
+	ErrEmbeddingBatchConflict  = errors.New("graph storage: embedding batch identity conflict")
+	ErrEmbeddingEntityConflict = errors.New("graph storage: embedding identity conflict")
+	ErrSnapshotExpired         = errors.New("graph storage: snapshot revision expired")
 )
 
 type StoreState string
@@ -51,16 +53,22 @@ const (
 	RecordKindJournalChangeBatch      RecordKind = 30
 	RecordKindDomainSchemaPut         RecordKind = 40
 	RecordKindDomainSchemaTombstone   RecordKind = 41
+	RecordKindEmbeddingSetPut         RecordKind = 50
+	RecordKindEmbeddingBatchPut       RecordKind = 51
+	RecordKindEmbeddingInstancePut    RecordKind = 52
+	RecordKindEmbeddingLocationPut    RecordKind = 53
+	RecordKindEmbeddingVectorPut      RecordKind = 54
 )
 
 type SegmentKind uint8
 
 const (
-	SegmentKindTxn     SegmentKind = 1
-	SegmentKindNode    SegmentKind = 2
-	SegmentKindEdge    SegmentKind = 3
-	SegmentKindJournal SegmentKind = 4
-	SegmentKindSchema  SegmentKind = 5
+	SegmentKindTxn       SegmentKind = 1
+	SegmentKindNode      SegmentKind = 2
+	SegmentKindEdge      SegmentKind = 3
+	SegmentKindJournal   SegmentKind = 4
+	SegmentKindSchema    SegmentKind = 5
+	SegmentKindEmbedding SegmentKind = 6
 )
 
 type RecordLocation struct {
@@ -171,30 +179,36 @@ type CommitInfo struct {
 // CommitTiming captures internal local graph storage transaction timings. All
 // durations are optional and zero when a code path did not run.
 type CommitTiming struct {
-	Total           time.Duration
-	WaitLock        time.Duration
-	EnsureReady     time.Duration
-	ConflictCheck   time.Duration
-	IndexValidation time.Duration
-	TxnBeginAppend  time.Duration
-	NodeAppend      time.Duration
-	EdgeAppend      time.Duration
-	SchemaAppend    time.Duration
-	JournalAppend   time.Duration
-	TxnCommitAppend time.Duration
-	NodeSync        time.Duration
-	EdgeSync        time.Duration
-	JournalSync     time.Duration
-	SchemaSync      time.Duration
-	TxnSync         time.Duration
-	InMemoryApply   time.Duration
-	NodePuts        int
-	NodeDeletes     int
-	EdgePuts        int
-	EdgeDeletes     int
-	SchemaPuts      int
-	SchemaDeletes   int
-	TouchedDomains  int
+	Total            time.Duration
+	WaitLock         time.Duration
+	EnsureReady      time.Duration
+	ConflictCheck    time.Duration
+	IndexValidation  time.Duration
+	TxnBeginAppend   time.Duration
+	NodeAppend       time.Duration
+	EdgeAppend       time.Duration
+	SchemaAppend     time.Duration
+	EmbeddingAppend  time.Duration
+	JournalAppend    time.Duration
+	TxnCommitAppend  time.Duration
+	NodeSync         time.Duration
+	EdgeSync         time.Duration
+	JournalSync      time.Duration
+	SchemaSync       time.Duration
+	EmbeddingSync    time.Duration
+	VectorSync       time.Duration
+	TxnSync          time.Duration
+	InMemoryApply    time.Duration
+	NodePuts         int
+	NodeDeletes      int
+	EdgePuts         int
+	EdgeDeletes      int
+	SchemaPuts       int
+	SchemaDeletes    int
+	EmbeddingSetPuts int
+	EmbeddingBatches int
+	EmbeddingVectors int
+	TouchedDomains   int
 }
 
 type CommitHook func(CommitInfo) error
@@ -215,6 +229,8 @@ type Txn interface {
 	DeleteEdge(id graph.EdgeID) error
 	PutDomainSchema(value schema.DomainSchema) error
 	DeleteDomainSchema(domainID graph.DomainID) error
+	PutEmbeddingSet(value EmbeddingSetMutation) error
+	PutEmbeddingBatch(value EmbeddingBatchMutation) error
 	Commit() error
 	CommitWithInfo() (CommitInfo, error)
 	Rollback() error

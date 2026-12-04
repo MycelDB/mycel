@@ -171,6 +171,23 @@ payloads fail closed without partial writes.
 `ChangeBatch` records logical set publication/supersession/abort/delete events but
 never duplicates raw vectors or physical locations.
 
+Implementation status: authoritative transaction foundation complete. Graph store
+manifest version 4 adds an embedding metadata/mapping family and opens one
+replica-local `MYCLVEC1` pool per consistency domain. Set metadata, exact type
+descriptors, batch metadata, instance metadata, exact vector-byte references,
+replica-local mappings and one vector-free logical `ChangeBatch` now commit under
+one checksummed domain transaction record and visible revision. Vector manifests
+checkpoint before the shared commit; committed references are reverified against
+exact bytes, set/type contracts and mappings during restart. Same command or batch
+replay returns the original domain revision, while conflicting batch, instance,
+key, digest or type identities consume no revision. Direct, WAL and Raft apply
+produce equivalent logical state while choosing independent physical placement.
+Admission enforces the 4/8 MiB command, 256/1,024 vector, 8,192-dimension,
+32 KiB-vector and eight-pending-proposal boundaries with stable
+`RESOURCE_EXHAUSTED` reasons. Raft snapshots currently fail closed once embedding
+data exists; bounded vector-family snapshot transport and installation remain in
+Tranche 4F and Raft compaction must not advance through that fence.
+
 ### Tranche 4E — Set lifecycle, publication and derived-data APIs
 
 Packages:

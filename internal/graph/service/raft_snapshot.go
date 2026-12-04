@@ -98,6 +98,13 @@ func (m *Module) snapshotRaftPartition(ctx context.Context, partitionID, partiti
 		if err != nil {
 			return nil, err
 		}
+		hasEmbeddings, err := store.HasAuthoritativeEmbeddingData(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if hasEmbeddings {
+			return nil, fmt.Errorf("graph raft snapshot cannot advance past authoritative embedding data before vector snapshot transport is enabled")
+		}
 		nodes, err := store.ListNodesIncludingSecurityDenied(ctx)
 		if err != nil {
 			return nil, err

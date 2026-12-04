@@ -61,6 +61,7 @@ func isGraphCommandRejection(err error) bool {
 		errors.Is(err, ErrRevisionFenceConflict) ||
 		errors.Is(err, ErrIdempotencyConflict) ||
 		errors.Is(err, ErrIdempotencyCapacity) ||
+		errors.Is(err, ErrEmbeddingConflict) ||
 		code == codes.FailedPrecondition || code == codes.Aborted || code == codes.ResourceExhausted || code == codes.InvalidArgument
 }
 
@@ -173,7 +174,7 @@ func normalizeGraphCommitRecordDomain(record *graphCommitRecord) error {
 	if record.DeleteDomainSchema && strings.TrimSpace(record.DomainID) == "" {
 		return fmt.Errorf("%w: deleted domain schema requires transaction domain_id", ErrInvalidInput)
 	}
-	return nil
+	return validateEmbeddingCommitRecordShape(*record)
 }
 
 func firstRecordDomainID(record graphCommitRecord) string {
@@ -189,6 +190,9 @@ func firstRecordDomainID(record graphCommitRecord) string {
 	}
 	if record.DomainSchema != nil && record.DomainSchema.DomainID != uuid.Nil {
 		return record.DomainSchema.DomainID.String()
+	}
+	if record.EmbeddingSet != nil {
+		return strings.TrimSpace(record.EmbeddingSet.DomainID)
 	}
 	return ""
 }
@@ -308,7 +312,7 @@ func mapGraphRaftProposalError(partitionID uint32, err error) error {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrConflict) || errors.Is(err, ErrRevisionFenceConflict) || errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrIdempotencyCapacity) {
+		errors.Is(err, ErrConflict) || errors.Is(err, ErrRevisionFenceConflict) || errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrIdempotencyCapacity) || errors.Is(err, ErrEmbeddingConflict) {
 		return err
 	}
 	// Group.Propose returns deterministic state-machine status errors unchanged.
@@ -331,6 +335,9 @@ func (m *Module) buildGraphCommitRaftCommand(record graphCommitRecord, partition
 	}
 	record.Version = 2
 	record.CommandID = commandID
+	if err := validateEmbeddingHardLimits(record); err != nil {
+		return consensus.RaftCommand{}, err
+	}
 	transactionID, err := graphStorageTransactionID(record.TransactionID, commandID)
 	if err != nil {
 		return consensus.RaftCommand{}, err
@@ -342,6 +349,9 @@ func (m *Module) buildGraphCommitRaftCommand(record graphCommitRecord, partition
 	payload, err := json.Marshal(record)
 	if err != nil {
 		return consensus.RaftCommand{}, err
+	}
+	if recordHasEmbeddingMutation(record) && len(payload) > HardEmbeddingCommandBytes {
+		return consensus.RaftCommand{}, embeddingResourceExhausted(EmbeddingReasonCommandBytes, HardEmbeddingCommandBytes, int64(len(payload)))
 	}
 	return consensus.NewVersionedSpaceCommand(domainspace.SpaceID(spaceID), partitionCount, recordTypeGraphCommit, 2, payload, commandID)
 }
@@ -412,6 +422,9 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 	if strings.TrimSpace(record.SpaceID) != strings.TrimSpace(cmd.SpaceID) {
 		return fmt.Errorf("graph raft command space_id mismatch: command=%s payload=%s", cmd.SpaceID, record.SpaceID)
 	}
+	if err := validateEmbeddingHardLimits(record); err != nil {
+		return err
+	}
 	if err := m.validateBlobReferences(ctx, record.SpaceID, record.PutNodes); err != nil {
 		return err
 	}
@@ -428,11 +441,16 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 		}
 		return m.rememberRaftAppliedCommand(context.WithoutCancel(ctx), cmd.CommandID)
 	}
-	event, changes, err := m.graphChangeEventFromRaftRecord(ctx, record, cmd.CommandID)
-	if err != nil {
-		return err
+	var event graphchange.CommittedEvent
+	if !recordHasEmbeddingMutation(record) {
+		var changes []graphchange.Change
+		var err error
+		event, changes, err = m.graphChangeEventFromRaftRecord(ctx, record, cmd.CommandID)
+		if err != nil {
+			return err
+		}
+		event.Changes = changes
 	}
-	event.Changes = changes
 	revision, appliedRecord, info, err := m.applyGraphCommitRecordCommand(ctx, record, cmd.CommandID)
 	if err != nil {
 		if record.Idempotency != nil && (errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrIdempotencyCapacity)) {
@@ -480,7 +498,7 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 		_ = m.deliverIdempotencyEvent(ctx, store, *info.Idempotency)
 		return nil
 	}
-	if info.IdempotentReplay {
+	if info.IdempotentReplay || recordHasEmbeddingMutation(record) {
 		return nil
 	}
 	m.notifyRaftApplyChangeSink(ctx, info, event)

@@ -20,6 +20,10 @@ const (
 // ChangeBatchKindGraph identifies the Phase 1 graph logical journal payload.
 const ChangeBatchKindGraph = "graph.change.v1"
 
+// ChangeBatchKindEmbedding identifies bounded logical embedding-set changes.
+// Payloads never include raw vectors or replica-local physical locations.
+const ChangeBatchKindEmbedding = "embedding.change.v1"
+
 var preparedRecordMagic = []byte("KPREP1\n")
 
 // FamilyKind identifies one authoritative record family participating in a
@@ -27,10 +31,15 @@ var preparedRecordMagic = []byte("KPREP1\n")
 type FamilyKind string
 
 const (
-	FamilyGraphNode    FamilyKind = "graph.node"
-	FamilyGraphEdge    FamilyKind = "graph.edge"
-	FamilyJournal      FamilyKind = "journal.change_batch"
-	FamilyDomainSchema FamilyKind = "schema.domain"
+	FamilyGraphNode         FamilyKind = "graph.node"
+	FamilyGraphEdge         FamilyKind = "graph.edge"
+	FamilyJournal           FamilyKind = "journal.change_batch"
+	FamilyDomainSchema      FamilyKind = "schema.domain"
+	FamilyEmbeddingSet      FamilyKind = "embedding.set"
+	FamilyEmbeddingBatch    FamilyKind = "embedding.batch"
+	FamilyEmbeddingInstance FamilyKind = "embedding.instance"
+	FamilyEmbeddingVector   FamilyKind = "embedding.vector"
+	FamilyEmbeddingLocation FamilyKind = "embedding.location"
 )
 
 // ChangeBatchInput is the deterministic logical journal input attached before
@@ -268,8 +277,23 @@ func validateTransactionCommit(record TransactionCommitRecord) error {
 		return fmt.Errorf("%w: transaction commit is missing records or change batch", ErrInvalidRecord)
 	}
 	for index, reference := range record.Records {
-		if reference.Ordinal != uint32(index+1) || reference.Family == "" || reference.RecordKind == 0 || reference.EntityID == "" || reference.Location.Segment == "" || reference.Location.Offset < segmentHeaderLen || reference.Location.Length < recordHeaderLen || len(reference.PayloadSHA256) != sha256.Size*2 {
+		if reference.Ordinal != uint32(index+1) || reference.Family == "" || reference.RecordKind == 0 || reference.EntityID == "" || reference.Location.Segment == "" || len(reference.PayloadSHA256) != sha256.Size*2 {
 			return fmt.Errorf("%w: invalid prepared record reference", ErrInvalidRecord)
+		}
+		if _, err := uuid.Parse(reference.EntityID); err != nil {
+			return fmt.Errorf("%w: invalid prepared record entity identity", ErrInvalidRecord)
+		}
+		if reference.Family == FamilyEmbeddingVector {
+			if reference.RecordKind != RecordKindEmbeddingVectorPut || reference.Location.Offset < 0 || reference.Location.Length == 0 || reference.PayloadLength != reference.Location.Length {
+				return fmt.Errorf("%w: invalid prepared vector reference", ErrInvalidRecord)
+			}
+			if _, err := uuid.Parse(reference.Location.Segment); err != nil {
+				return fmt.Errorf("%w: invalid prepared vector segment identity", ErrInvalidRecord)
+			}
+			continue
+		}
+		if reference.Location.Offset < segmentHeaderLen || reference.Location.Length < recordHeaderLen {
+			return fmt.Errorf("%w: invalid prepared record location", ErrInvalidRecord)
 		}
 	}
 	wantRanges := participatingFamilyRanges(record.Records)

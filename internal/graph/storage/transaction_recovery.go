@@ -95,8 +95,17 @@ func (s *LocalStore) loadAuthoritativeTransactions(ctx context.Context) error {
 	for _, transaction := range committed {
 		transactionID := uuid.MustParse(transaction.record.TransactionID)
 		var changeBatch CommittedChangeBatch
+		vectorReferences := map[string]PreparedRecordReference{}
+		mappingRecords := map[string]embeddingLocationRecord{}
 		for _, reference := range transaction.record.Records {
-			if reference.Family != FamilyJournal && transaction.record.Revision <= s.loadedCheckpointRevision {
+			if reference.Family == FamilyEmbeddingVector {
+				if _, err := s.validateCommittedVectorReference(reference); err != nil {
+					return fmt.Errorf("%w: committed transaction %s cannot read embedding vector %s: %v", ErrInvalidRecord, transaction.record.TransactionID, reference.EntityID, err)
+				}
+				vectorReferences[reference.EntityID] = reference
+				continue
+			}
+			if reference.Family != FamilyJournal && !isEmbeddingPreparedFamily(reference.Family) && transaction.record.Revision <= s.loadedCheckpointRevision {
 				continue
 			}
 			scanned, err := s.readPreparedRecord(reference)
@@ -113,6 +122,13 @@ func (s *LocalStore) loadAuthoritativeTransactions(ctx context.Context) error {
 			if envelope.TransactionID != transaction.record.TransactionID || envelope.CommandID != transaction.record.CommandID || envelope.Family != reference.Family || envelope.Ordinal != reference.Ordinal || envelope.PayloadLength != reference.PayloadLength || envelope.PayloadSHA256 != reference.PayloadSHA256 {
 				return fmt.Errorf("%w: committed prepared record envelope mismatch", ErrInvalidRecord)
 			}
+			if reference.Family == FamilyEmbeddingLocation {
+				mapping, err := decodeEmbeddingLocation(envelope.Payload)
+				if err != nil {
+					return err
+				}
+				mappingRecords[string(mapping.EmbeddingID)] = mapping
+			}
 			if samePreparedRecordReference(reference, transaction.record.ChangeBatch) {
 				batch, err := decodeChangeBatchRecord(envelope.Payload)
 				if err != nil {
@@ -122,6 +138,11 @@ func (s *LocalStore) loadAuthoritativeTransactions(ctx context.Context) error {
 					return fmt.Errorf("%w: committed change batch does not match transaction", ErrInvalidRecord)
 				}
 				changeBatch = batch
+			}
+		}
+		if len(vectorReferences) > 0 || len(mappingRecords) > 0 {
+			if err := s.validateEmbeddingTransactionMappings(vectorReferences, mappingRecords); err != nil {
+				return err
 			}
 		}
 		if changeBatch.Revision == 0 {
@@ -296,6 +317,8 @@ func (s *LocalStore) preparedFamilySegments(family FamilyKind) (SegmentKind, []s
 		return SegmentKindJournal, s.manifest.JournalSegments, nil
 	case FamilyDomainSchema:
 		return SegmentKindSchema, s.manifest.SchemaSegments, nil
+	case FamilyEmbeddingSet, FamilyEmbeddingBatch, FamilyEmbeddingInstance, FamilyEmbeddingLocation:
+		return SegmentKindEmbedding, s.manifest.EmbeddingSegments, nil
 	default:
 		return 0, nil, fmt.Errorf("unsupported family %q", family)
 	}

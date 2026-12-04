@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	derived "github.com/myceldb/mycel/internal/derived/model"
+	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
+	embeddingstorage "github.com/myceldb/mycel/internal/embedding/storage"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
@@ -59,6 +61,10 @@ type graphCommitRecord struct {
 	DomainSchema              *schemamodel.DomainSchema         `json:"domain_schema,omitempty"`
 	DeleteDomainSchema        bool                              `json:"delete_domain_schema,omitempty"`
 	ExpectedCatalogRevision   *uint64                           `json:"expected_catalog_revision,omitempty"`
+	EmbeddingSet              *embeddingmodel.Set               `json:"embedding_set,omitempty"`
+	EmbeddingBatch            *embeddingmodel.Batch             `json:"embedding_batch,omitempty"`
+	EmbeddingTypeDescriptor   *embeddingstorage.TypeDescriptor  `json:"embedding_type_descriptor,omitempty"`
+	EmbeddingInstances        []embeddingmodel.Instance         `json:"embedding_instances,omitempty"`
 	OperationCount            int32                             `json:"operation_count"`
 	Idempotency               *graphCommitIdempotency           `json:"idempotency,omitempty"`
 	IdempotencyAcknowledgment *graphIdempotencyRecordReference  `json:"idempotency_acknowledgment,omitempty"`
@@ -127,6 +133,9 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 	if err := normalizeGraphCommitRecordDomain(&payload); err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, err
 	}
+	if err := validateEmbeddingHardLimits(payload); err != nil {
+		return 0, payload, graphstorage.CommitInfo{}, err
+	}
 	timing.Normalize = time.Since(stepStart)
 	stepStart = time.Now()
 	store, err := m.store(ctx, payload.SpaceID, payload.DomainID)
@@ -191,9 +200,15 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 	event.InvalidatedDataRefs = append([]derived.DataRef(nil), invalidatedDataRefs...)
 	event.DependencyPublications = append([]derived.DerivedState(nil), payload.DependencyPublications...)
 	event.SecurityMutations = append([]derived.SecurityOverlayMutation(nil), payload.SecurityMutations...)
-	batchEvent := event.NormalizedCopy()
-	batchEvent.Changes = nil
-	eventPayload, err := json.Marshal(batchEvent)
+	changeBatch := graphstorage.ChangeBatchInput{Kind: graphstorage.ChangeBatchKindGraph}
+	if recordHasEmbeddingMutation(payload) {
+		changeBatch.Kind = graphstorage.ChangeBatchKindEmbedding
+		changeBatch.Payload, err = embeddingChangeBatchPayload(payload)
+	} else {
+		batchEvent := event.NormalizedCopy()
+		batchEvent.Changes = nil
+		changeBatch.Payload, err = json.Marshal(batchEvent)
+	}
 	if err != nil {
 		return 0, payload, graphstorage.CommitInfo{}, err
 	}
@@ -206,7 +221,7 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 		_ = storageTx.Rollback()
 		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 	}
-	if err := storageTx.SetChangeBatch(graphstorage.ChangeBatchInput{Kind: graphstorage.ChangeBatchKindGraph, Payload: eventPayload}); err != nil {
+	if err := storageTx.SetChangeBatch(changeBatch); err != nil {
 		_ = storageTx.Rollback()
 		return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 	}
@@ -282,6 +297,26 @@ func (m *Module) applyGraphCommitRecordCommand(ctx context.Context, payload grap
 			return 0, payload, graphstorage.CommitInfo{}, err
 		}
 		if err := storageTx.DeleteDomainSchema(domaingraph.DomainID(domainID)); err != nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+		}
+	}
+	if payload.EmbeddingSet != nil {
+		if payload.EmbeddingTypeDescriptor == nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, fmt.Errorf("embedding set type descriptor is required")
+		}
+		if err := storageTx.PutEmbeddingSet(graphstorage.EmbeddingSetMutation{Set: *payload.EmbeddingSet, Descriptor: *payload.EmbeddingTypeDescriptor}); err != nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
+		}
+	}
+	if payload.EmbeddingBatch != nil {
+		if payload.EmbeddingTypeDescriptor == nil {
+			_ = storageTx.Rollback()
+			return 0, payload, graphstorage.CommitInfo{}, fmt.Errorf("embedding batch type descriptor is required")
+		}
+		if err := storageTx.PutEmbeddingBatch(graphstorage.EmbeddingBatchMutation{Batch: *payload.EmbeddingBatch, Descriptor: *payload.EmbeddingTypeDescriptor, Instances: payload.EmbeddingInstances}); err != nil {
 			_ = storageTx.Rollback()
 			return 0, payload, graphstorage.CommitInfo{}, mapStorageError(err)
 		}

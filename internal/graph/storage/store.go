@@ -10,6 +10,8 @@ import (
 	"sort"
 	"sync"
 
+	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
+	embeddingstorage "github.com/myceldb/mycel/internal/embedding/storage"
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/fsperm"
 
@@ -21,20 +23,22 @@ import (
 	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
-const storeManifestVersion = 3
+const storeManifestVersion = 4
 
 type manifest struct {
-	FormatVersion        int      `json:"format_version"`
-	NodeSegments         []string `json:"node_segments"`
-	EdgeSegments         []string `json:"edge_segments"`
-	TxnSegments          []string `json:"txn_segments"`
-	JournalSegments      []string `json:"journal_segments,omitempty"`
-	SchemaSegments       []string `json:"schema_segments,omitempty"`
-	ActiveNodeSegment    string   `json:"active_node_segment"`
-	ActiveEdgeSegment    string   `json:"active_edge_segment"`
-	ActiveTxnSegment     string   `json:"active_txn_segment"`
-	ActiveJournalSegment string   `json:"active_journal_segment,omitempty"`
-	ActiveSchemaSegment  string   `json:"active_schema_segment,omitempty"`
+	FormatVersion          int      `json:"format_version"`
+	NodeSegments           []string `json:"node_segments"`
+	EdgeSegments           []string `json:"edge_segments"`
+	TxnSegments            []string `json:"txn_segments"`
+	JournalSegments        []string `json:"journal_segments,omitempty"`
+	SchemaSegments         []string `json:"schema_segments,omitempty"`
+	EmbeddingSegments      []string `json:"embedding_segments,omitempty"`
+	ActiveNodeSegment      string   `json:"active_node_segment"`
+	ActiveEdgeSegment      string   `json:"active_edge_segment"`
+	ActiveTxnSegment       string   `json:"active_txn_segment"`
+	ActiveJournalSegment   string   `json:"active_journal_segment,omitempty"`
+	ActiveSchemaSegment    string   `json:"active_schema_segment,omitempty"`
+	ActiveEmbeddingSegment string   `json:"active_embedding_segment,omitempty"`
 }
 
 type Options struct {
@@ -54,6 +58,8 @@ type LocalStore struct {
 	txns          *segment
 	journal       *segment
 	schemas       *segment
+	embeddings    *segment
+	vectors       *embeddingstorage.Store
 	nodeRecords   map[graph.NodeID]graph.Node
 	edgeRecords   map[graph.EdgeID]graph.Edge
 	nodeMeta      map[graph.NodeID]NodeMeta
@@ -87,6 +93,16 @@ type LocalStore struct {
 	domainSchema              *schema.DomainSchema
 	domainSchemaHistory       []domainSchemaVersion
 	domainSchemaModRev        uint64
+	embeddingSets             map[embeddingmodel.SetID]embeddingmodel.Set
+	embeddingSetHistory       map[embeddingmodel.SetID][]embeddingSetVersion
+	embeddingSetModRev        map[embeddingmodel.SetID]uint64
+	embeddingSetIdentity      map[string]embeddingmodel.SetID
+	embeddingSetDescriptors   map[embeddingmodel.SetID]embeddingstorage.TypeDescriptor
+	embeddingBatches          map[embeddingmodel.SetID]map[embeddingmodel.BatchID]embeddingmodel.Batch
+	embeddingBatchProgress    map[embeddingmodel.SetID]map[embeddingmodel.BatchID]embeddingmodel.BatchProgress
+	embeddingInstances        map[embeddingmodel.EmbeddingID]embeddingInstanceRecord
+	embeddingInstanceKeys     map[embeddingmodel.SetID]map[string]embeddingmodel.EmbeddingID
+	embeddingMappings         map[embeddingmodel.EmbeddingID]embeddingstorage.Location
 	revision                  uint64
 	retentionWatermark        uint64
 	// nodeModRev/edgeModRev record the store revision at which each entity was
@@ -121,6 +137,18 @@ type domainSchemaVersion struct {
 	Revision uint64
 	Schema   schema.DomainSchema
 	Deleted  bool
+}
+
+type embeddingSetVersion struct {
+	Revision uint64
+	Set      embeddingmodel.Set
+	Deleted  bool
+}
+
+type embeddingInstanceRecord struct {
+	Instance embeddingmodel.Instance
+	BatchID  embeddingmodel.BatchID
+	Revision uint64
 }
 
 func Open(ctx context.Context, spacePath string) (*LocalStore, error) {
@@ -201,6 +229,14 @@ func (s *LocalStore) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.embeddings, err = openSegment(filepath.Join(s.path, m.ActiveEmbeddingSegment), SegmentKindEmbedding, s.encryption)
+	if err != nil {
+		return err
+	}
+	s.vectors, err = embeddingstorage.Open(embeddingstorage.Config{Directory: filepath.Join(s.path, "vectors")})
+	if err != nil {
+		return err
+	}
 	s.state = StoreStateRebuildingIndex
 	loaded, err := s.loadCheckpoint(ctx)
 	if err != nil {
@@ -244,6 +280,11 @@ func (s *LocalStore) loadManifest() (manifest, error) {
 			m.ActiveSchemaSegment = m.SchemaSegments[0]
 			migrated = true
 		}
+		if m.FormatVersion < 4 {
+			m.EmbeddingSegments = []string{"segments/embedding-000001.kseg"}
+			m.ActiveEmbeddingSegment = m.EmbeddingSegments[0]
+			migrated = true
+		}
 		if migrated {
 			m.FormatVersion = storeManifestVersion
 			if err := writeStoreManifest(path, m); err != nil {
@@ -256,12 +297,15 @@ func (s *LocalStore) loadManifest() (manifest, error) {
 		if len(m.SchemaSegments) == 0 || m.ActiveSchemaSegment == "" {
 			return manifest{}, fmt.Errorf("%w: graph store manifest is missing schema family", ErrInvalidRecord)
 		}
+		if len(m.EmbeddingSegments) == 0 || m.ActiveEmbeddingSegment == "" {
+			return manifest{}, fmt.Errorf("%w: graph store manifest is missing embedding family", ErrInvalidRecord)
+		}
 		return m, nil
 	}
 	if !os.IsNotExist(err) {
 		return manifest{}, err
 	}
-	m := manifest{FormatVersion: storeManifestVersion, NodeSegments: []string{"segments/nodes-000001.kseg"}, EdgeSegments: []string{"segments/edges-000001.kseg"}, TxnSegments: []string{"segments/txns-000001.kseg"}, JournalSegments: []string{"segments/journal-000001.kseg"}, SchemaSegments: []string{"segments/schema-000001.kseg"}, ActiveNodeSegment: "segments/nodes-000001.kseg", ActiveEdgeSegment: "segments/edges-000001.kseg", ActiveTxnSegment: "segments/txns-000001.kseg", ActiveJournalSegment: "segments/journal-000001.kseg", ActiveSchemaSegment: "segments/schema-000001.kseg"}
+	m := manifest{FormatVersion: storeManifestVersion, NodeSegments: []string{"segments/nodes-000001.kseg"}, EdgeSegments: []string{"segments/edges-000001.kseg"}, TxnSegments: []string{"segments/txns-000001.kseg"}, JournalSegments: []string{"segments/journal-000001.kseg"}, SchemaSegments: []string{"segments/schema-000001.kseg"}, EmbeddingSegments: []string{"segments/embedding-000001.kseg"}, ActiveNodeSegment: "segments/nodes-000001.kseg", ActiveEdgeSegment: "segments/edges-000001.kseg", ActiveTxnSegment: "segments/txns-000001.kseg", ActiveJournalSegment: "segments/journal-000001.kseg", ActiveSchemaSegment: "segments/schema-000001.kseg", ActiveEmbeddingSegment: "segments/embedding-000001.kseg"}
 	return m, writeStoreManifest(path, m)
 }
 
@@ -314,6 +358,11 @@ func (s *LocalStore) rebuildIndexes(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, seg := range s.manifest.EmbeddingSegments {
+		if err := s.replayEmbeddingSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
+			return err
+		}
+	}
 	for key, meta := range s.indexMetadata {
 		if meta.BuildState == IndexBuildStateReady {
 			meta.LastIndexedGraphRevision = s.revision
@@ -353,6 +402,16 @@ func (s *LocalStore) resetIndexes() {
 	s.domainSchema = nil
 	s.domainSchemaHistory = nil
 	s.domainSchemaModRev = 0
+	s.embeddingSets = map[embeddingmodel.SetID]embeddingmodel.Set{}
+	s.embeddingSetHistory = map[embeddingmodel.SetID][]embeddingSetVersion{}
+	s.embeddingSetModRev = map[embeddingmodel.SetID]uint64{}
+	s.embeddingSetIdentity = map[string]embeddingmodel.SetID{}
+	s.embeddingSetDescriptors = map[embeddingmodel.SetID]embeddingstorage.TypeDescriptor{}
+	s.embeddingBatches = map[embeddingmodel.SetID]map[embeddingmodel.BatchID]embeddingmodel.Batch{}
+	s.embeddingBatchProgress = map[embeddingmodel.SetID]map[embeddingmodel.BatchID]embeddingmodel.BatchProgress{}
+	s.embeddingInstances = map[embeddingmodel.EmbeddingID]embeddingInstanceRecord{}
+	s.embeddingInstanceKeys = map[embeddingmodel.SetID]map[string]embeddingmodel.EmbeddingID{}
+	s.embeddingMappings = map[embeddingmodel.EmbeddingID]embeddingstorage.Location{}
 	s.nodeModRev = map[graph.NodeID]uint64{}
 	s.edgeModRev = map[graph.EdgeID]uint64{}
 	s.dataModRev = map[string]uint64{}
@@ -393,6 +452,16 @@ func (s *LocalStore) Close() error {
 	}
 	if s.schemas != nil {
 		if e := s.schemas.close(); err == nil {
+			err = e
+		}
+	}
+	if s.embeddings != nil {
+		if e := s.embeddings.close(); err == nil {
+			err = e
+		}
+	}
+	if s.vectors != nil {
+		if e := s.vectors.Close(); err == nil {
 			err = e
 		}
 	}

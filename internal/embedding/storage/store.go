@@ -179,6 +179,21 @@ func (s *Store) Checkpoint(segmentIDs []SegmentID) error {
 	return nil
 }
 
+// Descriptor returns the immutable homogeneous type contract for a location.
+func (s *Store) Descriptor(location Location) (TypeDescriptor, error) {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return TypeDescriptor{}, errors.New("authoritative vector store is closed")
+	}
+	segment, ok := s.segments[location.SegmentID]
+	s.mu.RUnlock()
+	if !ok {
+		return TypeDescriptor{}, fmt.Errorf("authoritative vector segment %s not found", location.SegmentID)
+	}
+	return segment.Header().Descriptor(), nil
+}
+
 func (s *Store) Read(location Location) ([]byte, error) {
 	s.mu.RLock()
 	if s.closed {

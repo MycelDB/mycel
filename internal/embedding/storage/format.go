@@ -33,9 +33,9 @@ var (
 type SegmentID string
 
 type TypeDescriptor struct {
-	EmbeddingTypeID          string
-	EmbeddingTypeFingerprint [32]byte
-	Dimensions               uint32
+	EmbeddingTypeID          string   `json:"embedding_type_id"`
+	EmbeddingTypeFingerprint [32]byte `json:"embedding_type_fingerprint"`
+	Dimensions               uint32   `json:"dimensions"`
 }
 
 type SegmentHeader struct {

@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	derived "github.com/myceldb/mycel/internal/derived/model"
+	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
+	embeddingstorage "github.com/myceldb/mycel/internal/embedding/storage"
 	"github.com/myceldb/mycel/internal/graph/model"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	schema "github.com/myceldb/mycel/internal/schema/model"
@@ -23,6 +25,10 @@ type localTxn struct {
 	edgeDeletes                   []graph.EdgeID
 	domainSchemaPut               *schema.DomainSchema
 	domainSchemaDelete            graph.DomainID
+	embeddingSetPut               *EmbeddingSetMutation
+	embeddingBatchPut             *EmbeddingBatchMutation
+	embeddingBatchProgress        *embeddingmodel.BatchProgress
+	preparedVectorSegments        []embeddingstorage.SegmentID
 	expectedRevision              *uint64
 	revisionFences                []RevisionFence
 	dataRevisionFences            []DataRevisionFence
@@ -248,6 +254,17 @@ func (t *localTxn) touchedDomains() map[graph.DomainID]struct{} {
 }
 
 func (t *localTxn) syncDataSegments(timing *CommitTiming) error {
+	if len(t.preparedVectorSegments) > 0 {
+		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
+			return err
+		}
+		start := time.Now()
+		if err := t.store.vectors.Checkpoint(t.preparedVectorSegments); err != nil {
+			t.store.state = StoreStateError
+			return err
+		}
+		timing.VectorSync = time.Since(start)
+	}
 	if len(t.nodePuts) > 0 || len(t.nodeDeletes) > 0 {
 		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
 			return err
@@ -281,6 +298,17 @@ func (t *localTxn) syncDataSegments(timing *CommitTiming) error {
 		}
 		timing.SchemaSync = time.Since(start)
 	}
+	if t.embeddingSetPut != nil || t.embeddingBatchPut != nil {
+		if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
+			return err
+		}
+		start := time.Now()
+		if err := t.store.embeddings.sync(); err != nil {
+			t.store.state = StoreStateError
+			return err
+		}
+		timing.EmbeddingSync = time.Since(start)
+	}
 	if err := t.store.faults.Hit(faultinject.FamilyRecordSync); err != nil {
 		return err
 	}
@@ -304,6 +332,13 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	}
 	if t.domainSchemaDelete != uuid.Nil {
 		timing.SchemaDeletes = 1
+	}
+	if t.embeddingSetPut != nil {
+		timing.EmbeddingSetPuts = 1
+	}
+	if t.embeddingBatchPut != nil {
+		timing.EmbeddingBatches = 1
+		timing.EmbeddingVectors = len(t.embeddingBatchPut.Instances)
 	}
 	lockStart := time.Now()
 	t.store.mu.Lock()
@@ -333,6 +368,11 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 		t.closed = true
 		timing.Total = time.Since(totalStart)
 		return CommitInfo{TxnID: t.id, CommandID: t.commandID, NextRevision: existing.Revision, Timing: timing, IdempotentReplay: true}, nil
+	}
+	if info, replay, err := t.embeddingBatchReplayLocked(timing, totalStart); err != nil {
+		return CommitInfo{}, err
+	} else if replay {
+		return info, nil
 	}
 
 	var idempotency *IdempotencyRecord
@@ -408,6 +448,9 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	timing.IndexValidation = time.Since(stepStart)
 
 	nextRevision := t.store.revision + 1
+	if err := t.prepareEmbeddingMutationsLocked(nextRevision); err != nil {
+		return CommitInfo{}, err
+	}
 	changedDataRefs := make([]derived.DataRef, 0)
 	deletedNodeDataKeys := make(map[graph.NodeID][]string, len(t.nodeDeletes))
 	for _, id := range t.nodeDeletes {
@@ -472,7 +515,14 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 	edgeLocs := make([]RecordLocation, len(t.edgePuts))
 	nodeDelLocs := make([]RecordLocation, len(t.nodeDeletes))
 	edgeDelLocs := make([]RecordLocation, len(t.edgeDeletes))
-	references := make([]PreparedRecordReference, 0, len(t.nodePuts)+len(t.nodeDeletes)+len(t.edgePuts)+len(t.edgeDeletes)+2)
+	embeddingRecordCapacity := 0
+	if t.embeddingSetPut != nil {
+		embeddingRecordCapacity++
+	}
+	if t.embeddingBatchPut != nil {
+		embeddingRecordCapacity += 1 + len(t.embeddingBatchPut.Instances)*3
+	}
+	references := make([]PreparedRecordReference, 0, len(t.nodePuts)+len(t.nodeDeletes)+len(t.edgePuts)+len(t.edgeDeletes)+embeddingRecordCapacity+2)
 	ordinal := uint32(1)
 	stepStart = time.Now()
 	for i, node := range t.nodePuts {
@@ -544,6 +594,13 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 		ordinal++
 	}
 	timing.SchemaAppend = time.Since(stepStart)
+
+	stepStart = time.Now()
+	embeddingLocations, err := t.appendEmbeddingRecords(&ordinal, &references)
+	if err != nil {
+		return CommitInfo{}, err
+	}
+	timing.EmbeddingAppend = time.Since(stepStart)
 
 	stepStart = time.Now()
 	changeBatchPayload, changeBatch, err := encodeChangeBatchRecord(nextRevision, t.id, t.commandID, t.changeBatch)
@@ -641,6 +698,7 @@ func (t *localTxn) CommitWithInfo() (CommitInfo, error) {
 		t.store.domainSchemaHistory = append(t.store.domainSchemaHistory, domainSchemaVersion{Revision: nextRevision, Schema: schema.DomainSchema{DomainID: t.domainSchemaDelete}, Deleted: true})
 		t.store.domainSchemaModRev = nextRevision
 	}
+	t.applyEmbeddingMutations(nextRevision, embeddingLocations)
 	t.store.revision = nextRevision
 	if idempotency != nil {
 		stored := cloneIdempotencyRecord(*idempotency)

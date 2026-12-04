@@ -557,6 +557,11 @@ func (s *LocalStore) rebuildCheckpointHistory(ctx context.Context, throughRevisi
 			return err
 		}
 	}
+	for _, segmentID := range s.manifest.EmbeddingSegments {
+		if err := s.replayEmbeddingSegmentFrom(filepath.Join(s.path, segmentID), segmentHeaderLen, committed); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -737,6 +742,14 @@ func (s *LocalStore) replayCheckpointTail(ctx context.Context, state CheckpointS
 			return err
 		}
 		if err := s.replaySchemaSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
+			return err
+		}
+	}
+	for _, seg := range s.manifest.EmbeddingSegments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.replayEmbeddingSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
 			return err
 		}
 	}

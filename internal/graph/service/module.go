@@ -117,6 +117,7 @@ type Module struct {
 	revisionFenceDependencyValidator RevisionFenceDependencyValidator
 	raftAppliedCommands              map[string]struct{}
 	raftAppliedCommandsPersistMu     sync.Mutex
+	pendingEmbeddingProposals        map[uint32]int
 	logger                           *slog.Logger
 	writeTrace                       writetrace.Config
 	idempotencyReplayHits            atomic.Uint64
@@ -149,7 +150,7 @@ func NewModule() *Module {
 	return &Module{
 		stores: map[domainStoreKey]*graphstorage.LocalStore{}, dependencies: map[domainStoreKey]*dependency.Graph{}, graphChangeJournals: map[uint32]*graphjournal.Journal{}, graphJournalCursors: map[string]graphChangeJournalCursorRecord{}, overlays: map[string]*overlay{},
 		transactionMutationLocks: map[string]*transactionMutationLock{}, activeMutationScopes: map[string]*mutationScope{}, finalizedTransactions: map[string]transactionFinalization{},
-		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
+		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, pendingEmbeddingProposals: map[uint32]int{}, gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
 	}
 }
 
@@ -687,6 +688,9 @@ func (m *Module) Init(ctx context.Context, host runtime.Host) runtime.InitResult
 	}
 	if m.raftAppliedCommands == nil {
 		m.raftAppliedCommands = map[string]struct{}{}
+	}
+	if m.pendingEmbeddingProposals == nil {
+		m.pendingEmbeddingProposals = map[uint32]int{}
 	}
 	if m.checkpointStates == nil {
 		m.checkpointStates = map[domainStoreKey]checkpointRuntimeState{}
@@ -4033,6 +4037,9 @@ func mapStorageError(err error) error {
 	}
 	if errors.Is(err, graphstorage.ErrIdempotencyCapacity) {
 		return ErrIdempotencyCapacity
+	}
+	if errors.Is(err, graphstorage.ErrEmbeddingBatchConflict) || errors.Is(err, graphstorage.ErrEmbeddingEntityConflict) {
+		return ErrEmbeddingConflict
 	}
 	if errors.Is(err, graphstorage.ErrTxnClosed) || errors.Is(err, graphstorage.ErrClosed) || errors.Is(err, graphstorage.ErrIndexUnavailable) {
 		return ErrInvalidState
