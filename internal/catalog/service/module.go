@@ -875,6 +875,12 @@ func validateEmbeddingType(item model.EmbeddingType) error {
 	if item.NumericalContract.ComponentFormat != model.ComponentFloat32 {
 		return status.Error(codes.InvalidArgument, "only FLOAT32 embedding components are supported")
 	}
+	if !item.NumericalContract.PreserveFiniteSubnormals {
+		return status.Error(codes.InvalidArgument, "embedding types must preserve finite Float32 subnormals")
+	}
+	if !item.NumericalContract.PreserveSignedZeroBytes {
+		return status.Error(codes.InvalidArgument, "embedding types must preserve signed-zero bytes")
+	}
 	switch item.NumericalContract.Metric {
 	case model.MetricCosine, model.MetricInnerProduct, model.MetricSquaredL2:
 	default:

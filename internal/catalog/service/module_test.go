@@ -26,6 +26,23 @@ func typeInput(key, spaceID string, dimensions uint32) CreateEmbeddingTypeInput 
 	return CreateEmbeddingTypeInput{ID: model.EmbeddingTypeID(uuid.NewString()), Key: key, DisplayName: key, SpaceID: spaceID, Dimensions: dimensions, NumericalContract: model.NumericalContract{ComponentFormat: model.ComponentFloat32, Metric: model.MetricCosine, Normalization: model.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true, UnitL2Tolerance: 1e-4}, IdempotencyKey: key}
 }
 
+func TestEmbeddingTypeRejectsNumericalContractsThatLoseAcceptedFloat32Bytes(t *testing.T) {
+	ctx := context.Background()
+	module := newTestModule(t)
+
+	withoutSubnormals := typeInput("without-subnormals", "space-a", 8)
+	withoutSubnormals.NumericalContract.PreserveFiniteSubnormals = false
+	if _, err := module.CreateEmbeddingType(ctx, withoutSubnormals); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("subnormal-losing contract code = %v, want INVALID_ARGUMENT (err=%v)", status.Code(err), err)
+	}
+
+	withoutSignedZero := typeInput("without-signed-zero", "space-a", 8)
+	withoutSignedZero.NumericalContract.PreserveSignedZeroBytes = false
+	if _, err := module.CreateEmbeddingType(ctx, withoutSignedZero); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("signed-zero-losing contract code = %v, want INVALID_ARGUMENT (err=%v)", status.Code(err), err)
+	}
+}
+
 func TestEmbeddingTypeStructuralFieldsAreImmutableAndMetadataUpdatesPreserveFingerprint(t *testing.T) {
 	ctx := context.Background()
 	module := newTestModule(t)
