@@ -38,6 +38,7 @@ import (
 	graphquery "github.com/myceldb/mycel/internal/graph/query"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	"github.com/myceldb/mycel/internal/graph/writetrace"
+	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
 	"github.com/myceldb/mycel/internal/projection"
 	runtime "github.com/myceldb/mycel/internal/runtime"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
@@ -118,6 +119,7 @@ type Module struct {
 	raftAppliedCommands              map[string]struct{}
 	raftAppliedCommandsPersistMu     sync.Mutex
 	pendingEmbeddingProposals        map[uint32]int
+	storageMaintenance               *maintenancescheduler.Scheduler
 	logger                           *slog.Logger
 	writeTrace                       writetrace.Config
 	idempotencyReplayHits            atomic.Uint64
@@ -183,6 +185,12 @@ func (m *Module) WithProjectionRegistryManager(manager *projection.RegistryManag
 	defer m.mu.Unlock()
 	m.projectionRegistries = manager
 	return m
+}
+
+func (m *Module) SetStorageMaintenanceScheduler(scheduler *maintenancescheduler.Scheduler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.storageMaintenance = scheduler
 }
 
 func (m *Module) WithTransactionLimits(limits GraphTransactionLimits) *Module {

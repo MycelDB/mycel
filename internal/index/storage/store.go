@@ -1,0 +1,799 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	indexflat "github.com/myceldb/mycel/internal/index/flat"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	"github.com/myceldb/mycel/internal/projection"
+)
+
+const (
+	manifestVersion     = uint32(1)
+	mappingVersion      = uint32(1)
+	manifestName        = "manifest.json"
+	flatFileName        = "generation.mycelflat"
+	mappingName         = "active.json"
+	MaterializerVersion = "mycel-flat-v1"
+)
+
+var (
+	ErrCorruptArtifact     = errors.New("index storage: corrupt artifact")
+	ErrGenerationNotFound  = errors.New("index storage: generation not found")
+	ErrPublicationConflict = errors.New("index storage: publication conflict")
+	ErrPinned              = errors.New("index storage: generation is pinned")
+)
+
+type Manifest struct {
+	Version            uint32                  `json:"version"`
+	Header             indexflat.Header        `json:"header"`
+	ProjectionID       projection.ProjectionID `json:"projection_id"`
+	Scope              projection.Scope        `json:"scope"`
+	ConfigurationEpoch uint64                  `json:"configuration_epoch"`
+	FencingEpoch       uint64                  `json:"fencing_epoch"`
+	FileBytes          uint64                  `json:"file_bytes"`
+	FileSHA256         string                  `json:"file_sha256"`
+	HeaderSHA256       string                  `json:"header_sha256"`
+	EntriesSHA256      string                  `json:"entries_sha256"`
+	ManifestDigest     string                  `json:"manifest_digest"`
+	CreateTime         time.Time               `json:"create_time"`
+}
+
+type mappingEntry struct {
+	GenerationID indexmodel.IndexGenerationID `json:"generation_id"`
+	Epoch        uint64                       `json:"epoch"`
+}
+
+type mappingDocument struct {
+	Version  uint32                                  `json:"version"`
+	Entries  map[string]mappingEntry                 `json:"entries"`
+	Fenced   map[string]indexmodel.IndexGenerationID `json:"fenced,omitempty"`
+	Checksum string                                  `json:"checksum"`
+}
+
+type Store struct {
+	mu            sync.Mutex
+	root          string
+	generations   string
+	private       string
+	quarantine    string
+	mapping       mappingDocument
+	pins          map[indexmodel.IndexGenerationID]uint64
+	pendingDelete map[indexmodel.IndexGenerationID]bool
+	privateBuilds map[string]struct{}
+}
+
+type BuildRequest struct {
+	Header                     indexflat.Header
+	EmbeddingIDs               []string
+	ExpectedActiveGenerationID indexmodel.IndexGenerationID
+	ProjectionID               projection.ProjectionID
+	Scope                      projection.Scope
+	ConfigurationEpoch         uint64
+	FencingEpoch               uint64
+}
+
+type Publication struct {
+	mu             sync.Mutex
+	store          *Store
+	privateDir     string
+	manifest       Manifest
+	expectedActive indexmodel.IndexGenerationID
+	artifact       projection.ArtifactManifest
+	activated      bool
+	aborted        bool
+	previous       *mappingEntry
+	previousFenced *indexmodel.IndexGenerationID
+}
+
+type Handle struct {
+	mu       sync.Mutex
+	store    *Store
+	manifest Manifest
+	reader   *indexflat.Reader
+	closed   bool
+}
+
+func Open(ctx context.Context, root string) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return nil, errors.New("index storage: root is required")
+	}
+	store := &Store{
+		root: root, generations: filepath.Join(root, "generations"), private: filepath.Join(root, "private"), quarantine: filepath.Join(root, "quarantine"),
+		pins: map[indexmodel.IndexGenerationID]uint64{}, pendingDelete: map[indexmodel.IndexGenerationID]bool{}, privateBuilds: map[string]struct{}{},
+	}
+	for _, directory := range []string{store.root, store.generations, store.private, store.quarantine} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	mapping, err := store.loadMapping()
+	if err != nil {
+		return nil, err
+	}
+	store.mapping = mapping
+	if err := store.recover(ctx); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publication, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := request.Header.Validate(); err != nil {
+		return nil, err
+	}
+	if request.ProjectionID == "" || request.Scope.SpaceID == "" || request.Scope.DomainID == "" || request.ConfigurationEpoch == 0 || request.FencingEpoch == 0 {
+		return nil, errors.New("index storage: projection publication evidence is incomplete")
+	}
+	projectionKey := strings.Join([]string{"vector-index", string(request.Header.IndexVersionID), string(request.Header.PartitionID)}, "/")
+	expectedProjectionID, err := projection.IDFor(projection.KindVectorIndex, request.Scope, projectionKey)
+	if err != nil || request.ProjectionID != expectedProjectionID {
+		return nil, errors.New("index storage: projection identity does not match the generation")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	privateDir := filepath.Join(s.private, string(request.Header.GenerationID)+".building."+uuid.NewString())
+	if err := os.Mkdir(privateDir, 0o700); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.privateBuilds[privateDir] = struct{}{}
+	s.mu.Unlock()
+	ok := false
+	defer func() {
+		if !ok {
+			s.mu.Lock()
+			delete(s.privateBuilds, privateDir)
+			s.mu.Unlock()
+			_ = os.RemoveAll(privateDir)
+		}
+	}()
+	metadata, err := indexflat.WriteFile(ctx, filepath.Join(privateDir, flatFileName), request.Header, request.EmbeddingIDs)
+	if err != nil {
+		return nil, err
+	}
+	manifest := Manifest{
+		Version: manifestVersion, Header: request.Header, ProjectionID: request.ProjectionID, Scope: request.Scope,
+		ConfigurationEpoch: request.ConfigurationEpoch, FencingEpoch: request.FencingEpoch,
+		FileBytes: metadata.Bytes, FileSHA256: metadata.SHA256,
+		HeaderSHA256: metadata.HeaderSHA256, EntriesSHA256: metadata.EntriesSHA256, CreateTime: request.Header.CreateTime.UTC(),
+	}
+	manifest.Header.EntryCount = uint64(len(request.EmbeddingIDs))
+	manifest.ManifestDigest, err = manifestDigest(manifest)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeJSONAtomic(privateDir, manifestName, manifest); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(privateDir); err != nil {
+		return nil, err
+	}
+	artifact := projection.ArtifactManifest{
+		ProjectionID: request.ProjectionID, Kind: projection.KindVectorIndex, Scope: request.Scope,
+		ConfigurationHash: request.Header.ConfigurationFingerprint, ConfigurationEpoch: request.ConfigurationEpoch,
+		MaterializerVersion: MaterializerVersion, Source: projection.Frontier{Revision: request.Header.DurableRevision},
+		FencingEpoch: request.FencingEpoch, Generation: string(request.Header.GenerationID), Format: indexflat.FormatName,
+		Checksum: manifest.ManifestDigest, Bytes: metadata.Bytes,
+	}
+	if err := artifact.Validate(); err != nil {
+		return nil, err
+	}
+	ok = true
+	return &Publication{store: s, privateDir: privateDir, manifest: manifest, expectedActive: request.ExpectedActiveGenerationID, artifact: artifact}, nil
+}
+
+func (m Manifest) Generation(state indexmodel.GenerationState) (indexmodel.Generation, error) {
+	generation := indexmodel.Generation{
+		ID: m.Header.GenerationID, IndexVersionID: m.Header.IndexVersionID, PartitionID: m.Header.PartitionID,
+		PartitionKey: m.Header.PartitionKey, NodeID: m.Header.NodeID, BuildEpoch: m.Header.BuildEpoch,
+		Algorithm: m.Header.Algorithm, State: state, BuildRevision: m.Header.BuildRevision,
+		AppliedRevision: m.Header.AppliedRevision, DurableRevision: m.Header.DurableRevision,
+		EntryCount: m.Header.EntryCount, StorageBytes: m.FileBytes, ManifestDigest: m.ManifestDigest,
+		SecurityPopulation: m.Header.SecurityPopulation, CreateTime: m.CreateTime, UpdateTime: m.CreateTime,
+	}
+	if err := generation.Validate(); err != nil {
+		return indexmodel.Generation{}, err
+	}
+	return generation, nil
+}
+
+func (m Manifest) ArtifactManifest() projection.ArtifactManifest {
+	return projection.ArtifactManifest{
+		ProjectionID: m.ProjectionID, Kind: projection.KindVectorIndex, Scope: m.Scope,
+		ConfigurationHash: m.Header.ConfigurationFingerprint, ConfigurationEpoch: m.ConfigurationEpoch,
+		MaterializerVersion: MaterializerVersion, Source: projection.Frontier{Revision: m.Header.DurableRevision},
+		FencingEpoch: m.FencingEpoch, Generation: string(m.Header.GenerationID), Format: indexflat.FormatName,
+		Checksum: m.ManifestDigest, Bytes: m.FileBytes,
+	}
+}
+
+func (p *Publication) Manifest() projection.ArtifactManifest { return p.artifact }
+
+func (p *Publication) Validate(ctx context.Context, expected projection.ArtifactManifest) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aborted {
+		return errors.New("index storage: publication was aborted")
+	}
+	if p.artifact != expected {
+		return errors.New("index storage: artifact manifest mismatch")
+	}
+	_, err := validateGenerationDirectory(ctx, p.privateDir, &p.manifest)
+	return err
+}
+
+func (p *Publication) Activate(ctx context.Context) (func(context.Context) error, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aborted {
+		return nil, errors.New("index storage: publication was aborted")
+	}
+	if p.activated {
+		return nil, errors.New("index storage: publication is already active")
+	}
+	if _, err := validateGenerationDirectory(ctx, p.privateDir, &p.manifest); err != nil {
+		return nil, err
+	}
+	s := p.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := generationKey(p.manifest.Header.IndexVersionID, p.manifest.Header.PartitionID)
+	current, exists := s.mapping.Entries[key]
+	fencedGeneration, wasFenced := s.mapping.Fenced[key]
+	destination := filepath.Join(s.generations, string(p.manifest.Header.GenerationID))
+	if exists && current.GenerationID == p.manifest.Header.GenerationID {
+		existing, validateErr := validateGenerationDirectory(ctx, destination, &p.manifest)
+		if validateErr != nil || existing.ManifestDigest != p.manifest.ManifestDigest {
+			return nil, ErrPublicationConflict
+		}
+		if err := os.RemoveAll(p.privateDir); err != nil {
+			return nil, err
+		}
+		delete(s.privateBuilds, p.privateDir)
+		p.activated = true
+		return func(context.Context) error { return nil }, nil
+	}
+	if (p.expectedActive == "") != !exists || (exists && current.GenerationID != p.expectedActive) {
+		return nil, ErrPublicationConflict
+	}
+	if _, err := os.Stat(destination); err == nil {
+		existing, validateErr := validateGenerationDirectory(ctx, destination, &p.manifest)
+		if validateErr != nil || existing.ManifestDigest != p.manifest.ManifestDigest {
+			return nil, ErrPublicationConflict
+		}
+		_ = os.RemoveAll(p.privateDir)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	} else if err := os.Rename(p.privateDir, destination); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(s.generations); err != nil {
+		return nil, err
+	}
+	if exists {
+		previous := current
+		p.previous = &previous
+	}
+	if wasFenced {
+		previousFenced := fencedGeneration
+		p.previousFenced = &previousFenced
+	}
+	nextEpoch := uint64(1)
+	if exists {
+		nextEpoch = current.Epoch + 1
+	}
+	s.mapping.Entries[key] = mappingEntry{GenerationID: p.manifest.Header.GenerationID, Epoch: nextEpoch}
+	delete(s.mapping.Fenced, key)
+	if err := s.writeMappingLocked(); err != nil {
+		if exists {
+			s.mapping.Entries[key] = current
+		} else {
+			delete(s.mapping.Entries, key)
+		}
+		if wasFenced {
+			s.mapping.Fenced[key] = fencedGeneration
+		}
+		_ = s.writeMappingLocked()
+		return nil, err
+	}
+	delete(s.privateBuilds, p.privateDir)
+	p.activated = true
+	rollback := func(rollbackCtx context.Context) error {
+		if err := rollbackCtx.Err(); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		active, ok := s.mapping.Entries[key]
+		if !ok || active.GenerationID != p.manifest.Header.GenerationID {
+			return ErrPublicationConflict
+		}
+		if p.previous == nil {
+			delete(s.mapping.Entries, key)
+		} else {
+			s.mapping.Entries[key] = *p.previous
+		}
+		if p.previousFenced != nil {
+			s.mapping.Fenced[key] = *p.previousFenced
+		}
+		return s.writeMappingLocked()
+	}
+	return rollback, nil
+}
+
+func (p *Publication) Abort(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aborted {
+		return nil
+	}
+	p.aborted = true
+	p.store.mu.Lock()
+	delete(p.store.privateBuilds, p.privateDir)
+	p.store.mu.Unlock()
+	if p.activated {
+		return nil
+	}
+	return os.RemoveAll(p.privateDir)
+}
+
+func (s *Store) OpenActive(ctx context.Context, versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID) (*Handle, error) {
+	key := generationKey(versionID, partitionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.mapping.Entries[key]
+	_, fenced := s.mapping.Fenced[key]
+	if !ok {
+		if fenced {
+			return nil, ErrCorruptArtifact
+		}
+		return nil, ErrGenerationNotFound
+	}
+	return s.openGenerationLocked(ctx, entry.GenerationID)
+}
+
+func (s *Store) OpenGeneration(ctx context.Context, generationID indexmodel.IndexGenerationID) (*Handle, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openGenerationLocked(ctx, generationID)
+}
+
+func (s *Store) openGenerationLocked(ctx context.Context, generationID indexmodel.IndexGenerationID) (*Handle, error) {
+	if _, err := uuid.Parse(string(generationID)); err != nil {
+		return nil, ErrGenerationNotFound
+	}
+	directory := filepath.Join(s.generations, string(generationID))
+	manifest, err := validateGenerationDirectory(ctx, directory, nil)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrGenerationNotFound
+		}
+		return nil, err
+	}
+	reader, _, err := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
+	if err != nil {
+		return nil, err
+	}
+	s.pins[generationID]++
+	return &Handle{store: s, manifest: manifest, reader: reader}, nil
+}
+
+func (h *Handle) Manifest() Manifest        { return h.manifest }
+func (h *Handle) Reader() *indexflat.Reader { return h.reader }
+
+func (h *Handle) Close() error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil
+	}
+	h.closed = true
+	err := h.reader.Close()
+	h.store.releasePin(h.manifest.Header.GenerationID)
+	return err
+}
+
+func (s *Store) Retire(ctx context.Context, generationID indexmodel.IndexGenerationID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, active := range s.mapping.Entries {
+		if active.GenerationID == generationID {
+			return ErrPublicationConflict
+		}
+	}
+	if s.pins[generationID] != 0 {
+		s.pendingDelete[generationID] = true
+		return ErrPinned
+	}
+	return os.RemoveAll(filepath.Join(s.generations, string(generationID)))
+}
+
+func (s *Store) ActiveManifests(ctx context.Context) ([]Manifest, error) {
+	s.mu.Lock()
+	ids := make([]indexmodel.IndexGenerationID, 0, len(s.mapping.Entries))
+	for _, entry := range s.mapping.Entries {
+		ids = append(ids, entry.GenerationID)
+	}
+	s.mu.Unlock()
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]Manifest, 0, len(ids))
+	for _, generationID := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		manifest, err := validateGenerationDirectory(ctx, filepath.Join(s.generations, string(generationID)), nil)
+		if err != nil {
+			return nil, fmt.Errorf("%w: active generation %s: %v", ErrCorruptArtifact, generationID, err)
+		}
+		out = append(out, manifest)
+	}
+	return out, nil
+}
+
+func (s *Store) Generations(ctx context.Context) ([]indexmodel.Generation, error) {
+	manifests, err := s.Manifests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	active := make(map[indexmodel.IndexGenerationID]struct{}, len(s.mapping.Entries))
+	for _, entry := range s.mapping.Entries {
+		active[entry.GenerationID] = struct{}{}
+	}
+	s.mu.Unlock()
+	out := make([]indexmodel.Generation, 0, len(manifests))
+	for _, manifest := range manifests {
+		state := indexmodel.GenerationStateSuperseded
+		if _, ok := active[manifest.Header.GenerationID]; ok {
+			state = indexmodel.GenerationStateServing
+		}
+		generation, err := manifest.Generation(state)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, generation)
+	}
+	return out, nil
+}
+
+func (s *Store) Manifests(ctx context.Context) ([]Manifest, error) {
+	entries, err := os.ReadDir(s.generations)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Manifest, 0, len(entries))
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		manifest, err := validateGenerationDirectory(ctx, filepath.Join(s.generations, entry.Name()), nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, manifest)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Header.GenerationID < out[j].Header.GenerationID })
+	return out, nil
+}
+
+func (s *Store) CleanupOrphans(ctx context.Context) error {
+	entries, err := os.ReadDir(s.generations)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	active := map[indexmodel.IndexGenerationID]struct{}{}
+	for _, entry := range s.mapping.Entries {
+		active[entry.GenerationID] = struct{}{}
+	}
+	s.mu.Unlock()
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id := indexmodel.IndexGenerationID(entry.Name())
+		if _, ok := active[id]; ok {
+			continue
+		}
+		s.mu.Lock()
+		pinned := s.pins[id] != 0
+		if !pinned {
+			err = os.RemoveAll(filepath.Join(s.generations, entry.Name()))
+		}
+		s.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return syncDirectory(s.generations)
+}
+
+func (s *Store) recover(ctx context.Context) error {
+	privateEntries, err := os.ReadDir(s.private)
+	if err != nil {
+		return err
+	}
+	for _, entry := range privateEntries {
+		if err := s.quarantinePath(filepath.Join(s.private, entry.Name()), "incomplete"); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(s.generations)
+	if err != nil {
+		return err
+	}
+	valid := map[indexmodel.IndexGenerationID]struct{}{}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := filepath.Join(s.generations, entry.Name())
+		if !entry.IsDir() {
+			if err := s.quarantinePath(path, "unknown"); err != nil {
+				return err
+			}
+			continue
+		}
+		manifest, err := validateGenerationDirectory(ctx, path, nil)
+		if err != nil || string(manifest.Header.GenerationID) != entry.Name() {
+			if quarantineErr := s.quarantinePath(path, "corrupt"); quarantineErr != nil {
+				return quarantineErr
+			}
+			continue
+		}
+		valid[manifest.Header.GenerationID] = struct{}{}
+	}
+	mappingChanged := false
+	for key, active := range s.mapping.Entries {
+		if _, ok := valid[active.GenerationID]; !ok {
+			s.mapping.Fenced[key] = active.GenerationID
+			delete(s.mapping.Entries, key)
+			mappingChanged = true
+		}
+	}
+	if mappingChanged {
+		return s.writeMappingLocked()
+	}
+	return nil
+}
+
+func (s *Store) loadMapping() (mappingDocument, error) {
+	path := filepath.Join(s.root, mappingName)
+	payload, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		doc := mappingDocument{Version: mappingVersion, Entries: map[string]mappingEntry{}, Fenced: map[string]indexmodel.IndexGenerationID{}}
+		doc.Checksum, _ = mappingChecksum(doc)
+		return doc, nil
+	}
+	if err != nil {
+		return mappingDocument{}, err
+	}
+	var doc mappingDocument
+	if err := decodeStrictJSON(payload, &doc); err != nil {
+		return mappingDocument{}, fmt.Errorf("%w: decode active mapping: %v", ErrCorruptArtifact, err)
+	}
+	if doc.Version != mappingVersion || doc.Entries == nil {
+		return mappingDocument{}, fmt.Errorf("%w: unsupported active mapping", ErrCorruptArtifact)
+	}
+	want := doc.Checksum
+	got, err := mappingChecksum(doc)
+	if err != nil || want == "" || want != got {
+		return mappingDocument{}, fmt.Errorf("%w: active mapping checksum", ErrCorruptArtifact)
+	}
+	if doc.Fenced == nil {
+		doc.Fenced = map[string]indexmodel.IndexGenerationID{}
+	}
+	for key, entry := range doc.Entries {
+		if strings.TrimSpace(key) == "" || entry.Epoch == 0 {
+			return mappingDocument{}, fmt.Errorf("%w: active mapping entry", ErrCorruptArtifact)
+		}
+		if _, err := uuid.Parse(string(entry.GenerationID)); err != nil {
+			return mappingDocument{}, fmt.Errorf("%w: active generation identity", ErrCorruptArtifact)
+		}
+		if _, fenced := doc.Fenced[key]; fenced {
+			return mappingDocument{}, fmt.Errorf("%w: mapping is both active and fenced", ErrCorruptArtifact)
+		}
+	}
+	for key, generationID := range doc.Fenced {
+		if strings.TrimSpace(key) == "" {
+			return mappingDocument{}, fmt.Errorf("%w: fenced mapping entry", ErrCorruptArtifact)
+		}
+		if _, err := uuid.Parse(string(generationID)); err != nil {
+			return mappingDocument{}, fmt.Errorf("%w: fenced generation identity", ErrCorruptArtifact)
+		}
+	}
+	return doc, nil
+}
+
+func (s *Store) writeMappingLocked() error {
+	s.mapping.Version = mappingVersion
+	checksum, err := mappingChecksum(s.mapping)
+	if err != nil {
+		return err
+	}
+	s.mapping.Checksum = checksum
+	return writeJSONAtomic(s.root, mappingName, s.mapping)
+}
+
+func (s *Store) releasePin(generationID indexmodel.IndexGenerationID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pins[generationID] <= 1 {
+		delete(s.pins, generationID)
+		if s.pendingDelete[generationID] {
+			delete(s.pendingDelete, generationID)
+			_ = os.RemoveAll(filepath.Join(s.generations, string(generationID)))
+		}
+	} else {
+		s.pins[generationID]--
+	}
+}
+
+func (s *Store) quarantinePath(path, reason string) error {
+	base := filepath.Base(path)
+	destination := filepath.Join(s.quarantine, fmt.Sprintf("%s.%s.%d", base, reason, time.Now().UTC().UnixNano()))
+	if err := os.Rename(path, destination); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return syncDirectory(s.quarantine)
+}
+
+func validateGenerationDirectory(ctx context.Context, directory string, expected *Manifest) (Manifest, error) {
+	payload, err := os.ReadFile(filepath.Join(directory, manifestName))
+	if err != nil {
+		return Manifest{}, err
+	}
+	var manifest Manifest
+	if err := decodeStrictJSON(payload, &manifest); err != nil {
+		return Manifest{}, fmt.Errorf("%w: decode manifest: %v", ErrCorruptArtifact, err)
+	}
+	if manifest.Version != manifestVersion || manifest.CreateTime.IsZero() || manifest.ConfigurationEpoch == 0 || manifest.FencingEpoch == 0 {
+		return Manifest{}, fmt.Errorf("%w: unsupported manifest", ErrCorruptArtifact)
+	}
+	if err := manifest.ArtifactManifest().Validate(); err != nil {
+		return Manifest{}, fmt.Errorf("%w: artifact manifest: %v", ErrCorruptArtifact, err)
+	}
+	wantDigest := manifest.ManifestDigest
+	gotDigest, err := manifestDigest(manifest)
+	if err != nil || wantDigest == "" || wantDigest != gotDigest {
+		return Manifest{}, fmt.Errorf("%w: manifest digest", ErrCorruptArtifact)
+	}
+	if expected != nil && expected.ManifestDigest != manifest.ManifestDigest {
+		return Manifest{}, fmt.Errorf("%w: unexpected manifest", ErrCorruptArtifact)
+	}
+	reader, metadata, err := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
+	if err != nil {
+		return Manifest{}, fmt.Errorf("%w: %v", ErrCorruptArtifact, err)
+	}
+	_ = reader.Close()
+	if reader.Header() != manifest.Header || metadata.Bytes != manifest.FileBytes || metadata.SHA256 != manifest.FileSHA256 || metadata.HeaderSHA256 != manifest.HeaderSHA256 || metadata.EntriesSHA256 != manifest.EntriesSHA256 {
+		return Manifest{}, fmt.Errorf("%w: manifest/file mismatch", ErrCorruptArtifact)
+	}
+	return manifest, nil
+}
+
+func decodeStrictJSON(payload []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("trailing JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
+func manifestDigest(manifest Manifest) (string, error) {
+	manifest.ManifestDigest = ""
+	payload, err := json.Marshal(manifest)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func mappingChecksum(doc mappingDocument) (string, error) {
+	doc.Checksum = ""
+	payload, err := json.Marshal(doc)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func generationKey(versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID) string {
+	return string(versionID) + "\x00" + string(partitionID)
+}
+
+func writeJSONAtomic(directory, name string, value any) error {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	temporary := filepath.Join(directory, name+".tmp."+uuid.NewString())
+	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		_ = file.Close()
+		if !ok {
+			_ = os.Remove(temporary)
+		}
+	}()
+	if _, err := file.Write(payload); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, filepath.Join(directory, name)); err != nil {
+		return err
+	}
+	if err := syncDirectory(directory); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
+}

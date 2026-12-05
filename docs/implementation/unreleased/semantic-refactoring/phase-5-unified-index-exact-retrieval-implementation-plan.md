@@ -206,6 +206,28 @@ Implement:
 - fail-closed startup for unknown/corrupt manifests and rebuildable-artifact
   quarantine without deleting authoritative data.
 
+Implementation status: complete. `internal/maintenance/scheduler` now admits only
+explicit storage work classes under independent global, per-domain, CPU, memory
+and I/O ceilings; authoritative vector compaction uses the same scheduler and no
+provider or automation work is admitted. `MYCLFLT1` generation files contain
+strictly versioned/checksummed headers and sorted logical embedding UUIDs only,
+with exact embedding-type, configuration, security-population and revision
+evidence and no copied authoritative vectors. `internal/index/storage` performs
+private durable builds, strict manifest/file validation, deterministic exact
+replay, conditional local activation with rollback, active-generation fencing,
+pinned predecessor retirement, orphan cleanup, restart recovery and durable
+quarantine/fence evidence for corrupt active artifacts. Active generation
+manifests participate in projection artifact and backup evidence without exposing
+replica-local paths. Vector-index projection kind/definition/frontier/replica
+status helpers are validated through the common registry and artifact publication
+CAS path. The daemon constructs the Flat store and shared scheduler all-or-nothing;
+public retrieval and maintenance API registration remains deferred. Focused race
+suites, documentation checks and the authoritative serial `GOWORK=off make test`
+pass. Two preceding full-suite attempts encountered transient Raft no-leader
+failures in different existing daemon integration tests; each immediate focused
+three-run rerun passed before the complete serial suite passed. Tranche 5D is
+next.
+
 ### Tranche 5D — Online build, catch-up, activation and recovery
 
 Packages:

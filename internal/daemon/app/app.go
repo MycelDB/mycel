@@ -471,14 +471,19 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			if err != nil {
 				return nil, err
 			}
-			artifacts := make([]projection.ArtifactManifest, 0, len(graphArtifacts)+len(lexicalArtifacts)+len(semanticArtifacts))
+			indexArtifacts, err := phase5Services.ArtifactManifests(ctx)
+			if err != nil {
+				return nil, err
+			}
+			artifacts := make([]projection.ArtifactManifest, 0, len(graphArtifacts)+len(lexicalArtifacts)+len(semanticArtifacts)+len(indexArtifacts))
 			artifacts = append(artifacts, graphArtifacts...)
 			artifacts = append(artifacts, lexicalArtifacts...)
 			artifacts = append(artifacts, semanticArtifacts...)
+			artifacts = append(artifacts, indexArtifacts...)
 			return artifacts, nil
 		})
 	}
-	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService, phase4Services, phase5Services, catalogClaimReconciler, inferenceAttemptReconciler, schemaBackfillWorker}); err != nil {
+	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, phase4Services, phase5Services, backupService, catalogClaimReconciler, inferenceAttemptReconciler, schemaBackfillWorker}); err != nil {
 		_ = rt.Close()
 		return nil, err
 	}
