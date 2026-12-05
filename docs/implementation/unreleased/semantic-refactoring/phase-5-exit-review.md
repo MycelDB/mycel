@@ -236,8 +236,12 @@ and `not_applicable_no_environment_created` image provenance.
 
 ## Phase 6 boundary
 
-Phase 6 may build lexical replacement retrieval and hybrid composition only on
-this approved exact/security/coverage baseline. It must not weaken exact
-Float32 authority, current-security finalization, read-write precondition
-ordering, independent coverage policy, opaque continuation handling or bounded
-maintenance admission.
+Phase 6 may add replica-local HNSW acceleration and adaptive Flat/HNSW
+generations only on this approved exact/security/coverage baseline. Every ANN
+candidate returned publicly must be rescored from authoritative Float32 bytes;
+ANN generations remain bound to one homogeneous security population, while
+mixed or fine-grained populations retain the bounded authorized-first exact
+fallback. `EXACT` behavior must remain unchanged, and Phase 6 must not weaken
+current-security finalization, read-write precondition ordering, independent
+coverage policy, opaque continuation handling or bounded maintenance admission.
+Native lexical replacement begins in Phase 7.
