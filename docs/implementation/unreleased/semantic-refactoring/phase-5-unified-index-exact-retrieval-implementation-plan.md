@@ -550,6 +550,13 @@ controlled exact-retrieval benchmarks. Record exact source revisions, generated
 API pins, report digests, no-generated-drift checks and the Phase 5 exit review.
 Phase 6 cannot begin until exact reference/security/coverage correctness is green.
 
+Implementation status: complete and approved. The full non-destructive
+cross-repository validation train, generated-binding drift checks, controlled
+exact-scan benchmark and all four clean-source Phase 5 Lab scenarios pass. Exact
+source revisions, contract/report digests, benchmark evidence and the destructive
+qualification exclusion are recorded in
+[`phase-5-exit-review.md`](phase-5-exit-review.md).
+
 ## Coverage limits
 
 Initial defaults/hard ceilings:
