@@ -1,0 +1,162 @@
+// Package service implements exact vector retrieval operators and coherent
+// snapshot/security-bound read views. Public gRPC adapters are intentionally
+// deferred until the complete Phase 5 service contract is functional.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
+	"github.com/myceldb/mycel/internal/embedding/numerical"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
+)
+
+type Module struct {
+	catalog         Catalog
+	generations     GenerationStore
+	population      PopulationSource
+	types           EmbeddingTypeReader
+	security        retrievalsecurity.Controller
+	coverageCeiling *retrievalmodel.CoverageBudget
+	executionBudget retrievalmodel.ExecutionBudget
+}
+
+func New(catalog Catalog, generations GenerationStore, population PopulationSource, types EmbeddingTypeReader, security retrievalsecurity.Controller, coverageCeiling *retrievalmodel.CoverageBudget, executionBudget *retrievalmodel.ExecutionBudget) (*Module, error) {
+	if catalog == nil || generations == nil || population == nil || types == nil || security == nil {
+		return nil, errors.New("retrieval service: catalog, generation store, population source, embedding types, and security controller are required")
+	}
+	budget := retrievalmodel.DefaultExecutionBudget()
+	if executionBudget != nil {
+		budget = *executionBudget
+	}
+	if _, err := newExecutionTracker(budget); err != nil {
+		return nil, err
+	}
+	if _, err := retrievalmodel.ResolveCoverageBudget(nil, coverageCeiling); err != nil {
+		return nil, err
+	}
+	var immutableCoverageCeiling *retrievalmodel.CoverageBudget
+	if coverageCeiling != nil {
+		copy := *coverageCeiling
+		immutableCoverageCeiling = &copy
+	}
+	return &Module{
+		catalog: catalog, generations: generations, population: population, types: types, security: security,
+		coverageCeiling: immutableCoverageCeiling, executionBudget: budget,
+	}, nil
+}
+
+func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retrievalmodel.ExecuteResult, error) {
+	started := time.Now()
+	view, err := m.OpenVectorReadView(ctx, request)
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	defer view.Close()
+	tracker, err := newExecutionTracker(m.executionBudget)
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	metric, err := metricForType(view.EmbeddingType)
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	if view.Version.ID != "" && view.Version.VectorConfiguration.Metric != metric {
+		return retrievalmodel.ExecuteResult{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexVersionIncompatible, "execute exact retrieval", "index metric does not match the immutable embedding type", nil)
+	}
+	evidence := func(reference retrievalmodel.EmbeddingReference, score numerical.Score) retrievalmodel.VectorEvidence {
+		freshness := reference.Freshness
+		if freshness == "" {
+			freshness = derivedmodel.FreshnessCurrent
+		}
+		return retrievalmodel.VectorEvidence{
+			EmbeddingID: reference.EmbeddingID, SetID: reference.SetID, DefinitionVersionID: reference.DefinitionVersionID,
+			IndexID: view.Index.ID, IndexVersionID: view.Version.ID, IndexGenerationID: view.CandidateGeneration[reference.EmbeddingID],
+			Metric: metric, RawMetricValue: score.RawMetricValue, RawMetricOrientation: score.RawMetricOrientation,
+			Fallback: view.CandidateFallback[reference.EmbeddingID], Freshness: freshness,
+		}
+	}
+	base, err := VectorExactSearch(ctx, view.BaseCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	pending, err := VectorDeltaSearch(ctx, view.PendingCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	aggregated, err := EntityAggregate(append(base, pending...))
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	results, err := m.finalizeSecurity(ctx, view, aggregated, request.Limit)
+	if err != nil {
+		return retrievalmodel.ExecuteResult{}, err
+	}
+	view.Statistics.CandidatesExamined = tracker.stats.CandidatesExamined
+	view.Statistics.VectorsScored = tracker.stats.VectorsScored
+	view.Statistics.AuthoritativeVectorBytesRead = tracker.stats.AuthoritativeVectorBytesRead
+	view.Statistics.Elapsed = time.Since(started)
+	return retrievalmodel.ExecuteResult{Results: results, Evidence: view.Evidence, Statistics: view.Statistics}, nil
+}
+
+func (m *Module) finalizeSecurity(ctx context.Context, view *VectorReadView, results []retrievalmodel.SearchResult, limit uint32) ([]retrievalmodel.SearchResult, error) {
+	if err := m.security.Recheck(ctx, view.Security); err != nil {
+		return nil, authorizationChanged(err)
+	}
+	securityRevision, err := m.population.SecurityRevision(ctx, view.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if securityRevision != view.SecurityRevision {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthorizationChanged, "finalize retrieval", "security invalidation changed during execution", nil)
+	}
+	visible := make([]retrievalmodel.SearchResult, 0, len(results))
+	for _, result := range results {
+		allowed, err := m.population.EntitySecurityVisible(ctx, view.Scope, result.Entity)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			visible = append(visible, result)
+		}
+	}
+	if err := m.security.Recheck(ctx, view.Security); err != nil {
+		return nil, authorizationChanged(err)
+	}
+	securityRevision, err = m.population.SecurityRevision(ctx, view.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if securityRevision != view.SecurityRevision {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthorizationChanged, "finalize retrieval", "security invalidation changed during finalization", nil)
+	}
+	return TopK(visible, limit), nil
+}
+
+func authorizationChanged(err error) error {
+	var retrievalErr *retrievalmodel.Error
+	if errors.As(err, &retrievalErr) && retrievalErr.Reason == retrievalmodel.ReasonAuthorizationChanged {
+		return err
+	}
+	return retrievalmodel.NewError(retrievalmodel.ReasonAuthorizationChanged, "finalize retrieval", "authorization changed during execution", err)
+}
+
+func metricForType(value catalogmodel.EmbeddingType) (indexmodel.Metric, error) {
+	switch value.NumericalContract.Metric {
+	case catalogmodel.MetricCosine:
+		return indexmodel.MetricCosine, nil
+	case catalogmodel.MetricInnerProduct:
+		return indexmodel.MetricInnerProduct, nil
+	case catalogmodel.MetricSquaredL2:
+		return indexmodel.MetricSquaredL2, nil
+	default:
+		return "", retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "resolve vector metric", fmt.Sprintf("unsupported embedding metric %q", strings.TrimSpace(string(value.NumericalContract.Metric))), nil)
+	}
+}

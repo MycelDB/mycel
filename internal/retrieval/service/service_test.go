@@ -1,0 +1,713 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
+	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
+	"github.com/myceldb/mycel/internal/embedding/numerical"
+	graphservice "github.com/myceldb/mycel/internal/graph/service"
+	indexflat "github.com/myceldb/mycel/internal/index/flat"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	indexservice "github.com/myceldb/mycel/internal/index/service"
+	indexstorage "github.com/myceldb/mycel/internal/index/storage"
+	"github.com/myceldb/mycel/internal/projection"
+	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
+)
+
+func TestExactReadViewCoveragePoliciesRemainIndependent(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyExact}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityA.ID || result.Evidence.AchievedPolicy.Coverage != retrievalmodel.CoverageIndexOnly {
+		t.Fatalf("index-only result=%+v evidence=%+v", result.Results, result.Evidence)
+	}
+	if result.Statistics.VectorsScored != 1 {
+		t.Fatalf("index-only stats=%+v", result.Statistics)
+	}
+
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyExact}
+	result, err = fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 || result.Results[0].Entity.ID != fixture.entityB.ID || result.Results[1].Entity.ID != fixture.entityA.ID {
+		t.Fatalf("snapshot-complete results=%+v", result.Results)
+	}
+	if result.Results[0].Evidence[0].Fallback != retrievalmodel.FallbackPendingExactScan || result.Results[1].Evidence[0].Fallback != retrievalmodel.FallbackNone {
+		t.Fatalf("fallback evidence=%+v", result.Results)
+	}
+	if result.Evidence.AchievedPolicy.Coverage != retrievalmodel.CoverageSnapshotComplete || result.Evidence.Partial {
+		t.Fatalf("snapshot evidence=%+v", result.Evidence)
+	}
+
+	request.Policy = retrievalmodel.RetrievalPolicy{
+		Coverage: retrievalmodel.CoverageWaitForIndex, Accuracy: retrievalmodel.AccuracyExact,
+		CoverageBudget: &retrievalmodel.CoverageBudget{MaximumWait: 10 * time.Millisecond},
+	}
+	_, err = fixture.module.ExecuteExact(context.Background(), request)
+	assertReason(t, err, retrievalmodel.ReasonIndexWaitTimeout)
+}
+
+func TestVectorReadViewPinsGenerationUntilReaderCloses(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly}
+	view, err := fixture.module.OpenVectorReadView(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.GenerationHandles) != 1 {
+		t.Fatalf("handles=%d", len(view.GenerationHandles))
+	}
+	manifest := view.GenerationHandles[0].Manifest()
+	if _, err := fixture.store.Deactivate(context.Background(), fixture.version.ID, manifest.Header.PartitionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.Retire(context.Background(), manifest.Header.GenerationID); !errors.Is(err, indexstorage.ErrPinned) {
+		t.Fatalf("retire while pinned error=%v", err)
+	}
+	if err := view.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.Retire(context.Background(), manifest.Header.GenerationID); err != nil {
+		t.Fatalf("retire after close: %v", err)
+	}
+}
+
+func TestSnapshotCompleteUsesFullFallbackOrExplicitPartialResult(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{
+		Coverage:       retrievalmodel.CoverageSnapshotComplete,
+		CoverageBudget: &retrievalmodel.CoverageBudget{MaximumPendingRevisionSpan: 1},
+	}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 {
+		t.Fatalf("results=%+v", result.Results)
+	}
+	for _, item := range result.Results {
+		if item.Evidence[0].Fallback != retrievalmodel.FallbackFullExactScan || item.Evidence[0].IndexGenerationID != "" {
+			t.Fatalf("full fallback evidence=%+v", item.Evidence)
+		}
+	}
+
+	request.DisableFullFallback = true
+	request.Policy.PartialResults = retrievalmodel.PartialResultsAllow
+	result, err = fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityA.ID || !result.Evidence.Partial || !result.Evidence.Truncated || result.Evidence.AchievedPolicy.Coverage != retrievalmodel.CoverageIndexOnly {
+		t.Fatalf("partial result=%+v evidence=%+v", result.Results, result.Evidence)
+	}
+	foundUncovered := false
+	for _, path := range result.Evidence.AccessPaths {
+		if path.PathID == "vector-uncovered" && path.OutstandingWork == 1 && path.Partial {
+			foundUncovered = true
+		}
+	}
+	if !foundUncovered {
+		t.Fatalf("partial paths=%+v", result.Evidence.AccessPaths)
+	}
+}
+
+func TestSnapshotCompleteFailsAtEveryVectorCoverageLimit(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	request := fixture.request()
+	request.DisableFullFallback = true
+	request.Policy = retrievalmodel.RetrievalPolicy{
+		Coverage:       retrievalmodel.CoverageSnapshotComplete,
+		CoverageBudget: &retrievalmodel.CoverageBudget{MaximumPendingExactVectors: 1, MaximumPendingRevisionSpan: 1},
+	}
+	// Two pending vectors force the count reason before any vector read.
+	fixture.population.refs = append(fixture.population.refs, retrievalmodel.EmbeddingReference{
+		EmbeddingID: uuid.NewString(), SetID: uuid.NewString(), DefinitionVersionID: fixture.definitionID,
+		Entity: retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}, PartitionKey: indexmodel.SinglePartitionKey,
+	})
+	_, err := fixture.module.ExecuteExact(context.Background(), request)
+	assertReason(t, err, retrievalmodel.ReasonPendingExactVectorLimitExceeded)
+
+	request.Policy.CoverageBudget.MaximumPendingExactVectors = 10
+	_, err = fixture.module.ExecuteExact(context.Background(), request)
+	assertReason(t, err, retrievalmodel.ReasonPendingRevisionSpanLimitExceeded)
+}
+
+func TestCoverageSelectionReportsEachIndependentLimit(t *testing.T) {
+	base := retrievalmodel.DefaultCoverageBudget()
+	tests := []struct {
+		name        string
+		direct      bool
+		class       indexmodel.SecurityPopulationClass
+		searchable  uint64
+		visible     uint64
+		pending     uint64
+		population  uint64
+		vectorBytes uint64
+		budget      retrievalmodel.CoverageBudget
+		disableFull bool
+		reason      retrievalmodel.Reason
+	}{
+		{name: "pending revision span", class: indexmodel.SecurityPopulationHomogeneous, searchable: 1, visible: 3, pending: 1, population: 1, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumPendingRevisionSpan = 1 }), disableFull: true, reason: retrievalmodel.ReasonPendingRevisionSpanLimitExceeded},
+		{name: "pending vectors", class: indexmodel.SecurityPopulationHomogeneous, searchable: 1, visible: 2, pending: 2, population: 2, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumPendingExactVectors = 1 }), disableFull: true, reason: retrievalmodel.ReasonPendingExactVectorLimitExceeded},
+		{name: "pending bytes", class: indexmodel.SecurityPopulationHomogeneous, searchable: 1, visible: 2, pending: 1, population: 1, vectorBytes: 5, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumAuthoritativeVectorBytes = 4 }), disableFull: true, reason: retrievalmodel.ReasonAuthoritativeVectorBytesLimitExceeded},
+		{name: "pending memory", class: indexmodel.SecurityPopulationHomogeneous, searchable: 1, visible: 2, pending: 1, population: 1, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumWorkingMemoryBytes = 95 }), disableFull: true, reason: retrievalmodel.ReasonCoverageMemoryLimitExceeded},
+		{name: "full population", direct: true, class: indexmodel.SecurityPopulationHomogeneous, pending: 2, population: 2, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumFullFallbackPopulation = 1 }), reason: retrievalmodel.ReasonVectorFullFallbackPopulationLimitExceeded},
+		{name: "full bytes", direct: true, class: indexmodel.SecurityPopulationHomogeneous, pending: 1, population: 1, vectorBytes: 5, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumAuthoritativeVectorBytes = 4 }), reason: retrievalmodel.ReasonAuthoritativeVectorBytesLimitExceeded},
+		{name: "full memory", direct: true, class: indexmodel.SecurityPopulationHomogeneous, pending: 2, population: 2, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumWorkingMemoryBytes = 191 }), reason: retrievalmodel.ReasonVectorFullFallbackMemoryLimitExceeded},
+		{name: "authorized population", direct: true, class: indexmodel.SecurityPopulationMixed, pending: 2, population: 2, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumFullFallbackPopulation = 1 }), reason: retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded},
+		{name: "authorized bytes", direct: true, class: indexmodel.SecurityPopulationMixed, pending: 1, population: 1, vectorBytes: 5, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumAuthoritativeVectorBytes = 4 }), reason: retrievalmodel.ReasonAuthorizedFallbackLimitExceeded},
+		{name: "authorized memory", direct: true, class: indexmodel.SecurityPopulationFineGrained, pending: 2, population: 2, vectorBytes: 4, budget: withCoverage(base, func(value *retrievalmodel.CoverageBudget) { value.MaximumWorkingMemoryBytes = 191 }), reason: retrievalmodel.ReasonAuthorizedFallbackMemoryLimitExceeded},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := selectSnapshotFallback(testCase.direct, testCase.class, testCase.searchable, testCase.visible, testCase.pending, testCase.population, testCase.vectorBytes, testCase.budget, testCase.disableFull)
+			assertReason(t, err, testCase.reason)
+		})
+	}
+}
+
+func TestSnapshotExpiryIsPreservedAsStructuredRetrievalFailure(t *testing.T) {
+	assertReason(t, normalizeSnapshotError("resolve read view", graphservice.ErrSnapshotExpired), retrievalmodel.ReasonSnapshotExpired)
+}
+
+func TestIndexOnlyWithoutIndexFailsBeforePopulationOrVectorWork(t *testing.T) {
+	typeItem := testEmbeddingType()
+	population := &fakePopulationSource{current: 1, securityRevision: 1}
+	population.captureHook = func(graphservice.EmbeddingPopulationSelector) {
+		t.Fatal("INDEX_ONLY performed authoritative population work without an index")
+	}
+	module := newDirectModule(t, population, typeItem, homogeneousController(t))
+	_, err := module.ExecuteExact(context.Background(), ExecuteRequest{
+		Scope: indexservice.Scope{SpaceID: "space", DomainID: uuid.NewString()}, PrincipalID: "principal", DataRevision: 1,
+		DefinitionVersionIDs: []string{"definition"}, EmbeddingTypeID: string(typeItem.ID), QueryVectorFloat32LE: vectorBytes(t, 1, 0), Limit: 1,
+		Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly},
+	})
+	assertReason(t, err, retrievalmodel.ReasonIndexCoverageUnavailable)
+	if len(population.readIDs()) != 0 {
+		t.Fatalf("vector reads=%v", population.readIDs())
+	}
+}
+
+func TestMixedSecurityFallbackAuthorizesEntitiesBeforePopulationOrVectorAccess(t *testing.T) {
+	typeItem := testEmbeddingType()
+	entityA := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	entityB := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	idA, idB := uuid.NewString(), uuid.NewString()
+	population := &fakePopulationSource{
+		current: 4, securityRevision: 2,
+		refs: []retrievalmodel.EmbeddingReference{
+			{EmbeddingID: idA, SetID: uuid.NewString(), DefinitionVersionID: "definition", Entity: entityA, PartitionKey: indexmodel.SinglePartitionKey},
+			{EmbeddingID: idB, SetID: uuid.NewString(), DefinitionVersionID: "definition", Entity: entityB, PartitionKey: indexmodel.SinglePartitionKey},
+		},
+		vectors: map[string][]byte{idA: vectorBytes(t, 1, 0), idB: vectorBytes(t, 10, 0)},
+	}
+	population.captureHook = func(selector graphservice.EmbeddingPopulationSelector) {
+		if !selector.RestrictToEligibleEntities || len(selector.EligibleEntities) != 1 || selector.EligibleEntities[0].EntityID != entityA.ID {
+			t.Fatalf("population capture was not authorized-first: %+v", selector)
+		}
+	}
+	binding := retrievalmodel.SecurityBinding{
+		PrincipalID: "principal", AuthorizationRevision: "auth-1",
+		SecurityPopulationID: indexmodel.SecurityPopulationID(uuid.NewString()), SecurityPopulationVersionID: indexmodel.SecurityPopulationVersionID(uuid.NewString()),
+		MembershipPolicyFingerprint: strings.Repeat("a", 64), Class: indexmodel.SecurityPopulationMixed,
+	}
+	controller, err := retrievalsecurity.NewStaticController(binding, []retrievalmodel.EntityRef{entityA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := newDirectModule(t, population, typeItem, controller)
+	result, err := module.ExecuteExact(context.Background(), ExecuteRequest{
+		Scope: indexservice.Scope{SpaceID: "space", DomainID: uuid.NewString()}, PrincipalID: "principal", DataRevision: 4,
+		DefinitionVersionIDs: []string{"definition"}, EmbeddingTypeID: string(typeItem.ID), EligibleEntities: []retrievalmodel.EntityRef{entityA, entityB},
+		QueryVectorFloat32LE: vectorBytes(t, 1, 0), Limit: 10,
+		Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != entityA.ID || result.Results[0].Evidence[0].Fallback != retrievalmodel.FallbackAuthorizedExactScan {
+		t.Fatalf("results=%+v", result.Results)
+	}
+	if got := population.readIDs(); len(got) != 1 || got[0] != idA {
+		t.Fatalf("vector reads=%v", got)
+	}
+}
+
+func TestFreshnessPolicyIsIndependentFromCoverageAndAccuracy(t *testing.T) {
+	typeItem := testEmbeddingType()
+	currentEntity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	staleEntity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	currentID, staleID := uuid.NewString(), uuid.NewString()
+	population := &fakePopulationSource{
+		current: 3, securityRevision: 1,
+		refs: []retrievalmodel.EmbeddingReference{
+			{EmbeddingID: currentID, SetID: uuid.NewString(), DefinitionVersionID: "definition", Entity: currentEntity, PartitionKey: indexmodel.SinglePartitionKey, Freshness: derivedmodel.FreshnessCurrent},
+			{EmbeddingID: staleID, SetID: uuid.NewString(), DefinitionVersionID: "definition", Entity: staleEntity, PartitionKey: indexmodel.SinglePartitionKey, Freshness: derivedmodel.FreshnessStale},
+		},
+		vectors: map[string][]byte{currentID: vectorBytes(t, 1, 0), staleID: vectorBytes(t, 10, 0)},
+	}
+	module := newDirectModule(t, population, typeItem, homogeneousController(t))
+	request := ExecuteRequest{
+		Scope: indexservice.Scope{SpaceID: "space", DomainID: uuid.NewString()}, PrincipalID: "principal", DataRevision: 3,
+		DefinitionVersionIDs: []string{"definition"}, EmbeddingTypeID: string(typeItem.ID), EligibleEntities: []retrievalmodel.EntityRef{currentEntity, staleEntity}, QueryVectorFloat32LE: vectorBytes(t, 1, 0), Limit: 10,
+		Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyExact, Freshness: retrievalmodel.FreshnessCurrentOnly},
+	}
+	result, err := module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != currentEntity.ID || result.Results[0].Freshness != derivedmodel.FreshnessCurrent || result.Evidence.MissingDerivedData != 0 {
+		t.Fatalf("current-only results=%+v", result.Results)
+	}
+	request.Policy.Freshness = retrievalmodel.FreshnessAllowStale
+	result, err = module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 || result.Results[0].Entity.ID != staleEntity.ID || result.Results[0].Freshness != derivedmodel.FreshnessStale {
+		t.Fatalf("allow-stale results=%+v", result.Results)
+	}
+}
+
+func TestMissingAuthorizedEmbeddingsRemainDistinctFromIndexLag(t *testing.T) {
+	typeItem := testEmbeddingType()
+	entityA := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	entityMissing := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	idA := uuid.NewString()
+	population := &fakePopulationSource{
+		current: 3, securityRevision: 1,
+		refs:    []retrievalmodel.EmbeddingReference{{EmbeddingID: idA, SetID: uuid.NewString(), DefinitionVersionID: "definition", Entity: entityA, PartitionKey: indexmodel.SinglePartitionKey}},
+		vectors: map[string][]byte{idA: vectorBytes(t, 1, 0)},
+	}
+	controller := homogeneousController(t)
+	module := newDirectModule(t, population, typeItem, controller)
+	result, err := module.ExecuteExact(context.Background(), ExecuteRequest{
+		Scope: indexservice.Scope{SpaceID: "space", DomainID: uuid.NewString()}, PrincipalID: "principal", DataRevision: 3,
+		DefinitionVersionIDs: []string{"definition"}, EmbeddingTypeID: string(typeItem.ID), EligibleEntities: []retrievalmodel.EntityRef{entityA, entityMissing},
+		QueryVectorFloat32LE: vectorBytes(t, 1, 0), Limit: 10,
+		Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Evidence.MissingDerivedData != 1 || result.Evidence.Partial || result.Results[0].Evidence[0].Fallback != retrievalmodel.FallbackFullExactScan {
+		t.Fatalf("evidence=%+v results=%+v", result.Evidence, result.Results)
+	}
+}
+
+func TestAuthorizationAndSecurityOverlayChangesAbortFinalization(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		change func(*fakePopulationSource, *retrievalsecurity.StaticController)
+	}{
+		{name: "authorization", change: func(_ *fakePopulationSource, controller *retrievalsecurity.StaticController) {
+			controller.SetAuthorizationRevision("auth-2")
+		}},
+		{name: "security-overlay", change: func(population *fakePopulationSource, _ *retrievalsecurity.StaticController) {
+			population.setSecurityRevision(2)
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			typeItem := testEmbeddingType()
+			entity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+			id := uuid.NewString()
+			population := &fakePopulationSource{
+				current: 2, securityRevision: 1,
+				refs:    []retrievalmodel.EmbeddingReference{{EmbeddingID: id, SetID: uuid.NewString(), DefinitionVersionID: "definition", Entity: entity, PartitionKey: indexmodel.SinglePartitionKey}},
+				vectors: map[string][]byte{id: vectorBytes(t, 1, 0)},
+			}
+			controller := homogeneousController(t)
+			population.readHook = func() { testCase.change(population, controller) }
+			module := newDirectModule(t, population, typeItem, controller)
+			_, err := module.ExecuteExact(context.Background(), ExecuteRequest{
+				Scope: indexservice.Scope{SpaceID: "space", DomainID: uuid.NewString()}, PrincipalID: "principal", DataRevision: 2,
+				DefinitionVersionIDs: []string{"definition"}, EmbeddingTypeID: string(typeItem.ID), EligibleEntities: []retrievalmodel.EntityRef{entity},
+				QueryVectorFloat32LE: vectorBytes(t, 1, 0), Limit: 1,
+				Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete},
+			})
+			assertReason(t, err, retrievalmodel.ReasonAuthorizationChanged)
+		})
+	}
+}
+
+func TestExactOperatorsUseInclusiveThresholdStableTiesAndMaximumEntityAggregation(t *testing.T) {
+	binding := retrievalmodel.CandidateBinding{
+		DataRevision: 1, IdentityDomain: retrievalmodel.IdentityDomainEmbedding,
+		Security: retrievalmodel.SecurityBinding{PrincipalID: "p", AuthorizationRevision: "a", SecurityPopulationID: "s", SecurityPopulationVersionID: "sv", MembershipPolicyFingerprint: "f", Class: indexmodel.SecurityPopulationHomogeneous},
+	}
+	idA1, idA2, idB := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	entityA := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: "node-a"}
+	entityB := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: "node-b"}
+	references := map[string]retrievalmodel.EmbeddingReference{
+		idA1: {EmbeddingID: idA1, Entity: entityA}, idA2: {EmbeddingID: idA2, Entity: entityA}, idB: {EmbeddingID: idB, Entity: entityB},
+	}
+	set, err := retrievalmodel.NewCandidateSet(binding, []retrievalmodel.CandidateID{retrievalmodel.CandidateID(idB), retrievalmodel.CandidateID(idA1), retrievalmodel.CandidateID(idA2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entityBinding := binding
+	entityBinding.IdentityDomain = retrievalmodel.IdentityDomainEntity
+	entities, err := retrievalmodel.NewCandidateSet(entityBinding, []retrievalmodel.CandidateID{retrievalmodel.CandidateID(entityA.Key())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolveEmbeddings(entities, references)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := resolved.Count(); count != 2 || !resolved.Contains(retrievalmodel.CandidateID(idA1)) || !resolved.Contains(retrievalmodel.CandidateID(idA2)) {
+		t.Fatalf("resolved embeddings=%v", candidateSetValues(resolved))
+	}
+	vectors := &fakeVectorHandle{revision: 1, vectors: map[string][]byte{idA1: vectorBytes(t, 1, 0), idA2: vectorBytes(t, 2, 0), idB: vectorBytes(t, 2, 0)}}
+	threshold := 2.0
+	scored, err := VectorExactSearch(context.Background(), set, references, vectors, testEmbeddingType(), vectorBytes(t, 1, 0), &threshold, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aggregated, err := EntityAggregate(scored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := TopK(aggregated, 10)
+	if len(results) != 2 || results[0].Entity.ID != "node-a" || results[1].Entity.ID != "node-b" || results[0].Score != 2 || results[1].Score != 2 {
+		t.Fatalf("results=%+v", results)
+	}
+	reranked, err := VectorRerank(context.Background(), []retrievalmodel.ScoredCandidate{{EmbeddingID: idA1, Score: 999}, {EmbeddingID: idB, Score: -999}}, references, vectors, testEmbeddingType(), vectorBytes(t, 1, 0), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reranked) != 2 || reranked[0].Score != 1 || reranked[1].Score != 2 {
+		t.Fatalf("reranked=%+v", reranked)
+	}
+}
+
+type indexedFixture struct {
+	module       *Module
+	population   *fakePopulationSource
+	entityA      retrievalmodel.EntityRef
+	entityB      retrievalmodel.EntityRef
+	definitionID string
+	typeItem     catalogmodel.EmbeddingType
+	index        indexmodel.Index
+	version      indexmodel.Version
+	store        *indexstorage.Store
+}
+
+func newIndexedFixture(t *testing.T) indexedFixture {
+	t.Helper()
+	typeItem := testEmbeddingType()
+	definitionID := uuid.NewString()
+	entityA := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	entityB := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+	idA, idB := uuid.NewString(), uuid.NewString()
+	populationBinding := indexmodel.SecurityPopulationBinding{
+		SecurityPopulationID: indexmodel.SecurityPopulationID(uuid.NewString()), SecurityPopulationVersionID: indexmodel.SecurityPopulationVersionID(uuid.NewString()),
+		MembershipPolicyFingerprint: strings.Repeat("b", 64),
+	}
+	version := indexmodel.Version{
+		ID: indexmodel.IndexVersionID(uuid.NewString()), IndexID: indexmodel.IndexID(uuid.NewString()), SpaceID: "space", DomainID: uuid.NewString(), Kind: indexmodel.KindVector,
+		Membership:          indexmodel.MembershipDefinition{EmbeddingDefinitionVersionIDs: []string{definitionID}},
+		Partitioning:        indexmodel.PartitionDefinition{Mode: indexmodel.PartitionModeSingle, MissingValuePolicy: indexmodel.MissingPartitionValueReject},
+		VectorConfiguration: indexmodel.VectorConfiguration{EmbeddingTypeID: string(typeItem.ID), EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, Metric: indexmodel.MetricInnerProduct, PermittedAlgorithms: []indexmodel.Algorithm{indexmodel.AlgorithmFlat}},
+		SecurityPopulation:  populationBinding, StructuralFingerprint: strings.Repeat("c", 64), Lifecycle: indexmodel.VersionLifecycleActive,
+	}
+	index := indexmodel.Index{ID: version.IndexID, SpaceID: version.SpaceID, DomainID: version.DomainID, Kind: indexmodel.KindVector, ActiveVersionID: version.ID}
+	catalog := &fakeCatalog{
+		index: index, version: version,
+		population: indexmodel.SecurityPopulationVersion{ID: populationBinding.SecurityPopulationVersionID, SecurityPopulationID: populationBinding.SecurityPopulationID, Class: indexmodel.SecurityPopulationHomogeneous, MembershipPolicyFingerprint: populationBinding.MembershipPolicyFingerprint},
+	}
+	store := buildGeneration(t, version, 8, []string{idA})
+	population := &fakePopulationSource{
+		current: 10, securityRevision: 3,
+		refs: []retrievalmodel.EmbeddingReference{
+			{EmbeddingID: idA, SetID: uuid.NewString(), DefinitionVersionID: definitionID, Entity: entityA, PartitionKey: indexmodel.SinglePartitionKey},
+			{EmbeddingID: idB, SetID: uuid.NewString(), DefinitionVersionID: definitionID, Entity: entityB, PartitionKey: indexmodel.SinglePartitionKey},
+		},
+		vectors: map[string][]byte{idA: vectorBytes(t, 1, 0), idB: vectorBytes(t, 2, 0)},
+	}
+	securityBinding := retrievalmodel.SecurityBinding{
+		PrincipalID: "principal", AuthorizationRevision: "auth-1", SecurityPopulationID: populationBinding.SecurityPopulationID,
+		SecurityPopulationVersionID: populationBinding.SecurityPopulationVersionID, MembershipPolicyFingerprint: populationBinding.MembershipPolicyFingerprint,
+		Class: indexmodel.SecurityPopulationHomogeneous,
+	}
+	controller, err := retrievalsecurity.NewStaticController(securityBinding, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := New(catalog, store, population, fakeTypeReader{value: typeItem}, controller, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return indexedFixture{module: module, population: population, entityA: entityA, entityB: entityB, definitionID: definitionID, typeItem: typeItem, index: index, version: version, store: store}
+}
+
+func (f indexedFixture) request() ExecuteRequest {
+	return ExecuteRequest{
+		Scope: indexservice.Scope{SpaceID: f.version.SpaceID, DomainID: f.version.DomainID}, PrincipalID: "principal", DataRevision: 10,
+		IndexID: f.index.ID, EmbeddingTypeID: string(f.typeItem.ID), QueryVectorFloat32LE: vectorBytesNoTest(1, 0), Limit: 10,
+	}
+}
+
+func newDirectModule(t *testing.T, population *fakePopulationSource, typeItem catalogmodel.EmbeddingType, controller *retrievalsecurity.StaticController) *Module {
+	t.Helper()
+	module, err := New(&fakeCatalog{}, emptyGenerationStore{}, population, fakeTypeReader{value: typeItem}, controller, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return module
+}
+
+func homogeneousController(t *testing.T) *retrievalsecurity.StaticController {
+	t.Helper()
+	controller, err := retrievalsecurity.NewStaticController(retrievalmodel.SecurityBinding{
+		PrincipalID: "principal", AuthorizationRevision: "auth-1",
+		SecurityPopulationID: indexmodel.SecurityPopulationID(uuid.NewString()), SecurityPopulationVersionID: indexmodel.SecurityPopulationVersionID(uuid.NewString()),
+		MembershipPolicyFingerprint: strings.Repeat("d", 64), Class: indexmodel.SecurityPopulationHomogeneous,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return controller
+}
+
+type fakeCatalog struct {
+	index      indexmodel.Index
+	version    indexmodel.Version
+	population indexmodel.SecurityPopulationVersion
+}
+
+func (f *fakeCatalog) GetIndex(context.Context, indexservice.Scope, indexmodel.IndexID, uint64) (indexmodel.Index, uint64, error) {
+	if f.index.ID == "" {
+		return indexmodel.Index{}, 0, indexservice.ErrNotFound
+	}
+	return f.index, 10, nil
+}
+
+func (f *fakeCatalog) GetVersion(context.Context, indexservice.Scope, indexmodel.IndexVersionID, uint64) (indexmodel.Version, uint64, error) {
+	if f.version.ID == "" {
+		return indexmodel.Version{}, 0, indexservice.ErrNotFound
+	}
+	return f.version, 10, nil
+}
+
+func (f *fakeCatalog) GetSecurityPopulationVersion(context.Context, indexservice.Scope, indexmodel.SecurityPopulationVersionID, uint64) (indexmodel.SecurityPopulationVersion, uint64, error) {
+	if f.population.ID == "" {
+		return indexmodel.SecurityPopulationVersion{}, 0, indexservice.ErrNotFound
+	}
+	return f.population, 10, nil
+}
+
+type fakeTypeReader struct{ value catalogmodel.EmbeddingType }
+
+func (f fakeTypeReader) GetEmbeddingType(context.Context, catalogmodel.EmbeddingTypeID) (catalogmodel.EmbeddingType, error) {
+	return f.value, nil
+}
+
+type emptyGenerationStore struct{}
+
+func (emptyGenerationStore) ActiveManifests(context.Context) ([]indexstorage.Manifest, error) {
+	return nil, nil
+}
+func (emptyGenerationStore) OpenActive(context.Context, indexmodel.IndexVersionID, indexmodel.IndexPartitionID) (*indexstorage.Handle, error) {
+	return nil, indexstorage.ErrGenerationNotFound
+}
+
+type fakePopulationSource struct {
+	mu               sync.Mutex
+	current          uint64
+	securityRevision uint64
+	refs             []retrievalmodel.EmbeddingReference
+	vectors          map[string][]byte
+	visible          map[string]bool
+	reads            []string
+	captureHook      func(graphservice.EmbeddingPopulationSelector)
+	readHook         func()
+}
+
+func (f *fakePopulationSource) CurrentRevision(context.Context, indexservice.Scope) (uint64, error) {
+	return f.current, nil
+}
+
+func (f *fakePopulationSource) CapturePopulation(_ context.Context, _ indexservice.Scope, selector graphservice.EmbeddingPopulationSelector, revision uint64) ([]retrievalmodel.EmbeddingReference, uint64, uint64, error) {
+	if f.captureHook != nil {
+		f.captureHook(selector)
+	}
+	allowed := map[string]struct{}{}
+	for _, ref := range selector.EligibleEntities {
+		allowed[string(ref.EntityKind)+"\x00"+ref.EntityID] = struct{}{}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]retrievalmodel.EmbeddingReference, 0, len(f.refs))
+	for _, ref := range f.refs {
+		freshness := ref.Freshness
+		if freshness == "" {
+			freshness = derivedmodel.FreshnessCurrent
+		}
+		if freshness != derivedmodel.FreshnessCurrent && !selector.AllowStale {
+			continue
+		}
+		if selector.RestrictToEligibleEntities {
+			if _, ok := allowed[ref.Entity.Key()]; !ok {
+				continue
+			}
+		}
+		out = append(out, ref)
+	}
+	return out, revision, f.securityRevision, nil
+}
+
+func (f *fakePopulationSource) OpenVectorReadHandle(_ context.Context, _ indexservice.Scope, revision uint64) (VectorReadHandle, error) {
+	return &fakeVectorHandle{revision: revision, vectors: f.vectors, owner: f}, nil
+}
+
+func (f *fakePopulationSource) SecurityRevision(context.Context, indexservice.Scope) (uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.securityRevision, nil
+}
+
+func (f *fakePopulationSource) EntitySecurityVisible(_ context.Context, _ indexservice.Scope, entity retrievalmodel.EntityRef) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.visible == nil {
+		return true, nil
+	}
+	return f.visible[entity.Key()], nil
+}
+
+func (f *fakePopulationSource) setSecurityRevision(revision uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.securityRevision = revision
+}
+
+func (f *fakePopulationSource) readIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.reads...)
+}
+
+type fakeVectorHandle struct {
+	revision uint64
+	vectors  map[string][]byte
+	owner    *fakePopulationSource
+}
+
+func (h *fakeVectorHandle) Revision() uint64 { return h.revision }
+func (h *fakeVectorHandle) Get(id embeddingmodel.EmbeddingID) ([]byte, error) {
+	value, ok := h.vectors[string(id)]
+	if !ok {
+		return nil, errors.New("missing vector")
+	}
+	if h.owner != nil {
+		h.owner.mu.Lock()
+		h.owner.reads = append(h.owner.reads, string(id))
+		hook := h.owner.readHook
+		h.owner.readHook = nil
+		h.owner.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	return append([]byte(nil), value...), nil
+}
+func (h *fakeVectorHandle) Close() error { return nil }
+
+func buildGeneration(t *testing.T, version indexmodel.Version, revision uint64, ids []string) *indexstorage.Store {
+	t.Helper()
+	ctx := context.Background()
+	store, err := indexstorage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	partitionKey := indexmodel.SinglePartitionKey
+	partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
+	header := indexflat.Header{
+		Version: indexflat.FormatVersion, GenerationID: indexmodel.StableGenerationID(version.ID, partitionKey, 1, 1, indexmodel.AlgorithmFlat),
+		IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: 1, BuildEpoch: 1, Algorithm: indexmodel.AlgorithmFlat,
+		BuildRevision: revision, AppliedRevision: revision, DurableRevision: revision,
+		EmbeddingTypeID: version.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint,
+		ConfigurationFingerprint: version.StructuralFingerprint, SecurityPopulation: version.SecurityPopulation, CreateTime: time.Now().UTC(),
+	}
+	scope := projection.Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	projectionID, err := projection.IDFor(projection.KindVectorIndex, scope, "vector-index/"+string(version.ID)+"/"+string(partitionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := store.BeginBuild(ctx, indexstorage.BuildRequest{
+		Header: header, EmbeddingIDs: ids, ProjectionID: projectionID, Scope: scope, ConfigurationEpoch: 1, FencingEpoch: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func testEmbeddingType() catalogmodel.EmbeddingType {
+	return catalogmodel.EmbeddingType{
+		ID: catalogmodel.EmbeddingTypeID(uuid.NewString()), SpaceID: "space", Dimensions: 2, StructuralFingerprint: strings.Repeat("a", 64), Lifecycle: catalogmodel.LifecycleActive,
+		NumericalContract: catalogmodel.NumericalContract{
+			ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricInnerProduct, Normalization: catalogmodel.NormalizationNone,
+			PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true,
+		},
+	}
+}
+
+func vectorBytes(t *testing.T, values ...float64) []byte {
+	t.Helper()
+	value, err := numerical.EncodeFloat64(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func vectorBytesNoTest(values ...float64) []byte {
+	value, err := numerical.EncodeFloat64(values)
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func candidateSetValues(set retrievalmodel.CandidateSet) []string {
+	iterator := set.Iterator()
+	var out []string
+	for value, ok := iterator.Next(); ok; value, ok = iterator.Next() {
+		out = append(out, string(value))
+	}
+	return out
+}
+
+func withCoverage(value retrievalmodel.CoverageBudget, change func(*retrievalmodel.CoverageBudget)) retrievalmodel.CoverageBudget {
+	change(&value)
+	return value
+}
+
+func assertReason(t *testing.T, err error, reason retrievalmodel.Reason) {
+	t.Helper()
+	var retrievalErr *retrievalmodel.Error
+	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != reason {
+		t.Fatalf("error=%v reason=%v", err, reason)
+	}
+}

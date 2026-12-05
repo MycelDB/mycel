@@ -205,6 +205,39 @@ func TestEmbeddingBatchCommitsMetadataVectorsMappingsAndChangeBatchAtomically(t 
 	}
 }
 
+func TestEmbeddingReadHandleAtPinsHistoricalLogicalMappings(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, descriptor := testEmbeddingSet(uuid.NewString(), uuid.NewString())
+	commitEmbeddingSetForTest(t, ctx, store, set, descriptor, "historical-handle-set")
+	firstBatch, firstInstances := embeddingBatchForTest(t, set, exactVector(1, 2, 3))
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, firstBatch, firstInstances, "historical-handle-first"); err != nil {
+		t.Fatal(err)
+	}
+	secondBatch, secondInstances := embeddingBatchForTest(t, set, exactVector(4, 5, 6))
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, secondBatch, secondInstances, "historical-handle-second"); err != nil {
+		t.Fatal(err)
+	}
+
+	handle, err := store.NewEmbeddingReadHandleAt(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if handle.Revision() != 2 {
+		t.Fatalf("revision=%d", handle.Revision())
+	}
+	if _, err := handle.Get(firstInstances[0].ID); err != nil {
+		t.Fatalf("first historical vector: %v", err)
+	}
+	if _, err := handle.Get(secondInstances[0].ID); err == nil {
+		t.Fatal("historical handle exposed a later embedding")
+	}
+}
+
 func TestEmbeddingBatchIdentityReplayAndConflictConsumeNoRevision(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(ctx, t.TempDir())

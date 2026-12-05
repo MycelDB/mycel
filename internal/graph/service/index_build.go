@@ -48,76 +48,23 @@ func (m *Module) CaptureIndexMembership(ctx context.Context, version indexmodel.
 	if err := version.Validate(); err != nil {
 		return nil, 0, err
 	}
-	store, err := m.store(ctx, version.SpaceID, version.DomainID)
+	references, served, _, err := m.CaptureEmbeddingPopulation(ctx, version.SpaceID, version.DomainID, EmbeddingPopulationSelector{
+		DefinitionVersionIDs:     version.Membership.EmbeddingDefinitionVersionIDs,
+		EmbeddingTypeID:          version.VectorConfiguration.EmbeddingTypeID,
+		EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint,
+		Partitioning:             version.Partitioning,
+	}, revision)
 	if err != nil {
-		return nil, 0, err
-	}
-	current := store.Revision()
-	if revision == 0 {
-		revision = current
-	}
-	if revision > current {
-		return nil, current, graphstorage.ErrNotFound
-	}
-	schema, _, err := store.GetDomainSchemaAt(ctx, revision)
-	if err != nil {
-		return nil, current, err
-	}
-	partitionField, hasPartitionField := findIndexPartitionField(schema, version.Partitioning.FieldID)
-	if version.Partitioning.Mode == indexmodel.PartitionModeField && !hasPartitionField {
-		return nil, current, errors.New("index build: configured partition field is unavailable at the requested revision")
-	}
-	definitionIDs := make(map[string]struct{}, len(version.Membership.EmbeddingDefinitionVersionIDs))
-	for _, id := range version.Membership.EmbeddingDefinitionVersionIDs {
-		definitionIDs[id] = struct{}{}
-	}
-	sets, err := store.ListEmbeddingSetsAt(ctx, revision)
-	if err != nil {
-		return nil, current, err
+		return nil, served, err
 	}
 	partitions := map[string][]string{}
-	seen := map[string]struct{}{}
-	for _, set := range sets {
-		if set.State != embeddingmodel.SetStatePublished {
-			continue
-		}
-		if _, ok := definitionIDs[string(set.DefinitionVersionID)]; !ok {
-			continue
-		}
-		if string(set.EmbeddingTypeID) != version.VectorConfiguration.EmbeddingTypeID || !strings.EqualFold(set.EmbeddingTypeFingerprint, version.VectorConfiguration.EmbeddingTypeFingerprint) {
-			continue
-		}
-		visible, err := m.EmbeddingSetSecurityVisible(ctx, version.SpaceID, version.DomainID, set)
-		if err != nil {
-			return nil, current, err
-		}
-		if !visible {
-			continue
-		}
-		partitionKey, err := indexPartitionKey(ctx, store, set, revision, version.Partitioning, partitionField)
-		if errors.Is(err, errIndexOwnerUnavailable) {
-			continue
-		}
-		if err != nil {
-			return nil, current, err
-		}
-		ids, err := store.ListEmbeddingInstanceIDsAt(ctx, set.ID, revision)
-		if err != nil {
-			return nil, current, err
-		}
-		for _, id := range ids {
-			value := string(id)
-			if _, duplicate := seen[value]; duplicate {
-				return nil, current, errors.New("index build: duplicate embedding identity")
-			}
-			seen[value] = struct{}{}
-			partitions[partitionKey] = append(partitions[partitionKey], value)
-		}
+	for _, reference := range references {
+		partitions[reference.PartitionKey] = append(partitions[reference.PartitionKey], string(reference.EmbeddingID))
 	}
 	for key := range partitions {
 		sort.Strings(partitions[key])
 	}
-	return partitions, revision, nil
+	return partitions, served, nil
 }
 
 func (m *Module) CommittedIndexChangesAfter(ctx context.Context, spaceID, domainID string, afterRevision uint64) ([]graphstorage.CommittedChangeBatch, uint64, error) {

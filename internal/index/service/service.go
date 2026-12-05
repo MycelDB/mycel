@@ -283,6 +283,20 @@ func (m *Module) GetVersion(ctx context.Context, scope Scope, id indexmodel.Inde
 	return value, servedRevision, nil
 }
 
+// GetSecurityPopulationVersion returns retained security-population evidence at
+// the same authoritative catalog revision used to resolve an index version.
+func (m *Module) GetSecurityPopulationVersion(ctx context.Context, scope Scope, id indexmodel.SecurityPopulationVersionID, revision uint64) (indexmodel.SecurityPopulationVersion, uint64, error) {
+	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
+	if err != nil {
+		return indexmodel.SecurityPopulationVersion{}, 0, err
+	}
+	value, ok := schema.Catalog.SecurityPopulationVersions[id]
+	if !ok {
+		return indexmodel.SecurityPopulationVersion{}, 0, ErrNotFound
+	}
+	return value, servedRevision, nil
+}
+
 func (m *Module) ListVersions(ctx context.Context, scope Scope, indexID indexmodel.IndexID, lifecycles []indexmodel.VersionLifecycle, revision uint64) ([]indexmodel.Version, uint64, error) {
 	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
 	if err != nil {

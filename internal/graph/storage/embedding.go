@@ -508,6 +508,14 @@ func (s *LocalStore) HasAuthoritativeEmbeddingData(ctx context.Context) (bool, e
 // one domain revision. Replica-local locations remain encapsulated by the
 // returned handle and are never part of public or Raft contracts.
 func (s *LocalStore) NewEmbeddingReadHandle(ctx context.Context) (*embeddingstorage.ReadHandle, error) {
+	return s.NewEmbeddingReadHandleAt(ctx, 0)
+}
+
+// NewEmbeddingReadHandleAt pins authoritative vectors visible at one retained
+// domain revision. Embedding identities and bytes are immutable after commit,
+// so compaction may supply the current physical location while the revision
+// filter preserves the historical logical mapping.
+func (s *LocalStore) NewEmbeddingReadHandleAt(ctx context.Context, revision uint64) (*embeddingstorage.ReadHandle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -516,14 +524,27 @@ func (s *LocalStore) NewEmbeddingReadHandle(ctx context.Context) (*embeddingstor
 	if err := s.ensureReady(); err != nil {
 		return nil, err
 	}
-	if s.revision == 0 {
+	if revision == 0 {
+		revision = s.revision
+	} else {
+		if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+			return nil, err
+		}
+		if revision > s.revision {
+			return nil, ErrNotFound
+		}
+	}
+	if revision == 0 {
 		return nil, ErrNotFound
 	}
 	mappings := make(map[embeddingmodel.EmbeddingID]embeddingstorage.Location, len(s.embeddingMappings))
 	for id, location := range s.embeddingMappings {
-		mappings[id] = location
+		record, ok := s.embeddingInstances[id]
+		if ok && record.Revision <= revision {
+			mappings[id] = location
+		}
 	}
-	return s.vectors.NewReadHandle(s.revision, mappings)
+	return s.vectors.NewReadHandle(revision, mappings)
 }
 
 func (s *LocalStore) EmbeddingMappings(ctx context.Context) (map[embeddingmodel.EmbeddingID]embeddingstorage.Location, uint64, error) {

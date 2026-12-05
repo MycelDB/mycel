@@ -27,6 +27,33 @@ type Score struct {
 	RawMetricOrientation RawMetricOrientation
 }
 
+// CanonicalScorer pins one validated query vector and immutable embedding type
+// contract for repeated exact scoring. Candidate vectors are still decoded and
+// validated independently from their authoritative Float32 bytes.
+type CanonicalScorer struct {
+	embeddingType catalogmodel.EmbeddingType
+	query         []float32
+}
+
+func NewCanonicalScorer(embeddingType catalogmodel.EmbeddingType, queryRaw []byte) (*CanonicalScorer, error) {
+	query, err := DecodeAndValidate(embeddingType, queryRaw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid query vector: %w", err)
+	}
+	return &CanonicalScorer{embeddingType: embeddingType, query: query}, nil
+}
+
+func (s *CanonicalScorer) Score(candidateRaw []byte) (Score, error) {
+	if s == nil {
+		return Score{}, errors.New("canonical scorer is nil")
+	}
+	candidate, err := DecodeAndValidate(s.embeddingType, candidateRaw)
+	if err != nil {
+		return Score{}, fmt.Errorf("invalid candidate vector: %w", err)
+	}
+	return canonicalScoreDecoded(s.embeddingType, s.query, candidate)
+}
+
 func ValidateContract(embeddingType catalogmodel.EmbeddingType) error {
 	if embeddingType.Dimensions == 0 || embeddingType.Dimensions > MaximumDimensions {
 		return fmt.Errorf("embedding dimensions must be between 1 and %d", MaximumDimensions)
@@ -142,15 +169,14 @@ func DecodeAndValidate(embeddingType catalogmodel.EmbeddingType, raw []byte) ([]
 // CanonicalScore computes the accepted ascending-dimension Float64-FMA
 // reference. Public relevance is always higher-is-better.
 func CanonicalScore(embeddingType catalogmodel.EmbeddingType, queryRaw, candidateRaw []byte) (Score, error) {
-	query, err := DecodeAndValidate(embeddingType, queryRaw)
+	scorer, err := NewCanonicalScorer(embeddingType, queryRaw)
 	if err != nil {
-		return Score{}, fmt.Errorf("invalid query vector: %w", err)
+		return Score{}, err
 	}
-	candidate, err := DecodeAndValidate(embeddingType, candidateRaw)
-	if err != nil {
-		return Score{}, fmt.Errorf("invalid candidate vector: %w", err)
-	}
+	return scorer.Score(candidateRaw)
+}
 
+func canonicalScoreDecoded(embeddingType catalogmodel.EmbeddingType, query, candidate []float32) (Score, error) {
 	switch embeddingType.NumericalContract.Metric {
 	case catalogmodel.MetricInnerProduct:
 		var dot float64

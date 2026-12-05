@@ -290,7 +290,7 @@ failures in different Phase 3D integration tests; each focused failing test
 passed three immediate reruns, followed by a successful authoritative serial
 `GOWORK=off make test`. Documentation checks and
 `git diff --check` also pass. Public retrieval and maintenance API registration
-remains deferred. Tranche 5E is next.
+remains deferred.
 
 ### Tranche 5E — Exact operators, read views and coverage policies
 
@@ -325,6 +325,42 @@ Implement:
   ordering identical to exhaustive scalar reference;
 - current-security recheck around finalization and authorized-ID-first mixed-ACL
   exact fallback without unrestricted search/post-filtering.
+
+Implementation status: complete. `internal/retrieval/model` now owns typed sorted
+candidate sets bound to the data revision, principal, opaque authorization
+revision and security-population version, plus independent retrieval policies,
+accepted coverage/execution budgets, structured reasons and per-path evidence.
+`internal/retrieval/service` implements `ResolveEmbeddings`, exact and delta
+search, authoritative reranking, candidate intersection/union, maximum-score
+entity aggregation and deterministic Top-K. Canonical scoring uses one validated
+query scorer and authoritative Float32 candidates with inclusive thresholds, raw
+metric/orientation evidence and stable entity-identity ties.
+
+Vector read views resolve the active catalog version at the selected domain
+revision, capture retained MVCC membership, pin local Flat generations and an
+exact revision-filtered authoritative vector handle, and fence both current
+principal authorization and the graph security-overlay revision around
+finalization. `INDEX_ONLY` never waits or adds pending vectors;
+`WAIT_FOR_INDEX` only polls within the lowered wait bound; and
+`SNAPSHOT_COMPLETE` proves the exact eligible identity set through bounded
+pending scans, full authoritative fallback or authorized-ID-first mixed/fine-
+grained fallback. Every accepted pending-span, pending-vector, full-population,
+authoritative-byte, working-memory, wait and execution limit has an explicit
+failure. Caller limits can only lower configured ceilings. Missing authorized
+embeddings are counted separately from index lag and freshness exclusion.
+Current-only and allow-stale policies are enforced independently from coverage,
+accuracy and partial-result policy.
+
+Historical vector handles now pin only mappings committed through the selected
+revision while safely following compaction-relocated immutable bytes. Active
+Flat generations remain pinned until read views close, generation loss/corruption
+fails closed, current security changes abort finalization, and mixed-security
+fallback never fetches or scores an embedding before authorized entity IDs are
+resolved. Query logical/physical vocabularies and execution budgets include the
+new exact retrieval operators, vector-score count and authoritative-vector-byte
+bounds. Focused policy, numerical, lifecycle, historical-read, security,
+coverage-limit and race suites pass. Public service registration remains
+deferred. Tranche 5F is next.
 
 ### Tranche 5F — Managed query embeddings and retained continuation state
 

@@ -134,6 +134,27 @@ func TestCanonicalScoreMetrics(t *testing.T) {
 	}
 }
 
+func TestCanonicalScorerMatchesOneShotReference(t *testing.T) {
+	typeContract := embeddingType(catalogmodel.MetricInnerProduct, catalogmodel.NormalizationNone, 3)
+	query := mustEncode(t, 1e10, 1, -1e10)
+	candidate := mustEncode(t, 1, 1, 1)
+	oneShot, err := CanonicalScore(typeContract, query, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scorer, err := NewCanonicalScorer(typeContract, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reused, err := scorer.Score(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reused != oneShot || reused.RelevanceScore != 1 {
+		t.Fatalf("reused=%+v oneShot=%+v", reused, oneShot)
+	}
+}
+
 func TestValidateContractRequiresPreservedSubnormalsAndSignedZero(t *testing.T) {
 	typeContract := embeddingType(catalogmodel.MetricCosine, catalogmodel.NormalizationNone, 2)
 	typeContract.NumericalContract.PreserveFiniteSubnormals = false
