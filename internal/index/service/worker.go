@@ -165,6 +165,24 @@ func (w *BuildWorker) runAndRecord(ctx context.Context) {
 	}
 }
 
+// RunScope performs one leader-fenced build/reconciliation pass for exactly one
+// authorized domain scope. It is used by explicit maintenance APIs so an
+// operator cannot trigger work in unrelated scopes.
+func (w *BuildWorker) RunScope(ctx context.Context, scope Scope) error {
+	if !w.config.Enabled {
+		return nil
+	}
+	validated, _, err := validateScope(scope)
+	if err != nil {
+		return err
+	}
+	scope = validated
+	if _, _, err := w.control.LocalIndexProjectionFence(ctx, scope.SpaceID); err != nil {
+		return err
+	}
+	return w.runScope(ctx, scope)
+}
+
 func (w *BuildWorker) RunOnce(ctx context.Context) error {
 	if !w.config.Enabled {
 		return nil

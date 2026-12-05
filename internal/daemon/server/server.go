@@ -36,8 +36,13 @@ import (
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	graphnotification "github.com/myceldb/mycel/internal/graph/notification"
 	daegraph "github.com/myceldb/mycel/internal/graph/service"
+	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
+	indexservice "github.com/myceldb/mycel/internal/index/service"
+	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
+	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
+	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
@@ -48,6 +53,24 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
+
+type retrievalMaintenanceGraph interface {
+	IndexBuildCurrentRevision(context.Context, string, string) (uint64, error)
+	CompactEmbeddingVectors(context.Context, string, string) (graphstorage.EmbeddingVectorCompactionResult, error)
+}
+
+type retrievalMaintenanceGraphAdapter struct {
+	graph retrievalMaintenanceGraph
+}
+
+func (a retrievalMaintenanceGraphAdapter) IndexBuildCurrentRevision(ctx context.Context, spaceID, domainID string) (uint64, error) {
+	return a.graph.IndexBuildCurrentRevision(ctx, spaceID, domainID)
+}
+
+func (a retrievalMaintenanceGraphAdapter) CompactEmbeddingVectors(ctx context.Context, spaceID, domainID string) error {
+	_, err := a.graph.CompactEmbeddingVectors(ctx, spaceID, domainID)
+	return err
+}
 
 type Config struct {
 	Addr                     string
@@ -71,6 +94,14 @@ type Config struct {
 	AutomationManager        automationservice.Manager
 	EmbeddingManager         *embeddingservice.Module
 	DerivedDataManager       *derivedservice.Module
+	IndexManager             *indexservice.Module
+	IndexStorage             *indexstorage.Store
+	IndexWorker              *indexservice.BuildWorker
+	SchemaBackfillWorker     *schemaservice.SchemaBackfillWorker
+	MaintenanceScheduler     *maintenancescheduler.Scheduler
+	RetrievalManager         *retrievalservice.Module
+	QueryEmbeddingResolver   *retrievalservice.QueryEmbeddingResolver
+	RetrievalContinuations   *retrievalservice.RetrievalContinuationManager
 	TokenManager             *daemonauth.TokenManager
 	Quiesce                  *quiesce.Coordinator
 	IngressGate              *quiesce.Gate
@@ -236,6 +267,39 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.SchemaManager != nil {
 		adminv1.RegisterAdminSchemaServiceServer(grpcServer, adminapi.NewAdminSchemaService(cfg.SchemaManager).WithAuthorizer(cfg.PrincipalManager).WithDomainResolver(cfg.SpaceManager))
 	}
+	phase5DomainAuthorizer, phase5DomainAuthorizationOK := cfg.SpaceManager.(interface {
+		daemonspace.Manager
+		AuthorizeDomainCapability(context.Context, string, string, string, string) error
+	})
+	if cfg.IndexManager != nil || cfg.IndexStorage != nil {
+		if cfg.IndexManager == nil || cfg.IndexStorage == nil || !phase5DomainAuthorizationOK {
+			return nil, fmt.Errorf("phase 5 index API dependencies are incomplete")
+		}
+		indexPageKey, deriveErr := cfg.TokenManager.DeriveKey("admin-index-page-v1")
+		if deriveErr != nil {
+			return nil, fmt.Errorf("derive index page token key: %w", deriveErr)
+		}
+		indexAPI, constructErr := adminapi.NewAdminIndexService(cfg.IndexManager, cfg.IndexStorage, phase5DomainAuthorizer, indexPageKey)
+		if constructErr != nil {
+			return nil, fmt.Errorf("construct admin index service: %w", constructErr)
+		}
+		adminv1.RegisterAdminIndexServiceServer(grpcServer, indexAPI)
+	}
+	if cfg.IndexWorker != nil || cfg.SchemaBackfillWorker != nil || cfg.MaintenanceScheduler != nil {
+		maintenanceGraph, revisionOK := cfg.GraphManager.(retrievalMaintenanceGraph)
+		if cfg.IndexManager == nil || cfg.IndexStorage == nil || cfg.IndexWorker == nil || cfg.SchemaBackfillWorker == nil || cfg.MaintenanceScheduler == nil || !phase5DomainAuthorizationOK || !revisionOK {
+			return nil, fmt.Errorf("phase 5 retrieval maintenance API dependencies are incomplete")
+		}
+		maintenanceKey, deriveErr := cfg.TokenManager.DeriveKey("retrieval-maintenance-v1")
+		if deriveErr != nil {
+			return nil, fmt.Errorf("derive retrieval maintenance token key: %w", deriveErr)
+		}
+		maintenanceAPI, constructErr := adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey)
+		if constructErr != nil {
+			return nil, fmt.Errorf("construct retrieval maintenance service: %w", constructErr)
+		}
+		adminv1.RegisterAdminRetrievalMaintenanceServiceServer(grpcServer, maintenanceAPI)
+	}
 	var procedureInferenceCursorKey []byte
 	if cfg.AutomationManager != nil {
 		var deriveErr error
@@ -341,6 +405,16 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		clientv1.RegisterEmbeddingServiceServer(grpcServer, embeddingAPI)
 		clientv1.RegisterDerivedDataServiceServer(grpcServer, clientapi.NewDerivedDataService(cfg.DerivedDataManager, embeddingAPI))
 	}
+	if cfg.RetrievalManager != nil || cfg.QueryEmbeddingResolver != nil || cfg.RetrievalContinuations != nil {
+		if cfg.RetrievalManager == nil || cfg.QueryEmbeddingResolver == nil || cfg.RetrievalContinuations == nil || cfg.IndexManager == nil || !phase5DomainAuthorizationOK {
+			return nil, fmt.Errorf("phase 5 retrieval API dependencies are incomplete")
+		}
+		retrievalAPI, constructErr := clientapi.NewRetrievalService(cfg.RetrievalManager, cfg.QueryEmbeddingResolver, cfg.RetrievalContinuations, cfg.IndexManager, phase5DomainAuthorizer, cfg.SessionManager)
+		if constructErr != nil {
+			return nil, fmt.Errorf("construct retrieval service: %w", constructErr)
+		}
+		clientv1.RegisterRetrievalServiceServer(grpcServer, retrievalAPI)
+	}
 	semanticCursorKey, deriveErr := cfg.TokenManager.DeriveKey("direct-semantic-cursor-v1")
 	if deriveErr != nil {
 		return nil, fmt.Errorf("derive semantic cursor integrity key: %w", deriveErr)
@@ -399,21 +473,34 @@ func defaultPublicMethods() map[string]bool {
 
 func defaultQuiesceReadOnlyMethods() map[string]bool {
 	return map[string]bool{
-		commonv1.AuthService_GetServerCompatibility_FullMethodName:         true,
-		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName: true,
-		clientv1.QueryService_ExecuteQuery_FullMethodName:                  true,
-		clientv1.QueryService_ExecuteGQL_FullMethodName:                    true,
-		clientv1.SearchService_Search_FullMethodName:                       true,
-		clientv1.SearchService_GetLexicalIndexStatus_FullMethodName:        true,
-		clientv1.SemanticService_SemanticSearch_FullMethodName:             true,
-		clientv1.SemanticService_ListSemanticRules_FullMethodName:          true,
-		clientv1.MetadataCatalogService_ListTags_FullMethodName:            true,
-		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:   true,
-		clientv1.TransactionService_GetTransaction_FullMethodName:          true,
-		clientv1.TransactionService_GetCommitOutcome_FullMethodName:        true,
-		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:        true,
-		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName:   true,
-		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:       true,
+		commonv1.AuthService_GetServerCompatibility_FullMethodName:                                 true,
+		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName:                         true,
+		clientv1.QueryService_ExecuteQuery_FullMethodName:                                          true,
+		clientv1.QueryService_ExecuteGQL_FullMethodName:                                            true,
+		clientv1.SearchService_Search_FullMethodName:                                               true,
+		clientv1.SearchService_GetLexicalIndexStatus_FullMethodName:                                true,
+		clientv1.SemanticService_SemanticSearch_FullMethodName:                                     true,
+		clientv1.SemanticService_ListSemanticRules_FullMethodName:                                  true,
+		clientv1.MetadataCatalogService_ListTags_FullMethodName:                                    true,
+		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:                           true,
+		clientv1.TransactionService_GetTransaction_FullMethodName:                                  true,
+		clientv1.TransactionService_GetCommitOutcome_FullMethodName:                                true,
+		clientv1.RetrievalService_ExplainRetrieval_FullMethodName:                                  true,
+		adminv1.AdminIndexService_GetIndex_FullMethodName:                                          true,
+		adminv1.AdminIndexService_ListIndexes_FullMethodName:                                       true,
+		adminv1.AdminIndexService_GetIndexVersion_FullMethodName:                                   true,
+		adminv1.AdminIndexService_ListIndexVersions_FullMethodName:                                 true,
+		adminv1.AdminIndexService_ListIndexUsage_FullMethodName:                                    true,
+		adminv1.AdminIndexService_GetIndexGeneration_FullMethodName:                                true,
+		adminv1.AdminIndexService_ListIndexGenerations_FullMethodName:                              true,
+		adminv1.AdminRetrievalMaintenanceService_InspectRetrievalMaintenance_FullMethodName:        true,
+		adminv1.AdminRetrievalMaintenanceService_ValidateRetrievalMaintenance_FullMethodName:       true,
+		adminv1.AdminRetrievalMaintenanceService_GetRetrievalMaintenanceOperation_FullMethodName:   true,
+		adminv1.AdminRetrievalMaintenanceService_ListRetrievalMaintenanceOperations_FullMethodName: true,
+		adminv1.AdminRetrievalMaintenanceService_WatchRetrievalMaintenanceOperation_FullMethodName: true,
+		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:                                true,
+		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName:                           true,
+		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:                               true,
 	}
 }
 

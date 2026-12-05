@@ -48,6 +48,7 @@ type RouteInspector interface {
 type ContinuationManager interface {
 	RetainContinuation(context.Context, sessionmodel.RetainContinuationInput) (sessionmodel.RetainedContinuation, sessionmodel.ContinuationToken, error)
 	IssueContinuationToken(context.Context, string, sessionmodel.ContinuationBinding, uint64) (sessionmodel.ContinuationToken, error)
+	InspectContinuation(context.Context, []byte) (sessionmodel.RetainedContinuation, error)
 	OpenContinuation(context.Context, []byte, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error)
 	GetContinuation(context.Context, string, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error)
 	DeleteContinuation(context.Context, string) error

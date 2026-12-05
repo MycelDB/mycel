@@ -669,6 +669,58 @@ func (m *Module) DeleteIndex(ctx context.Context, input DeleteIndexInput) (Opera
 	return OperationResult{Operation: result.Catalog.IndexOperations[operationID], Revision: revision}, nil
 }
 
+func (m *Module) ListUsage(ctx context.Context, scope Scope, indexID indexmodel.IndexID, versionID indexmodel.IndexVersionID, revision uint64) ([]catalogmodel.UsageReference, uint64, error) {
+	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
+	if err != nil {
+		return nil, 0, err
+	}
+	if indexID == "" && versionID == "" {
+		return nil, 0, fmt.Errorf("%w: index_id or index_version_id is required", ErrInvalidArgument)
+	}
+	targets := make(map[string]struct{})
+	if versionID != "" {
+		version, ok := schema.Catalog.IndexVersions[versionID]
+		if !ok || (indexID != "" && version.IndexID != indexID) {
+			return nil, 0, ErrNotFound
+		}
+		targets[resourceIdentityKey(catalogmodel.ResourceIdentity{ResourceType: "index", ResourceID: string(version.IndexID), VersionID: string(version.ID), SpaceID: version.SpaceID, DomainID: version.DomainID})] = struct{}{}
+	} else {
+		index, ok := schema.Catalog.Indexes[indexID]
+		if !ok {
+			return nil, 0, ErrNotFound
+		}
+		targets[resourceIdentityKey(catalogmodel.ResourceIdentity{ResourceType: "index", ResourceID: string(index.ID), SpaceID: index.SpaceID, DomainID: index.DomainID})] = struct{}{}
+		for _, version := range schema.Catalog.IndexVersions {
+			if version.IndexID == indexID {
+				targets[resourceIdentityKey(catalogmodel.ResourceIdentity{ResourceType: "index", ResourceID: string(indexID), VersionID: string(version.ID), SpaceID: version.SpaceID, DomainID: version.DomainID})] = struct{}{}
+			}
+		}
+	}
+	owners := make(map[string]struct{})
+	for target := range targets {
+		for _, owner := range schema.Catalog.ReverseDependencies[target] {
+			owners[resourceIdentityKey(owner)] = struct{}{}
+		}
+	}
+	out := make([]catalogmodel.UsageReference, 0, len(owners))
+	for _, usage := range schema.Catalog.Usage {
+		if _, ok := owners[resourceIdentityKey(usage.Owner)]; ok {
+			out = append(out, usage)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		left, right := resourceIdentityKey(out[i].Owner), resourceIdentityKey(out[j].Owner)
+		if left != right {
+			return left < right
+		}
+		if out[i].UsageKind != out[j].UsageKind {
+			return out[i].UsageKind < out[j].UsageKind
+		}
+		return out[i].OwnerRevision < out[j].OwnerRevision
+	})
+	return out, servedRevision, nil
+}
+
 func (m *Module) GetOperation(ctx context.Context, scope Scope, id indexmodel.OperationID, revision uint64) (indexmodel.OperationIntent, uint64, error) {
 	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
 	if err != nil {

@@ -1,0 +1,181 @@
+package client
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
+	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
+	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
+	graphmodel "github.com/myceldb/mycel/internal/graph/model"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	indexservice "github.com/myceldb/mycel/internal/index/service"
+	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
+	sessionmodel "github.com/myceldb/mycel/internal/session/model"
+	sessionservice "github.com/myceldb/mycel/internal/session/service"
+	spaceservice "github.com/myceldb/mycel/internal/space/service"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type retrievalAPITestExecutor struct{ calls int }
+
+func (f *retrievalAPITestExecutor) CaptureSecurityBinding(context.Context, retrievalservice.ExecuteRequest) (uint64, retrievalmodel.SecurityBinding, error) {
+	f.calls++
+	return 1, retrievalmodel.SecurityBinding{}, nil
+}
+func (f *retrievalAPITestExecutor) RecheckSecurityBinding(context.Context, retrievalmodel.SecurityBinding) error {
+	f.calls++
+	return nil
+}
+func (f *retrievalAPITestExecutor) ExecuteExact(context.Context, retrievalservice.ExecuteRequest) (retrievalmodel.ExecuteResult, error) {
+	f.calls++
+	return retrievalmodel.ExecuteResult{}, nil
+}
+
+type retrievalAPITestQueries struct{ calls int }
+
+func (f *retrievalAPITestQueries) NewExecution() *retrievalservice.QueryEmbeddingExecution {
+	f.calls++
+	return nil
+}
+func (f *retrievalAPITestQueries) ResolveManagedQueryContract(context.Context, indexservice.Scope, definitionmodel.VersionID, string) (retrievalservice.ManagedQueryEmbeddingContract, error) {
+	f.calls++
+	return retrievalservice.ManagedQueryEmbeddingContract{}, nil
+}
+
+type retrievalAPITestContinuations struct {
+	inspectCalls int
+	binding      retrievalservice.ContinuationBinding
+	page         retrievalservice.MaterializedPage
+}
+
+func (f *retrievalAPITestContinuations) InspectBinding(context.Context, []byte) (retrievalservice.ContinuationBinding, error) {
+	f.inspectCalls++
+	return f.binding, nil
+}
+func (*retrievalAPITestContinuations) RetainMaterializedOrder(context.Context, retrievalservice.ContinuationBinding, retrievalmodel.ExecuteResult, uint32, time.Duration) (*retrievalservice.RetrievalContinuationCursor, error) {
+	return nil, nil
+}
+func (f *retrievalAPITestContinuations) PageMaterializedOrder(context.Context, retrievalservice.ContinuationBinding, []byte, uint32) (retrievalservice.MaterializedPage, error) {
+	return f.page, nil
+}
+
+type retrievalAPITestIndexes struct{}
+
+func (retrievalAPITestIndexes) GetIndex(context.Context, indexservice.Scope, indexmodel.IndexID, uint64) (indexmodel.Index, uint64, error) {
+	return indexmodel.Index{}, 0, indexservice.ErrNotFound
+}
+func (retrievalAPITestIndexes) GetVersion(context.Context, indexservice.Scope, indexmodel.IndexVersionID, uint64) (indexmodel.Version, uint64, error) {
+	return indexmodel.Version{}, 0, indexservice.ErrNotFound
+}
+
+type retrievalAPITestSpaces struct{ spaceservice.Manager }
+
+func (retrievalAPITestSpaces) GetVisibleDomain(context.Context, string, string, string, string) (graphmodel.Domain, error) {
+	return graphmodel.Domain{}, nil
+}
+func (retrievalAPITestSpaces) AuthorizeDomainCapability(context.Context, string, string, string, string) error {
+	return nil
+}
+
+type retrievalAPITestSessions struct {
+	sessionservice.Manager
+	tx sessionmodel.GraphTransaction
+}
+
+func (f retrievalAPITestSessions) GetTransaction(context.Context, string, string) (sessionmodel.GraphTransaction, error) {
+	return f.tx, nil
+}
+
+func TestExecuteRetrievalRejectsReadWriteTransactionBeforeRetrievalWork(t *testing.T) {
+	executor := &retrievalAPITestExecutor{}
+	queries := &retrievalAPITestQueries{}
+	continuations := &retrievalAPITestContinuations{}
+	spaceID, domainID := "space-1", "domain-1"
+	service, err := NewRetrievalService(executor, queries, continuations, retrievalAPITestIndexes{}, retrievalAPITestSpaces{}, retrievalAPITestSessions{tx: sessionmodel.GraphTransaction{ID: "tx-rw", PrincipalID: "principal-1", SpaceID: spaceID, DomainID: domainID, Mode: sessionmodel.TransactionModeReadWrite, State: sessionmodel.TransactionStateActive, BaseRevision: 7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
+	_, err = service.ExecuteRetrieval(ctx, &clientv1.ExecuteRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: spaceID, DomainId: domainID}, ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ReadOnlyTransactionId{ReadOnlyTransactionId: "tx-rw"}}, PageToken: []byte("opaque-page")})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("ExecuteRetrieval() code=%s err=%v", status.Code(err), err)
+	}
+	if executor.calls != 0 || queries.calls != 0 || continuations.inspectCalls != 0 {
+		t.Fatalf("retrieval work occurred before read-write rejection: executor=%d queries=%d continuation_inspects=%d", executor.calls, queries.calls, continuations.inspectCalls)
+	}
+	found := false
+	for _, detail := range status.Convert(err).Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetDomain() == "myceldb.io" && info.GetReason() == "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("structured transaction error details=%v", status.Convert(err).Details())
+	}
+}
+
+func TestExecuteRetrievalContinuationNeedsNoRepeatedRetrievalSpec(t *testing.T) {
+	executor := &retrievalAPITestExecutor{}
+	queries := &retrievalAPITestQueries{}
+	spaceID, domainID := "space-1", "domain-1"
+	continuations := &retrievalAPITestContinuations{
+		binding: retrievalservice.ContinuationBinding{
+			Scope: indexservice.Scope{SpaceID: spaceID, DomainID: domainID}, PrincipalID: "principal-1", AuthSessionID: "auth-1", DataRevision: 7,
+			Security:           retrievalmodel.SecurityBinding{PrincipalID: "principal-1", AuthSessionID: "auth-1", SpaceID: spaceID, DomainID: domainID, AuthorizationRevision: "security-1", SecurityPopulationID: "population-1", SecurityPopulationVersionID: "population-version-1", MembershipPolicyFingerprint: "fingerprint-1", Class: indexmodel.SecurityPopulationHomogeneous},
+			SnapshotExpireTime: time.Now().UTC().Add(time.Minute),
+		},
+		page: retrievalservice.MaterializedPage{Results: []retrievalmodel.SearchResult{{Entity: retrievalmodel.EntityRef{Kind: "node", ID: "node-1"}, Score: 1}}, Evidence: retrievalmodel.ReadEvidence{RequestedRevision: 7, ServedRevision: 7, VisibleRevision: 7}},
+	}
+	service, err := NewRetrievalService(executor, queries, continuations, retrievalAPITestIndexes{}, retrievalAPITestSpaces{}, retrievalAPITestSessions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
+	response, err := service.ExecuteRetrieval(ctx, &clientv1.ExecuteRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: spaceID, DomainId: domainID}, PageToken: []byte("opaque-page")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.GetResults()) != 1 || response.GetResults()[0].GetEntity().GetEntityId() != "node-1" {
+		t.Fatalf("response=%+v", response)
+	}
+	if executor.calls != 1 || queries.calls != 0 || continuations.inspectCalls != 1 {
+		t.Fatalf("continuation work executor=%d queries=%d inspect=%d", executor.calls, queries.calls, continuations.inspectCalls)
+	}
+}
+
+func TestExplainRetrievalReportsReadOnlyPreconditionWithoutExecution(t *testing.T) {
+	executor := &retrievalAPITestExecutor{}
+	queries := &retrievalAPITestQueries{}
+	spaceID, domainID := "space-1", "domain-1"
+	service, err := NewRetrievalService(executor, queries, &retrievalAPITestContinuations{}, retrievalAPITestIndexes{}, retrievalAPITestSpaces{}, retrievalAPITestSessions{tx: sessionmodel.GraphTransaction{ID: "tx-rw", PrincipalID: "principal-1", SpaceID: spaceID, DomainID: domainID, Mode: sessionmodel.TransactionModeReadWrite, State: sessionmodel.TransactionStateActive, BaseRevision: 7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
+	response, err := service.ExplainRetrieval(ctx, &clientv1.ExplainRetrievalRequest{
+		Scope:       &commonv1.ResourceScope{SpaceId: spaceID, DomainId: domainID},
+		ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ReadOnlyTransactionId{ReadOnlyTransactionId: "tx-rw"}},
+		Retrieval: &clientv1.RetrievalSpec{Retrieval: &clientv1.RetrievalSpec_Vector{Vector: &clientv1.VectorRetrievalSpec{
+			Query:      &clientv1.VectorQueryInput{QueryInput: &clientv1.VectorQueryInput_TypedVector{TypedVector: &clientv1.TypedQueryVector{EmbeddingTypeId: "type-1", VectorFloat32Le: []byte{0, 0, 0, 0}}}},
+			Population: &clientv1.VectorPopulationSelector{EmbeddingDefinitionVersionIds: []string{"definition-1"}}, Limit: 1,
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetExecutableInSelectedTransaction() {
+		t.Fatal("explain marked a read-write transaction executable")
+	}
+	if len(response.GetPreconditions()) == 0 || response.GetPreconditions()[0].GetCode() != "READ_ONLY_TRANSACTION_REQUIRED" || response.GetPreconditions()[0].GetSatisfied() {
+		t.Fatalf("preconditions=%+v", response.GetPreconditions())
+	}
+	if executor.calls != 0 || queries.calls != 0 {
+		t.Fatalf("explain executed retrieval/provider work: executor=%d queries=%d", executor.calls, queries.calls)
+	}
+}

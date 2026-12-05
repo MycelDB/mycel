@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	runtime "github.com/myceldb/mycel/internal/runtime"
 	schema "github.com/myceldb/mycel/internal/schema/model"
@@ -188,6 +189,74 @@ func (w *SchemaBackfillWorker) runAndRecord(ctx context.Context) {
 	}
 }
 
+// RunDomain performs one leader-fenced backfill pass for exactly one
+// authorized domain. Explicit maintenance APIs use it to avoid triggering work
+// in unrelated scopes.
+func (w *SchemaBackfillWorker) RunDomain(ctx context.Context, spaceID, domainID string) error {
+	return w.runExplicit(ctx, spaceID, domainID, "")
+}
+
+// RunEmbeddingDefinition performs one pass restricted to actions for one
+// immutable embedding-definition version.
+func (w *SchemaBackfillWorker) RunEmbeddingDefinition(ctx context.Context, spaceID, domainID, definitionVersionID string) error {
+	if !w.config.Enabled {
+		return nil
+	}
+	definitionVersionID = strings.TrimSpace(definitionVersionID)
+	if definitionVersionID == "" {
+		return fmt.Errorf("embedding definition version is required")
+	}
+	for {
+		if err := w.runExplicit(ctx, spaceID, domainID, definitionVersionID); err != nil {
+			return err
+		}
+		complete, err := w.embeddingDefinitionBackfillComplete(ctx, spaceID, domainID, definitionVersionID)
+		if err != nil || complete {
+			return err
+		}
+		timer := time.NewTimer(w.config.Interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (w *SchemaBackfillWorker) embeddingDefinitionBackfillComplete(ctx context.Context, spaceID, domainID, definitionVersionID string) (bool, error) {
+	parsedDomainID, err := uuid.Parse(strings.TrimSpace(domainID))
+	if strings.TrimSpace(spaceID) == "" || err != nil {
+		return false, fmt.Errorf("schema backfill scope is invalid")
+	}
+	actions, err := w.manager.ListSchemaBackfillActions(ctx, DomainCatalogScope{SpaceID: strings.TrimSpace(spaceID), DomainID: parsedDomainID}, schema.SchemaBackfillPending, schema.SchemaBackfillFailed, schema.SchemaBackfillRunning)
+	if err != nil {
+		return false, err
+	}
+	for _, action := range actions {
+		if strings.TrimSpace(action.DefinitionVersionID) == definitionVersionID {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (w *SchemaBackfillWorker) runExplicit(ctx context.Context, spaceID, domainID, definitionVersionID string) error {
+	if !w.config.Enabled {
+		return nil
+	}
+	spaceID, domainID = strings.TrimSpace(spaceID), strings.TrimSpace(domainID)
+	parsedDomainID, err := uuid.Parse(domainID)
+	if spaceID == "" || err != nil {
+		return fmt.Errorf("schema backfill scope is invalid")
+	}
+	scope := DomainCatalogScope{SpaceID: spaceID, DomainID: parsedDomainID}
+	if err := w.leaders.RequireSchemaBackfillLeader(ctx, scope); err != nil {
+		return err
+	}
+	return w.runScopeMatching(ctx, scope, definitionVersionID)
+}
+
 func (w *SchemaBackfillWorker) RunOnce(ctx context.Context) error {
 	if !w.config.Enabled {
 		return nil
@@ -221,12 +290,19 @@ func (w *SchemaBackfillWorker) RunOnce(ctx context.Context) error {
 }
 
 func (w *SchemaBackfillWorker) runScope(ctx context.Context, scope DomainCatalogScope) error {
+	return w.runScopeMatching(ctx, scope, "")
+}
+
+func (w *SchemaBackfillWorker) runScopeMatching(ctx context.Context, scope DomainCatalogScope, definitionVersionID string) error {
 	actions, err := w.manager.ListSchemaBackfillActions(ctx, scope, schema.SchemaBackfillPending, schema.SchemaBackfillFailed, schema.SchemaBackfillRunning)
 	if err != nil {
 		return err
 	}
 	var joined error
 	for _, action := range actions {
+		if definitionVersionID != "" && strings.TrimSpace(action.DefinitionVersionID) != definitionVersionID {
+			continue
+		}
 		if !w.executor.CanExecuteSchemaBackfill(action) {
 			continue
 		}

@@ -34,6 +34,8 @@ import (
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	projection "github.com/myceldb/mycel/internal/projection"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
+	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
+	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 	semanticmaintenance "github.com/myceldb/mycel/internal/semantic/maintenance"
@@ -205,7 +207,37 @@ func Run(ctx context.Context) int {
 	}
 	embeddingService := phase4Services.embeddings
 	derivedDataService := phase4Services.derived
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	phase5Services, ok := daemonruntime.ServiceAs[*phase5IndexServices](rt, phase5IndexServicesModuleName)
+	if !ok || phase5Services.indexes == nil || phase5Services.storage == nil || phase5Services.worker == nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: phase 5 index services are not registered\n")
+		return 1
+	}
+	schemaBackfillWorker, ok := daemonruntime.ServiceAs[*schemaservice.SchemaBackfillWorker](rt, schemaservice.SchemaBackfillWorkerModuleName)
+	if !ok || schemaBackfillWorker == nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: schema backfill worker is not registered\n")
+		return 1
+	}
+	retrievalSecurity, err := retrievalsecurity.NewPrincipalController(principalService, spaceService, spaceService, graphService, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval security: %v\n", err)
+		return 1
+	}
+	retrievalManager, err := retrievalservice.New(phase5Services.indexes, phase5Services.storage, retrievalservice.GraphPopulationSource{Graph: graphService}, catalogService, retrievalSecurity, nil, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval service: %v\n", err)
+		return 1
+	}
+	queryEmbeddings, err := retrievalservice.NewQueryEmbeddingResolver(embeddingDefinitionResolver{schema: schemaService}, catalogService, inferenceService)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: query embedding resolver: %v\n", err)
+		return 1
+	}
+	retrievalContinuations, err := retrievalservice.NewRetrievalContinuationManager(sessionService)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval continuations: %v\n", err)
+		return 1
+	}
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
 		return 1

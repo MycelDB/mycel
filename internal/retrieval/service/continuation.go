@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
@@ -26,6 +27,7 @@ const (
 type RetainedContinuationStore interface {
 	RetainContinuation(context.Context, sessionmodel.RetainContinuationInput) (sessionmodel.RetainedContinuation, sessionmodel.ContinuationToken, error)
 	IssueContinuationToken(context.Context, string, sessionmodel.ContinuationBinding, uint64) (sessionmodel.ContinuationToken, error)
+	InspectContinuation(context.Context, []byte) (sessionmodel.RetainedContinuation, error)
 	OpenContinuation(context.Context, []byte, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error)
 	GetContinuation(context.Context, string, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error)
 	DeleteContinuation(context.Context, string) error
@@ -103,6 +105,37 @@ type MaterializedPage struct {
 	Evidence   retrievalmodel.ReadEvidence
 	Statistics retrievalmodel.ExecutionStatistics
 	Next       *RetrievalContinuationCursor
+}
+
+// InspectBinding authenticates a continuation token without exposing its
+// retained payload. Public adapters use the returned metadata to perform a
+// current capability/security decision before opening a materialized page.
+func (m *RetrievalContinuationManager) InspectBinding(ctx context.Context, token []byte) (ContinuationBinding, error) {
+	if m == nil || m.store == nil {
+		return ContinuationBinding{}, errors.New("inspect retrieval continuation: continuation manager is unavailable")
+	}
+	state, err := m.store.InspectContinuation(ctx, token)
+	if err != nil {
+		return ContinuationBinding{}, mapContinuationError("inspect retrieval continuation", err)
+	}
+	binding := ContinuationBinding{
+		Scope:       indexservice.Scope{SpaceID: state.Binding.SpaceID, DomainID: state.Binding.DomainID},
+		PrincipalID: state.Binding.PrincipalID, AuthSessionID: state.Binding.AuthSessionID, DataRevision: state.Binding.DataRevision,
+		Security: retrievalmodel.SecurityBinding{
+			PrincipalID: state.Binding.PrincipalID, AuthSessionID: state.Binding.AuthSessionID,
+			SpaceID: state.Binding.SpaceID, DomainID: state.Binding.DomainID,
+			AuthorizationRevision:       state.Binding.AuthorizationRevision,
+			SecurityPopulationID:        indexmodel.SecurityPopulationID(state.Binding.SecurityPopulationID),
+			SecurityPopulationVersionID: indexmodel.SecurityPopulationVersionID(state.Binding.SecurityPopulationVersionID),
+			MembershipPolicyFingerprint: state.Binding.MembershipPolicyFingerprint,
+			Class:                       indexmodel.SecurityPopulationClass(state.Binding.SecurityClass),
+		},
+		SnapshotExpireTime: state.Binding.SnapshotExpireTime,
+	}
+	if err := binding.validate(); err != nil {
+		return ContinuationBinding{}, retrievalmodel.NewError(retrievalmodel.ReasonCursorExpired, "inspect retrieval continuation", "retained continuation binding is invalid", err)
+	}
+	return binding, nil
 }
 
 func (m *RetrievalContinuationManager) RetainQueryVector(ctx context.Context, binding ContinuationBinding, vector RetainedQueryVector, lease time.Duration) (RetrievalContinuationCursor, error) {

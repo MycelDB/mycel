@@ -53,6 +53,15 @@ func New(catalog Catalog, generations GenerationStore, population PopulationSour
 	}, nil
 }
 
+// RecheckSecurityBinding performs a current authorization decision without
+// opening index/vector state or consuming provider and retrieval budgets.
+func (m *Module) RecheckSecurityBinding(ctx context.Context, binding retrievalmodel.SecurityBinding) error {
+	if err := m.security.Recheck(ctx, binding); err != nil {
+		return authorizationChanged(err)
+	}
+	return nil
+}
+
 func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retrievalmodel.ExecuteResult, error) {
 	started := time.Now()
 	view, err := m.OpenVectorReadView(ctx, request)

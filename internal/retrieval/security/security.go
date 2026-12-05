@@ -18,9 +18,10 @@ type Scope struct {
 }
 
 type CaptureRequest struct {
-	Scope       Scope
-	PrincipalID string
-	Expected    *retrievalmodel.SecurityBinding
+	Scope         Scope
+	PrincipalID   string
+	AuthSessionID string
+	Expected      *retrievalmodel.SecurityBinding
 }
 
 type Controller interface {
@@ -119,6 +120,9 @@ func (c *StaticController) SetAuthorizationRevision(revision string) {
 
 func sameBinding(left, right retrievalmodel.SecurityBinding) bool {
 	return strings.TrimSpace(left.PrincipalID) == strings.TrimSpace(right.PrincipalID) &&
+		strings.TrimSpace(left.AuthSessionID) == strings.TrimSpace(right.AuthSessionID) &&
+		strings.TrimSpace(left.SpaceID) == strings.TrimSpace(right.SpaceID) &&
+		strings.TrimSpace(left.DomainID) == strings.TrimSpace(right.DomainID) &&
 		left.AuthorizationRevision == right.AuthorizationRevision &&
 		left.SecurityPopulationID == right.SecurityPopulationID &&
 		left.SecurityPopulationVersionID == right.SecurityPopulationVersionID &&

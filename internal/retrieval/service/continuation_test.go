@@ -175,6 +175,9 @@ func (s failingContinuationStore) RetainContinuation(context.Context, sessionmod
 func (s failingContinuationStore) IssueContinuationToken(context.Context, string, sessionmodel.ContinuationBinding, uint64) (sessionmodel.ContinuationToken, error) {
 	return sessionmodel.ContinuationToken{}, s.err
 }
+func (s failingContinuationStore) InspectContinuation(context.Context, []byte) (sessionmodel.RetainedContinuation, error) {
+	return sessionmodel.RetainedContinuation{}, s.err
+}
 func (s failingContinuationStore) OpenContinuation(context.Context, []byte, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error) {
 	return sessionmodel.RetainedContinuation{}, s.err
 }

@@ -210,7 +210,7 @@ func validateQueryEmbeddingInput(input QueryEmbeddingInput) error {
 func (r *QueryEmbeddingResolver) resolveTypedQueryVector(ctx context.Context, input QueryEmbeddingInput) (QueryEmbeddingResult, error) {
 	typeItem, err := r.types.GetEmbeddingType(ctx, catalogmodel.EmbeddingTypeID(strings.TrimSpace(input.EmbeddingTypeID)))
 	if err != nil {
-		return QueryEmbeddingResult{}, err
+		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve typed query vector", "embedding type is unavailable", err)
 	}
 	if typeItem.SpaceID != input.Scope.SpaceID || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) || strings.TrimSpace(typeItem.StructuralFingerprint) == "" {
 		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve typed query vector", "embedding type is unavailable in the selected scope", nil)
@@ -219,6 +219,12 @@ func (r *QueryEmbeddingResolver) resolveTypedQueryVector(ctx context.Context, in
 		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "resolve typed query vector", "typed query vector violates the immutable numerical contract", err)
 	}
 	return QueryEmbeddingResult{EmbeddingType: typeItem, VectorFloat32LE: append([]byte(nil), input.TypedVectorFloat32LE...)}, nil
+}
+
+type ManagedQueryEmbeddingContract struct {
+	Definition definitionmodel.Version
+	Profile    inferencemodel.InferenceProfileVersion
+	Type       catalogmodel.EmbeddingType
 }
 
 type managedQueryEmbeddingPlan struct {
@@ -231,36 +237,48 @@ type managedQueryEmbeddingPlan struct {
 	resolve    inferenceruntime.ResolveRequest
 }
 
-func (r *QueryEmbeddingResolver) planManagedQueryEmbedding(ctx context.Context, input QueryEmbeddingInput) (managedQueryEmbeddingPlan, error) {
-	definition, err := r.definitions.ResolveEmbeddingDefinitionVersion(ctx, input.Scope.SpaceID, input.Scope.DomainID, input.EmbeddingDefinitionVersionID)
+// ResolveManagedQueryContract resolves immutable definition, profile, and type
+// evidence without authorization reservation, budget effects, provider access,
+// or attempt creation.
+func (r *QueryEmbeddingResolver) ResolveManagedQueryContract(ctx context.Context, scope indexservice.Scope, definitionID definitionmodel.VersionID, profileID string) (ManagedQueryEmbeddingContract, error) {
+	definition, err := r.definitions.ResolveEmbeddingDefinitionVersion(ctx, scope.SpaceID, scope.DomainID, definitionID)
 	if err != nil {
-		return managedQueryEmbeddingPlan{}, err
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding definition", "embedding definition version is unavailable", err)
 	}
-	if definition.ID != input.EmbeddingDefinitionVersionID || definition.SpaceID != input.Scope.SpaceID || definition.DomainID != input.Scope.DomainID || definition.Readiness != catalogmodel.ReadinessReady || definition.ClaimBindingState != catalogmodel.LocalClaimBound || (definition.Lifecycle != catalogmodel.LifecycleActive && definition.Lifecycle != catalogmodel.LifecycleDeprecated) {
-		return managedQueryEmbeddingPlan{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding definition", "embedding definition version is unavailable", nil)
+	if definition.ID != definitionID || definition.SpaceID != scope.SpaceID || definition.DomainID != scope.DomainID || definition.Readiness != catalogmodel.ReadinessReady || definition.ClaimBindingState != catalogmodel.LocalClaimBound || (definition.Lifecycle != catalogmodel.LifecycleActive && definition.Lifecycle != catalogmodel.LifecycleDeprecated) {
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding definition", "embedding definition version is unavailable", nil)
 	}
-	profileID := strings.TrimSpace(input.InferenceProfileVersionID)
+	profileID = strings.TrimSpace(profileID)
 	if strings.TrimSpace(definition.QueryInferenceProfileVersionID) == "" || profileID != strings.TrimSpace(definition.QueryInferenceProfileVersionID) {
-		return managedQueryEmbeddingPlan{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve query embedding profile", "profile does not match the pinned definition contract", nil)
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve query embedding profile", "profile does not match the pinned definition contract", nil)
 	}
 	typeItem, err := r.types.GetEmbeddingType(ctx, catalogmodel.EmbeddingTypeID(definition.EmbeddingTypeID))
 	if err != nil {
-		return managedQueryEmbeddingPlan{}, err
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type is unavailable", err)
 	}
-	if typeItem.ID != catalogmodel.EmbeddingTypeID(definition.EmbeddingTypeID) || typeItem.SpaceID != input.Scope.SpaceID || typeItem.StructuralFingerprint != definition.EmbeddingTypeFingerprint || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
-		return managedQueryEmbeddingPlan{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type does not match the pinned definition", nil)
+	if typeItem.ID != catalogmodel.EmbeddingTypeID(definition.EmbeddingTypeID) || typeItem.SpaceID != scope.SpaceID || typeItem.StructuralFingerprint != definition.EmbeddingTypeFingerprint || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type does not match the pinned definition", nil)
 	}
 	if err := numerical.ValidateContract(typeItem); err != nil {
-		return managedQueryEmbeddingPlan{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type numerical contract is invalid", err)
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type numerical contract is invalid", err)
 	}
-	scope := inferencemodel.ResourceScope{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID}
-	profile, err := r.inference.GetInferenceProfileVersion(ctx, scope, profileID)
+	inferenceScope := inferencemodel.ResourceScope{SpaceID: scope.SpaceID, DomainID: scope.DomainID}
+	profile, err := r.inference.GetInferenceProfileVersion(ctx, inferenceScope, profileID)
+	if err != nil {
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve query embedding profile", "inference profile is unavailable", err)
+	}
+	if profile.ID != profileID || profile.Scope != inferenceScope || profile.Operation != string(inferencemodel.OperationEmbeddings) || !queryEmbeddingWorkloadAllowed(profile.UsageModes) || profile.Readiness != catalogmodel.ReadinessReady || (profile.Lifecycle != catalogmodel.LifecycleActive && profile.Lifecycle != catalogmodel.LifecycleDeprecated) || profile.EmbeddingTypeID != definition.EmbeddingTypeID || profile.EmbeddingTypeFingerprint != definition.EmbeddingTypeFingerprint || profile.Output.EmbeddingTypeID != definition.EmbeddingTypeID || profile.Output.EmbeddingTypeFingerprint != definition.EmbeddingTypeFingerprint || (definition.BudgetPolicyVersionID != "" && profile.BudgetPolicyVersionID != definition.BudgetPolicyVersionID) {
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve query embedding profile", "profile is incompatible with the pinned definition and type", nil)
+	}
+	return ManagedQueryEmbeddingContract{Definition: definition, Profile: profile, Type: typeItem}, nil
+}
+
+func (r *QueryEmbeddingResolver) planManagedQueryEmbedding(ctx context.Context, input QueryEmbeddingInput) (managedQueryEmbeddingPlan, error) {
+	contract, err := r.ResolveManagedQueryContract(ctx, input.Scope, input.EmbeddingDefinitionVersionID, input.InferenceProfileVersionID)
 	if err != nil {
 		return managedQueryEmbeddingPlan{}, err
 	}
-	if profile.ID != profileID || profile.Scope != scope || profile.Operation != string(inferencemodel.OperationEmbeddings) || !queryEmbeddingWorkloadAllowed(profile.UsageModes) || profile.Readiness != catalogmodel.ReadinessReady || (profile.Lifecycle != catalogmodel.LifecycleActive && profile.Lifecycle != catalogmodel.LifecycleDeprecated) || profile.EmbeddingTypeID != definition.EmbeddingTypeID || profile.EmbeddingTypeFingerprint != definition.EmbeddingTypeFingerprint || profile.Output.EmbeddingTypeID != definition.EmbeddingTypeID || profile.Output.EmbeddingTypeFingerprint != definition.EmbeddingTypeFingerprint || (definition.BudgetPolicyVersionID != "" && profile.BudgetPolicyVersionID != definition.BudgetPolicyVersionID) {
-		return managedQueryEmbeddingPlan{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve query embedding profile", "profile is incompatible with the pinned definition and type", nil)
-	}
+	definition, profile, typeItem := contract.Definition, contract.Profile, contract.Type
 	reuseKey, err := managedQueryEmbeddingReuseKey(input, definition, profile, typeItem)
 	if err != nil {
 		return managedQueryEmbeddingPlan{}, err
@@ -352,6 +370,7 @@ func managedQueryEmbeddingReuseKey(input QueryEmbeddingInput, definition definit
 		DataRevision                uint64
 		PrincipalID                 string
 		OnBehalfOfPrincipalID       string
+		AuthSessionID               string
 		AuthorizationRevision       string
 		SecurityPopulationID        string
 		SecurityPopulationVersionID string
@@ -371,7 +390,7 @@ func managedQueryEmbeddingReuseKey(input QueryEmbeddingInput, definition definit
 		BudgetPolicyVersionID       string
 	}{
 		Scope: input.Scope, DataRevision: input.DataRevision, PrincipalID: strings.TrimSpace(input.PrincipalID), OnBehalfOfPrincipalID: strings.TrimSpace(input.OnBehalfOfPrincipalID),
-		AuthorizationRevision: input.Security.AuthorizationRevision, SecurityPopulationID: string(input.Security.SecurityPopulationID),
+		AuthSessionID: strings.TrimSpace(input.Security.AuthSessionID), AuthorizationRevision: input.Security.AuthorizationRevision, SecurityPopulationID: string(input.Security.SecurityPopulationID),
 		SecurityPopulationVersionID: string(input.Security.SecurityPopulationVersionID), MembershipPolicyFingerprint: input.Security.MembershipPolicyFingerprint,
 		SecurityClass: string(input.Security.Class), RetrievalRequestID: strings.TrimSpace(input.RetrievalRequestID), BudgetContextID: strings.TrimSpace(input.BudgetContextID),
 		QueryTextSHA256: hex.EncodeToString(textDigest[:]), DefinitionVersionID: string(definition.ID), DefinitionFingerprint: definition.StructuralFingerprint,
@@ -406,6 +425,9 @@ func queryEmbeddingWorkloadAllowed(values []inferencemodel.WorkloadMode) bool {
 
 func sameQueryEmbeddingSecurity(left, right retrievalmodel.SecurityBinding) bool {
 	return strings.TrimSpace(left.PrincipalID) == strings.TrimSpace(right.PrincipalID) &&
+		strings.TrimSpace(left.AuthSessionID) == strings.TrimSpace(right.AuthSessionID) &&
+		strings.TrimSpace(left.SpaceID) == strings.TrimSpace(right.SpaceID) &&
+		strings.TrimSpace(left.DomainID) == strings.TrimSpace(right.DomainID) &&
 		left.AuthorizationRevision == right.AuthorizationRevision &&
 		left.SecurityPopulationID == right.SecurityPopulationID &&
 		left.SecurityPopulationVersionID == right.SecurityPopulationVersionID &&

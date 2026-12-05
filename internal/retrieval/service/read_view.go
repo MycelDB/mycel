@@ -23,6 +23,7 @@ const estimatedCandidateWorkingBytes = uint64(96)
 type ExecuteRequest struct {
 	Scope                indexservice.Scope
 	PrincipalID          string
+	AuthSessionID        string
 	DataRevision         uint64
 	IndexID              indexmodel.IndexID
 	IndexVersionID       indexmodel.IndexVersionID
@@ -89,6 +90,38 @@ type baseSnapshot struct {
 	searchable uint64
 }
 
+// CaptureSecurityBinding resolves the authoritative snapshot and logical
+// population contract without opening physical generations, reading vector
+// bytes, consuming retrieval budgets, or invoking inference.
+func (m *Module) CaptureSecurityBinding(ctx context.Context, request ExecuteRequest) (uint64, retrievalmodel.SecurityBinding, error) {
+	request.Scope.SpaceID = strings.TrimSpace(request.Scope.SpaceID)
+	request.Scope.DomainID = strings.TrimSpace(request.Scope.DomainID)
+	request.PrincipalID = strings.TrimSpace(request.PrincipalID)
+	if request.Scope.SpaceID == "" || request.Scope.DomainID == "" || request.PrincipalID == "" || strings.TrimSpace(request.EmbeddingTypeID) == "" {
+		return 0, retrievalmodel.SecurityBinding{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "capture retrieval security", "space, domain, principal, and embedding type are required", nil)
+	}
+	revision := request.DataRevision
+	var err error
+	if revision == 0 {
+		revision, err = m.population.CurrentRevision(ctx, request.Scope)
+		if err != nil {
+			return 0, retrievalmodel.SecurityBinding{}, err
+		}
+	}
+	population, err := m.resolvePopulation(ctx, request, revision)
+	if err != nil {
+		return 0, retrievalmodel.SecurityBinding{}, err
+	}
+	binding, err := m.security.Capture(ctx, retrievalsecurity.CaptureRequest{
+		Scope:       retrievalsecurity.Scope{SpaceID: request.Scope.SpaceID, DomainID: request.Scope.DomainID},
+		PrincipalID: request.PrincipalID, AuthSessionID: request.AuthSessionID, Expected: population.expected,
+	})
+	if err != nil {
+		return 0, retrievalmodel.SecurityBinding{}, err
+	}
+	return revision, binding, nil
+}
+
 func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest) (*VectorReadView, error) {
 	policy, coverageBudget, err := request.Policy.Resolve(m.coverageCeiling)
 	if err != nil {
@@ -113,9 +146,10 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 	}
 
 	securityBinding, err := m.security.Capture(ctx, retrievalsecurity.CaptureRequest{
-		Scope:       retrievalsecurity.Scope{SpaceID: request.Scope.SpaceID, DomainID: request.Scope.DomainID},
-		PrincipalID: request.PrincipalID,
-		Expected:    population.expected,
+		Scope:         retrievalsecurity.Scope{SpaceID: request.Scope.SpaceID, DomainID: request.Scope.DomainID},
+		PrincipalID:   request.PrincipalID,
+		AuthSessionID: request.AuthSessionID,
+		Expected:      population.expected,
 	})
 	if err != nil {
 		return nil, err

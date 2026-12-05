@@ -221,6 +221,12 @@
       "toZone": "lexical"
     },
     {
+      "from": "internal/daemon/api/structured",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/common/v1",
+      "toZone": "generated"
+    },
+    {
       "from": "internal/query/engine",
       "fromZone": "query",
       "to": "internal/graph/model",

@@ -51,6 +51,9 @@ func (r EntityRef) DataRef() derivedmodel.DataRef {
 
 type SecurityBinding struct {
 	PrincipalID                 string
+	AuthSessionID               string
+	SpaceID                     string
+	DomainID                    string
 	AuthorizationRevision       string
 	SecurityPopulationID        indexmodel.SecurityPopulationID
 	SecurityPopulationVersionID indexmodel.SecurityPopulationVersionID
@@ -93,6 +96,9 @@ func (b CandidateBinding) Compatible(other CandidateBinding) bool {
 	return b.DataRevision == other.DataRevision &&
 		b.IdentityDomain == other.IdentityDomain &&
 		strings.TrimSpace(b.Security.PrincipalID) == strings.TrimSpace(other.Security.PrincipalID) &&
+		strings.TrimSpace(b.Security.AuthSessionID) == strings.TrimSpace(other.Security.AuthSessionID) &&
+		strings.TrimSpace(b.Security.SpaceID) == strings.TrimSpace(other.Security.SpaceID) &&
+		strings.TrimSpace(b.Security.DomainID) == strings.TrimSpace(other.Security.DomainID) &&
 		b.Security.AuthorizationRevision == other.Security.AuthorizationRevision &&
 		b.Security.SecurityPopulationID == other.Security.SecurityPopulationID &&
 		b.Security.SecurityPopulationVersionID == other.Security.SecurityPopulationVersionID &&

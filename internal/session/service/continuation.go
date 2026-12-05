@@ -243,6 +243,32 @@ func (m *Module) IssueContinuationToken(ctx context.Context, id string, binding 
 	return m.continuationToken(item, position)
 }
 
+// InspectContinuation authenticates a token and returns only retained binding
+// metadata. Callers must re-authorize that binding before opening the payload.
+func (m *Module) InspectContinuation(ctx context.Context, token []byte) (sessionmodel.RetainedContinuation, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionmodel.RetainedContinuation{}, err
+	}
+	m.continuationMu.Lock()
+	defer m.continuationMu.Unlock()
+	payload, err := verifyContinuationToken(m.continuationKey, token)
+	if err != nil {
+		return sessionmodel.RetainedContinuation{}, err
+	}
+	item, ok := m.continuations[payload.ID]
+	if !ok || item.BindingDigest != payload.BindingDigest {
+		return sessionmodel.RetainedContinuation{}, ErrContinuationExpired
+	}
+	now := m.continuationNow().UTC()
+	if !now.Before(item.Binding.SnapshotExpireTime) {
+		return sessionmodel.RetainedContinuation{}, ErrContinuationSnapshotExpired
+	}
+	if !now.Before(item.ExpireTime) {
+		return sessionmodel.RetainedContinuation{}, ErrContinuationExpired
+	}
+	return sessionmodel.RetainedContinuation{ID: item.ID, Binding: item.Binding, Kind: item.Kind, PayloadSize: item.PayloadSize, Position: payload.Position, CreateTime: item.CreateTime, ExpireTime: item.ExpireTime}, nil
+}
+
 func (m *Module) OpenContinuation(ctx context.Context, token []byte, binding sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error) {
 	if err := ctx.Err(); err != nil {
 		return sessionmodel.RetainedContinuation{}, err

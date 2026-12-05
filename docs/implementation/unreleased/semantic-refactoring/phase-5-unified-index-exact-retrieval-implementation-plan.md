@@ -128,9 +128,11 @@ one stable service family, but the daemon registers only operations that are
 fully functional. `ExecuteSearchProfile` and `ExplainSearchProfile` are not
 advertised in Phase 5.
 
-Implementation status: complete. Source contracts are published at `mycel-api`
-`406f5eabe899ca7918fb4f455a9278ff6c7bfbe9`; daemon, Go SDK and Rust SDK
-generated bindings are aligned and validated.
+Implementation status: complete. Source protobuf contracts are published at
+`mycel-api` `406f5eabe899ca7918fb4f455a9278ff6c7bfbe9`; the additive daemon
+error-reason registry extension is published at
+`96193aec0800a2cadda987ff7b9cf8ede9a6b976`. Daemon, Go SDK and Rust SDK
+generated bindings remain aligned because the extension changes no descriptors.
 
 ### Tranche 5B — Authoritative index and security-population catalog
 
@@ -444,6 +446,38 @@ all advertised methods construct successfully.
 `ExecuteRetrieval` rejects every read-write transaction, including an empty
 overlay, before index/vector/provider/budget work. `ExplainRetrieval` remains
 side-effect free and reports the read-only execution precondition.
+
+Implementation status: complete. The daemon now registers the complete index,
+retrieval-maintenance and retrieval services only after their full dependency
+sets construct successfully. Index adapters expose authoritative logical
+catalog/version/operation state separately from bounded local generation
+evidence, use exact `index.read`/`index.manage` authorization, and encrypt
+scope/filter-bound page tokens. Retrieval adapters enforce exact
+`retrieval.execute`/`retrieval.explain` authorization, resolve read contexts,
+reject read-write transactions before continuation inspection or any retrieval
+work, perform current principal/auth-session/security-population decisions before
+execution and continuation opening, recheck current authorization before result
+publication, and page retained materialized order without repeating retrieval
+input or provider invocation. Explanation resolves only immutable contracts and
+reports the read-only transaction precondition without scoring, provider,
+budget, continuation or graph effects.
+
+Maintenance adapters use exact `retrieval.maintenance.read` and
+`retrieval.maintenance.manage` capabilities. Explicit rebuild, reconciliation
+and schema embedding work is restricted to the authorized domain; embedding work
+is further restricted to the requested immutable definition version. Physical
+index rebuild/merge and authoritative vector compaction remain outside Raft apply
+and use the shared maintenance admission path. Replicated index operation intents
+and node-local maintenance operations are exposed through one bounded operation
+surface with authenticated watch cursors, idempotent retry identities and
+fail-closed cancellation semantics. Structured expected failures carry
+`google.rpc.ErrorInfo` domain `myceldb.io`, standard Google details and bounded
+typed Mycel details without copying internal causes or sensitive values.
+
+Focused authorization, early-rejection, side-effect-free explanation,
+continuation, opaque-pagination, maintenance idempotency/cancellation, structured
+error, race and architecture tests pass. The authoritative serial
+`GOWORK=off make test` validation also passes. Tranche 5H is next.
 
 ### Tranche 5H — SDKs, Console and Mycel Lab
 
