@@ -15,6 +15,14 @@ on:
         description: 'SHA-256 of the reviewed coordinated release manifest'
         required: true
         type: string
+      build_context_format:
+        description: 'Build-context fingerprint format bound by the reviewed manifest'
+        required: true
+        type: choice
+        default: git-index-v1
+        options:
+          - git-index-v1
+          - git-archive-tar-v1
 
 permissions:
   contents: read
@@ -31,6 +39,7 @@ jobs:
       RELEASE_REF: ${{ inputs.release_ref }}
       ACCEPTED_IMAGE: ${{ inputs.accepted_image }}
       RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+      BUILD_CONTEXT_FORMAT: ${{ inputs.build_context_format }}
     steps:
       - name: Validate release inputs
         run: |
@@ -38,6 +47,10 @@ jobs:
           [[ "$RELEASE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$ACCEPTED_IMAGE" =~ ^docker\.io/myceldb/mycel@sha256:[a-f0-9]{64}$ ]]
           [[ "$RELEASE_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          case "$BUILD_CONTEXT_FORMAT" in
+            git-index-v1|git-archive-tar-v1) ;;
+            *) echo 'Unsupported build-context format' >&2; exit 1 ;;
+          esac
 
       - name: Check out the tagged daemon
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -82,7 +95,20 @@ jobs:
           test -z "$(git -C mycel status --porcelain)"
           test -z "$(git -C mycel-api status --porcelain)"
           daemon_revision=$(git -C mycel rev-parse HEAD)
-          context_digest=$({ echo '[mycel]'; git -C mycel ls-files -s; echo '[mycel-api]'; git -C mycel-api ls-files -s; } | sha256sum | awk '{print $1}')
+          case "$BUILD_CONTEXT_FORMAT" in
+            git-index-v1)
+              context_digest=$({ printf '%s\n' '[mycel]' && git -C mycel ls-files -s && printf '%s\n' '[mycel-api]' && git -C mycel-api ls-files -s; } | sha256sum | awk '{print $1}')
+              ;;
+            git-archive-tar-v1)
+              # Exact build input recipe: concatenate the daemon and API tar streams,
+              # in that order, with explicit prefixes and Git's standard tar umask.
+              context_digest=$({
+                git --no-replace-objects -c tar.umask=0002 -C mycel archive --format=tar --prefix=mycel/ "$daemon_revision" &&
+                git --no-replace-objects -c tar.umask=0002 -C mycel-api archive --format=tar --prefix=mycel-api/ "$API_REF"
+              } | sha256sum | awk '{print $1}')
+              ;;
+            *) echo 'Unsupported build-context format' >&2; exit 1 ;;
+          esac
           bash mycel/scripts/promoteAcceptedDockerImage.sh "$RELEASE_REF" "$ACCEPTED_IMAGE" "$daemon_revision" "$context_digest"
-          printf 'Release manifest: `%s`\n\nPublished: `docker.io/myceldb/mycel:%s` from `%s`\n' \
-            "$RELEASE_MANIFEST_SHA256" "$RELEASE_REF" "$ACCEPTED_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release manifest: `%s`\n\nBuild-context format: `%s`\n\nPublished: `docker.io/myceldb/mycel:%s` from `%s`\n' \
+            "$RELEASE_MANIFEST_SHA256" "$BUILD_CONTEXT_FORMAT" "$RELEASE_REF" "$ACCEPTED_IMAGE" >> "$GITHUB_STEP_SUMMARY"
