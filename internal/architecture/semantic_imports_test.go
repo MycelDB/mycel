@@ -65,6 +65,55 @@ func TestSemanticArchitectureImportInventory(t *testing.T) {
 	}
 }
 
+func TestHNSWPhysicalPackageDoesNotDependOnAuthorities(t *testing.T) {
+	root := repositoryRoot(t)
+	hnswRoot := filepath.Join(root, "internal", "index", "hnsw")
+	if _, err := os.Stat(hnswRoot); os.IsNotExist(err) {
+		return
+	} else if err != nil {
+		t.Fatalf("inspect HNSW package: %v", err)
+	}
+
+	forbidden := []string{
+		modulePath + "/internal/clustering",
+		modulePath + "/internal/daemon",
+		modulePath + "/internal/embedding/storage",
+		modulePath + "/internal/gen",
+		modulePath + "/internal/graph",
+		modulePath + "/internal/identity",
+		modulePath + "/internal/inference",
+		modulePath + "/internal/session",
+	}
+	err := filepath.WalkDir(hnswRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return fmt.Errorf("parse imports %s: %w", path, err)
+		}
+		for _, imported := range file.Imports {
+			value, err := strconv.Unquote(imported.Path.Value)
+			if err != nil {
+				return fmt.Errorf("decode import %s in %s: %w", imported.Path.Value, path, err)
+			}
+			for _, prefix := range forbidden {
+				if value == prefix || strings.HasPrefix(value, prefix+"/") {
+					relative, _ := filepath.Rel(root, path)
+					return fmt.Errorf("%s imports authority package %s", filepath.ToSlash(relative), value)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func collectSemanticImports(t *testing.T, root string) semanticImportInventory {
 	t.Helper()
 	edges := make(map[semanticImportEdge]struct{})

@@ -1,0 +1,281 @@
+# Phase 6 approximate vector acceleration implementation plan
+
+Status: In progress — Tranche 6A
+
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
+
+## Outcome and boundaries
+
+Phase 6 adds replica-local HNSW acceleration and adaptive Flat/HNSW physical
+generations without changing authoritative vector data, logical index identity,
+exact retrieval semantics or current-security finalization.
+
+`APPROXIMATE` and `AUTO` become functional and explicitly evidenced. `EXACT`
+continues to score every eligible vector from authoritative little-endian
+Float32 bytes and never traverses HNSW. Every ANN candidate returned publicly is
+rescored from authoritative Float32 before thresholding, ordering, tie-breaking
+and evidence publication.
+
+This phase does not add lexical retrieval, hybrid fusion, Search Profiles,
+replacement GQL `SEARCH`, persistent cross-request query-vector caching,
+quantized score authority, integrated filtered ANN or mixed-population ANN.
+Those remain later phases. Native lexical replacement begins in Phase 7.
+
+Public sequencing remains `mycel-api` → generated daemon bindings → daemon → Go
+SDK → Rust SDK → Console → Mycel Lab. Generated protobuf and ANTLR output is
+never hand-edited. Destructive Compose/k3d qualification remains separately
+approval-bound.
+
+## Current implementation audit
+
+### Reusable Phase 5 foundations
+
+- `internal/index/model` already models `FLAT` and `HNSW`, immutable permitted
+  algorithm policy, stable generation identity and the complete physical
+  generation lifecycle.
+- `internal/index/service.BuildWorker` owns leader-fenced online snapshot,
+  contiguous journal catch-up, rebuild, publication, readiness and predecessor
+  retention outside Raft apply.
+- `internal/index/storage` owns crash-safe private build directories, manifests,
+  compare-and-swap active mappings, corruption quarantine, generation pinning
+  and projection publication. It is currently Flat-specific.
+- `internal/index/flat` provides the accepted identity-only `MYCLFLT1` format.
+- `internal/embedding/storage` provides snapshot-pinned authoritative Float32
+  reads and current erasure/security overlays.
+- `internal/embedding/numerical` provides canonical metric scoring. It remains
+  the only final public score authority.
+- `internal/retrieval/service` provides exact search, delta search, authoritative
+  reranking, aggregation, Top-K, coherent read views, independent coverage
+  policy and execution-wide candidate/vector/byte budgets.
+- `internal/retrieval/security` binds principal, session, domain, graph/security
+  revisions and certified security-population evidence.
+- Existing public contracts already declare `INDEX_ALGORITHM_HNSW` and accuracy
+  policies `APPROXIMATE` and `AUTO`, while Phase 5 correctly rejects unsupported
+  approximate execution.
+- `internal/search/reference` and the committed Phase 5 exact benchmark remain
+  permanent exact/reference gates.
+
+### Gaps to close
+
+- Index storage and build orchestration assume one Flat file and one Flat reader.
+- No accepted HNSW construction configuration, physical format, graph builder,
+  searcher, persistence validator or corruption fence exists.
+- No ANN candidate operator, adaptive expansion, recall fixture or exact-versus-
+  ANN comparison harness exists.
+- Policy resolution currently maps `AUTO` to exact and rejects `APPROXIMATE`.
+- Read views do not distinguish a compatible ANN base from exact pending/delta
+  coverage or report achieved approximate accuracy.
+- SDKs intentionally accept only exact accuracy; Console and Lab have no ANN
+  evidence or recall surfaces.
+
+## Fixed implementation decisions
+
+### Authority and score semantics
+
+- HNSW files are rebuildable replica-local artifacts. They never become
+  authoritative vector storage, public revision evidence or Raft state.
+- The HNSW generation may contain a rebuildable Float32 search copy and graph
+  adjacency needed for candidate discovery. Final thresholding, public scores,
+  entity aggregation, tie-breaking and evidence always use authoritative vector
+  bytes through `VectorRerank`.
+- `EXACT` never opens or traverses an HNSW artifact. `APPROXIMATE` never claims
+  exact accuracy. Exact refinement of ANN candidates does not upgrade discovery
+  accuracy to exact.
+
+### Security
+
+- One HNSW generation is bound to exactly one certified homogeneous security
+  population ID, version and membership-policy fingerprint.
+- Mixed and fine-grained populations never enter ANN. `AUTO` uses the Phase 5
+  bounded authorized-first exact path; an ANN-only request fails with
+  `SECURITY_POPULATION_UNSUPPORTED`.
+- Current erasure/revocation is checked before traversal and again before final
+  publication. If an erased member cannot be excluded without traversing or
+  scoring it, the generation is fenced and rebuilt; unrestricted ANN plus
+  post-filtering is forbidden.
+- ANN diagnostics and budgets never disclose unauthorized population counts.
+
+### Physical format and lifecycle
+
+- Mycel owns a versioned HNSW artifact format; third-party in-memory algorithms
+  may be evaluated, but no external durable format or filesystem identity is a
+  compatibility contract.
+- The initial format name is `MYCLHNW1`. It contains bounded checksummed sections
+  for immutable header/configuration, sorted logical embedding identities,
+  rebuildable Float32 search vectors, node levels and bounded adjacency. It
+  contains no source text, graph properties, credentials or local absolute path.
+- Unknown versions fail closed. Corrupt artifacts are quarantined and fenced;
+  exact fallback or explicit unavailability applies according to the request.
+- Build, catch-up, validation, publication, adaptive transition and reclamation
+  remain outside deterministic Raft apply and use shared maintenance admission.
+
+### Construction and search configuration
+
+- HNSW construction parameters are immutable index-version structure. Phase 6
+  will add an additive public configuration message before daemon construction
+  behavior is enabled.
+- Initial accepted ranges are: maximum connections `M` 4–64 and construction
+  effort `efConstruction` 16–4,096, with provisional defaults 16 and 200.
+  Defaults remain provisional until the controlled benchmark tranche records
+  recall, latency, memory and storage evidence.
+- Query search effort is runtime tuning, bounded by execution budgets and not an
+  index-version fingerprint. Adaptive expansion starts from a bounded effort and
+  grows geometrically until enough authorized eligible candidates are found or
+  the candidate/deadline budget is exhausted.
+- Adaptive Flat/HNSW thresholds are local runtime policy, not logical index
+  structure. Promotion and demotion create a new generation and use hysteresis.
+  No numeric threshold is accepted until benchmark evidence is recorded.
+
+### Coverage and recovery
+
+- `INDEX_ONLY + APPROXIMATE` searches only a compatible ANN generation and never
+  waits or exact-falls back.
+- `WAIT_FOR_INDEX + APPROXIMATE` waits only for a compatible ANN generation
+  within the bounded deadline and never exact-falls back.
+- `SNAPSHOT_COMPLETE + APPROXIMATE` may combine ANN base discovery with exact
+  retained/pending authoritative coverage through the selected snapshot. This
+  proves coverage of changes, not ANN recall, and achieved accuracy remains
+  approximate.
+- Total ANN loss degrades to bounded exact fallback only when coverage/accuracy
+  policy permits it; otherwise the request fails explicitly and schedules or
+  exposes rebuild state.
+- A failed adaptive replacement leaves the serving predecessor pinned and
+  available. A promoted replica without a compatible local generation remains
+  fenced.
+
+## Delivery tranches
+
+### Tranche 6A — Architecture closure, API audit and permanent references
+
+Repositories:
+
+- `mycel`
+- `mycel-api` audit only
+
+Deliver:
+
+- this implementation plan and explicit Phase 6 boundary;
+- descriptor/API audit proving existing algorithm and accuracy enums are usable,
+  while identifying the additive immutable HNSW construction configuration
+  required by Tranche 6B;
+- deterministic fixed-seed ANN/reference dataset manifest with exact Top-K
+  digests and filter selectivities under `internal/search/reference/testdata`;
+- permanent exact-reference recall helpers that do not depend on the future
+  HNSW implementation;
+- baseline microbenchmark commands, controlled-runner metadata requirements and
+  acceptance thresholds: 100% exact/reference/security correctness and
+  recall@10 at least 95% on the accepted ANN dataset;
+- import/architecture tests preventing HNSW packages from depending on daemon,
+  graph service, inference, public API adapters or authoritative apply code.
+
+No production approximate path is enabled in 6A.
+
+### Tranche 6B — Public construction contract and generated bindings
+
+Repositories:
+
+- `mycel-api`
+- generated daemon, Go SDK and Rust SDK bindings
+
+Deliver an additive immutable HNSW construction message with `M` and
+`efConstruction`, attach it to vector index configuration, document defaults and
+hard ranges, and extend descriptor-shape/client-operability fixtures. Do not add
+query text, raw vectors, local paths, client fingerprints or physical graph
+locations. Publish API and generated bindings before daemon consumption.
+
+### Tranche 6C — HNSW core and crash-safe `MYCLHNW1` storage
+
+Packages:
+
+- new `internal/index/hnsw`
+- refactored `internal/index/storage`
+- `internal/index/model`
+- `internal/embedding/numerical`
+
+Implement deterministic bounded construction, multi-level graph validation,
+candidate discovery, immutable configuration fingerprints, checksummed section
+format, corruption quarantine, pinning and crash-safe publication. Persistence
+stores only rebuildable data. Tests cover malformed degrees/levels/IDs, duplicate
+nodes, checksum/version failures, interrupted writes, replacement rollback and
+portable metric behavior.
+
+### Tranche 6D — Online HNSW build, catch-up and adaptive generations
+
+Packages:
+
+- `internal/index/service`
+- `internal/projection`
+- `internal/maintenance/scheduler`
+
+Generalize the build worker and storage publication boundary by algorithm. Build
+HNSW from one snapshot, replay contiguous changes, validate, publish and retain
+the predecessor. Add local adaptive policy with benchmark-derived promotion and
+demotion thresholds plus hysteresis. Changes in physical algorithm create a new
+generation only. Leadership, journal gaps, restart and total local loss remain
+fenced and rebuildable.
+
+### Tranche 6E — Approximate read views and authoritative reranking
+
+Packages:
+
+- `internal/retrieval/model`
+- `internal/retrieval/service`
+- `internal/retrieval/security`
+- `internal/query/physical`
+
+Implement `VectorANNSearch`, adaptive candidate expansion, authoritative rerank,
+`APPROXIMATE`/`AUTO` planning and achieved-accuracy evidence. Combine compatible
+ANN base candidates with exact pending coverage for snapshot completeness.
+Enforce execution-wide candidate/vector/byte/deadline budgets and deterministic
+final ordering. `EXACT` remains byte-for-byte behaviorally isolated from HNSW.
+
+### Tranche 6F — Security, erasure, corruption and recovery qualification
+
+Prove homogeneous-population isolation, current erasure before traversal,
+mid-query authorization changes, mixed/fine-grained exact fallback, ANN-only
+fail-closed behavior, corrupt/missing artifact fencing, restart, leader promotion
+and predecessor retention. Add race/static/architecture checks and no-sensitive-
+evidence assertions.
+
+### Tranche 6G — Daemon, SDK and Console operability
+
+- Daemon execution/explain supports approximate and auto only after every
+  dependency constructs successfully.
+- Go and Rust SDKs add typed accuracy builders while preserving exact defaults,
+  independent coverage and opaque continuations.
+- Console distinguishes requested/achieved accuracy, algorithm generation,
+  coverage fallback and recall limitations. It never promises per-query recall
+  or exposes graph internals, raw vectors or daemon tokens.
+- Lifecycle and maintenance changes retain explicit operator review.
+
+### Tranche 6H — Mycel Lab, controlled benchmarks and exit review
+
+Add clean-source ANN correctness/security/recovery/client scenarios, fixed-seed
+recall@K evidence, ARM64/AMD64 scalar/kernel comparisons where runners exist and
+controlled warm-engine latency/memory/storage reports. Hard exit gates are:
+
+- exact/reference, snapshot-coverage and security exclusion correctness: 100%;
+- ANN recall@10: at least 95%;
+- controlled warm ANN discovery p95: below 50 ms at the accepted dataset scope;
+- no acknowledged-data loss, authorization leak or readiness/coverage contract
+  violation;
+- generated bindings show no drift and all source/image revisions are pinned.
+
+Phase 7 cannot begin until the Phase 6 exit review is approved.
+
+## Validation commands
+
+Initial 6A validation:
+
+```text
+cd mycel-api && make format && make test
+cd mycel && GOWORK=off go test ./internal/search/reference ./internal/index/... \
+  ./internal/retrieval/...
+cd mycel && GOWORK=off make test
+cd mycel && make docs-check
+git diff --check
+```
+
+Later tranches extend this train with generated-binding checks, SDK/Console
+validation, clean-source Lab scenarios and controlled benchmark reports. No
+performance claim is accepted from an uncontrolled developer machine.
