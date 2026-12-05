@@ -519,8 +519,8 @@ Mycel Lab:
 - destructive cluster disruption remains separately approval-bound and requires
   `--confirm-destructive`.
 
-Implementation status: complete, with publication pending. The Go and Rust SDKs
-now provide exact typed-vector and natural-language builders, independent policy
+Implementation status: complete and published. The Go and Rust SDKs now provide
+exact typed-vector and natural-language builders, independent policy
 and caller-lowered budget validation, exact little-endian Float32 encoding,
 request-preserving pagination, typed structured errors, opaque-etag index
 lifecycle helpers, and complete retrieval-maintenance inspect/validate/start/
@@ -532,8 +532,16 @@ lifecycle, rebuild, compaction, reconciliation, deletion and cancellation.
 Mycel Lab pins a Phase 5 contract and four non-destructive clean-source scenarios
 covering index authority/recovery, exact retrieval/security/continuations,
 maintenance/restart/race behavior, and SDK/Console operability with bounded,
-redacted, path-free evidence. Tranche 5I validation and publication evidence are
-next; destructive Compose/k3d qualification remains separately approval-bound.
+redacted, path-free evidence. The published Tranche 5H revisions are Go SDK
+`ad19573b9d3d28a67f8a38856c67420466e815ec`, Rust SDK
+`131ae7ebf2e5700f2e9b732a7428d29a43ddd365`, Console
+`563e9983b4585bf4fae6919b4a86b8369dadf10f`, and Mycel Lab
+`67f6d4288dc1e59afb59f77d5adeeadf1f6800ac`. Authoritative SDK test/build
+trains, all 100 Console Jest suites (566 tests), the Console production build,
+compatibility validation, all 76 Tauri tests, Mycel Lab tests/docs checks, and
+all four non-destructive Phase 5 source scenarios pass. Tranche 5I exit
+qualification is next; destructive Compose/k3d qualification remains separately
+approval-bound.
 
 ### Tranche 5I — Exit qualification
 
