@@ -30,7 +30,7 @@ func NewForwardingConnPool(dialer Client, peerAddrs []string) *ForwardingConnPoo
 			peers[addr] = nil
 		}
 	}
-	return &ForwardingConnPool{dialer: Client{DialOptions: slices.Clone(dialer.DialOptions)}, peers: peers}
+	return &ForwardingConnPool{dialer: Client{DialOptions: slices.Clone(dialer.DialOptions), peerTLS: dialer.peerTLS}, peers: peers}
 }
 
 func (p *ForwardingConnPool) conn(ctx context.Context, addr string) (*grpc.ClientConn, error) {

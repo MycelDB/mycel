@@ -6,6 +6,23 @@ This guide covers the current static multi-node Raft deployment model for mycel.
 
 Standalone mode remains local and self-owned. Multi-node Raft mode is different: local files are caches only, and the system Raft metadata record is the authority for cluster identity, membership, partition count, replica factor, and placement.
 
+## TLS for cluster peers
+
+Client gRPC and peer RPCs share the daemon listener. For a multi-voter TLS
+cluster, set `MYCELD_TLS_CERT_FILE` and `MYCELD_TLS_KEY_FILE` on each node and
+set `MYCELD_CLUSTER_PEER_TLS_CA_FILE` to the PEM bundle that trusts the peer
+server certificates. Include the host from each peer's configured address in
+its certificate's DNS or IP SAN. Peer clients use only the configured bundle,
+verify the destination name, and never downgrade to plaintext after a TLS
+failure. The cluster backend auth token is still required.
+
+If the listeners require client certificates (`MYCELD_TLS_REQUIRE_CLIENT_CERT`),
+also set `MYCELD_CLUSTER_PEER_TLS_CERT_FILE` and
+`MYCELD_CLUSTER_PEER_TLS_KEY_FILE` on each node. These outbound credentials must
+be trusted by the peers' `MYCELD_TLS_CLIENT_CA_FILE`. Peer trust and client
+credentials are loaded at startup. Leave the TLS settings unset for the
+existing plaintext deployment mode; do not mix plaintext and TLS peer listeners.
+
 ## Readiness model
 
 A Raft-mode node is client-ready only after all of these are true:
@@ -474,7 +491,7 @@ V1 boundaries:
 - home-node loss is not transparent failover: existing sessions/transactions return a retryable route error or a documented session-lost/not-found error;
 - read-write transactions require their home node to remain the graph partition leader for the target space;
 - leader changes during an active read-write transaction fail safely instead of committing local-only state;
-- streaming `CreateBlobNode` and import/export streams fail closed for remote-home transaction IDs rather than buffering and forwarding streams;
+- `CreateBlobNode` relays metadata and chunks over one authenticated stream to the encoded transaction home. It never retries a partial upload or changes destination. Remote uploads need support on both the ingress and the home; if either still runs an older daemon, connect directly to the home. Other client streams, including import/export, still fail closed for remote-home IDs;
 - Phase F V1 now provides formal read-index/linearizable committed-read semantics by default; stale reads remain disabled unless future explicit config/request opt-in is implemented.
 
 Common client-visible routing failures:

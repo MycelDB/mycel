@@ -56,7 +56,7 @@ func NewManager(ctx context.Context, opts Options, logger *slog.Logger) (*Manage
 	readiness := initialReadiness(local.Identity, local.State, opts)
 	m := &Manager{identity: local.Identity, state: local.State, readiness: readiness, topology: registry, membership: membershipStore, logger: logger, dataDir: opts.DataDir, raftMode: opts.RaftMode}
 	m.backend = backend.NewService(m.identity, m.state, registry).WithMembership(membershipStore)
-	m.registration = &registration.Handler{Topology: registry, Client: registration.BackendAdapter{Client: backend.Client{AuthToken: opts.BackendAuthToken}}, Identity: m.identity, State: m.state, Interval: 5 * time.Second, Timeout: 2 * time.Second, Logger: logger}
+	m.registration = &registration.Handler{Topology: registry, Client: registration.BackendAdapter{Client: opts.BackendClient}, Identity: m.identity, State: m.state, Interval: 5 * time.Second, Timeout: 2 * time.Second, Logger: logger}
 	return m, nil
 }
 

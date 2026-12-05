@@ -76,11 +76,11 @@ func TestGracefulShutdownReleasesSemanticDirtyWorkProposalWait(t *testing.T) {
 	cfg.RaftGroups = groups
 	const token = "fixture-cluster-token"
 	semantic.EnableExperimentalRaft(groups, 1)
-	semantic.EnableExperimentalRaftNetworking(1, nil, token)
+	semantic.EnableExperimentalRaftNetworking(1, nil, backend.Client{AuthToken: token})
 	peer := backend.NewService(clustermodel.NodeIdentity{}, clustermodel.NodeStateClustered, nil)
 	peer.SemanticReader = semantic
 	cfg.ClusteringServer = peer
-	cfg.ClusterBackendAuthToken = token
+	cfg.BackendClient = backend.Client{AuthToken: token}
 
 	group, _ := groups.Group(consensus.PartitionGroupID(0))
 	if err := group.Campaign(ctx); err != nil {

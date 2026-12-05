@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	automation "github.com/myceldb/mycel/internal/automation/model"
 	"github.com/myceldb/mycel/internal/automation/storage"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/partitioning"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -87,10 +88,10 @@ func (m *AutomationManager) EnableExperimentalRaft(groups *consensus.MultiGroup,
 	m.raftPartitionCount = partitionCount
 }
 
-func (m *AutomationManager) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, token string) {
+func (m *AutomationManager) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, client backend.Client) {
 	m.raftLocalNode = local
 	m.raftNodeAddrs = append([]string(nil), addrs...)
-	m.raftBackendAuthToken = token
+	m.raftBackendClient = client
 }
 
 func rawAutomation(v any) json.RawMessage {

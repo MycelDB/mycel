@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/myceldb/mycel/internal/clustering"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/readiness"
 	"github.com/myceldb/mycel/internal/daemon/config"
@@ -125,7 +126,7 @@ func TestApplicationReadinessRequiresRaftQuorumAndRecovers(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg.ClusteringManager, cfg.ClusteringServer, cfg.RaftGroups = mgr, mgr.BackendService(), groups[id]
-		cfg.ClusterBackendAuthToken, cfg.ClusterConfig = token, config.ClusterConfig{RaftLocalNodeID: int(id), RaftNodeCount: 3, RaftPartitionCount: 1, RaftNodeAddrs: addrs}
+		cfg.BackendClient, cfg.ClusterConfig = backend.Client{AuthToken: token}, config.ClusterConfig{RaftLocalNodeID: int(id), RaftNodeCount: 3, RaftPartitionCount: 1, RaftNodeAddrs: addrs}
 		if id == 1 {
 			cfg.HealthAddr, cfg.IngressGate = "127.0.0.1:0", ingress
 		}

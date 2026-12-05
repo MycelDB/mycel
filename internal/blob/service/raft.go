@@ -59,10 +59,10 @@ func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, partitionC
 	m.raftPartitionCount = partitionCount
 }
 
-func (m *Module) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, token string, clusterID ...string) {
+func (m *Module) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, client clusterbackend.Client, clusterID ...string) {
 	m.raftLocalNode = local
 	m.raftNodeAddrs = append([]string(nil), addrs...)
-	m.raftBackendAuthToken = token
+	m.raftBackendClient = client
 	if len(clusterID) > 0 {
 		m.SetRaftClusterID(clusterID[0])
 	}
@@ -190,7 +190,7 @@ func (m *Module) raftPayloadExists(ctx context.Context, desc blobmodel.PayloadDe
 }
 
 func (m *Module) fetchRaftPayloadFromPeers(ctx context.Context, desc blobmodel.PayloadDescriptor) error {
-	client := clusterbackend.Client{AuthToken: m.raftBackendAuthToken}
+	client := m.raftBackendClient
 	var lastErr error
 	for idx, addr := range m.raftNodeAddrs {
 		nodeID := consensus.NodeID(idx + 1)

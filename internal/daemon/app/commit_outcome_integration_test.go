@@ -24,7 +24,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const outcomeTestPassword = "commit-outcome-fixture-password"
+const (
+	outcomeTestPassword     = "commit-outcome-fixture-password"
+	outcomeTestBackendToken = "outcome-fixture-token"
+)
 
 func TestCommitOutcomeViaSurvivingDaemon(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -280,7 +283,7 @@ func newOutcomeDaemonCluster(t *testing.T) []*outcomeDaemon {
 		d := &outcomeDaemon{id: i + 1, addr: addr, health: health, path: filepath.Join(dir, "daemon.log"), env: []string{
 			"MYCEL_OUTCOME_TEST_CHILD=1", "HOME=" + dir, "MYCELD_DATA_DIR=" + filepath.Join(dir, "data"), "MYCELD_GRPC_ADDR=" + addr, "MYCELD_HEALTH_ADDR=" + health,
 			"MYCELD_NODE_NAME=" + fmt.Sprintf("outcome-%d", i+1), "MYCELD_CLUSTER_NAME=commit-outcome-fixture", "MYCELD_CLUSTER_BACKEND_ADVERTISE_ADDR=" + addr,
-			"MYCELD_CLUSTER_BACKEND_AUTH_TOKEN=outcome-fixture-token", "MYCELD_CLUSTER_RAFT_NODE_COUNT=3", "MYCELD_CLUSTER_RAFT_REPLICA_FACTOR=3",
+			"MYCELD_CLUSTER_BACKEND_AUTH_TOKEN=" + outcomeTestBackendToken, "MYCELD_CLUSTER_RAFT_NODE_COUNT=3", "MYCELD_CLUSTER_RAFT_REPLICA_FACTOR=3",
 			"MYCELD_CLUSTER_RAFT_PARTITION_COUNT=1", "MYCELD_CLUSTER_RAFT_LOCAL_NODE_ID=" + fmt.Sprint(i+1), "MYCELD_CLUSTER_RAFT_NODE_ADDRS=" + strings.Join(addrs[:3], ","),
 			"MYCELD_BOOTSTRAP_ADMIN_USERNAME=admin", "MYCELD_BOOTSTRAP_ADMIN_PASSWORD=" + outcomeTestPassword,
 			"MYCELD_CLUSTER_RAFT_ELECTION_TICK=10", "MYCELD_LOG_LEVEL=warn",

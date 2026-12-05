@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	config "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	daemonruntime "github.com/myceldb/mycel/internal/runtime/runtimetest"
@@ -148,7 +149,7 @@ func TestSpaceMetadataRaftProposalFailsClosedWithoutLeader(t *testing.T) {
 		t.Fatalf("StartMultiGroup() error = %v", err)
 	}
 	defer groups.Stop()
-	m.EnableExperimentalRaft(groups, 1, nil, "")
+	m.EnableExperimentalRaft(groups, 1, nil, backend.Client{})
 	spaceID := uuid.New()
 	cmd, err := m.buildDeleteSpaceRaftCommand(deleteSpaceRecord{SpaceID: spaceID}, 64, "space-delete-no-leader")
 	if err != nil {

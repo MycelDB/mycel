@@ -198,7 +198,7 @@ func TestAdminClusterServiceDefaultStandaloneReadyAndHealthy(t *testing.T) {
 	if cfg.Cluster.RaftNodeCount != daemonconfig.DefaultClusterRaftNodeCount || cfg.Cluster.RaftPartitionCount != daemonconfig.DefaultClusterRaftPartitionCount || cfg.Cluster.RaftLocalNodeID != daemonconfig.DefaultClusterRaftLocalNodeID || len(cfg.Cluster.RaftNodeAddrs) != 0 {
 		t.Fatalf("test must exercise real default standalone cluster settings, got %+v", cfg.Cluster)
 	}
-	mgr, err := clustering.NewManager(context.Background(), clustering.Options{DataDir: cfg.DataDir, NodeName: cfg.NodeName, ClusterName: cfg.Cluster.Name, BackendAdvertiseAddr: cfg.Cluster.BackendAdvertiseAddr, BackendAuthToken: cfg.Cluster.BackendAuthToken, RaftMode: cfg.Cluster.RaftRuntimeConfigured(), RaftLocalNodeID: uint64(cfg.Cluster.RaftLocalNodeID), RaftNodeCount: cfg.Cluster.RaftNodeCount}, nil)
+	mgr, err := clustering.NewManager(context.Background(), clustering.Options{DataDir: cfg.DataDir, NodeName: cfg.NodeName, ClusterName: cfg.Cluster.Name, BackendAdvertiseAddr: cfg.Cluster.BackendAdvertiseAddr, BackendClient: backend.Client{AuthToken: cfg.Cluster.BackendAuthToken}, RaftMode: cfg.Cluster.RaftRuntimeConfigured(), RaftLocalNodeID: uint64(cfg.Cluster.RaftLocalNodeID), RaftNodeCount: cfg.Cluster.RaftNodeCount}, nil)
 	if err != nil {
 		t.Fatalf("new standalone manager: %v", err)
 	}

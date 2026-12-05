@@ -53,11 +53,11 @@ func (m *Module) listSpacesViaRaftLeaders(ctx context.Context, includeArchived b
 		if status.Leader == m.raftLocalNode {
 			spaces, err = m.ListLocalRaftSpaces(ctx, includeArchived)
 		} else {
-			addr, addrErr := (raftSpaceForwarder{NodeAddrs: m.raftNodeAddrs, Client: backend.Client{AuthToken: m.raftBackendAuthToken}}).addrForLeader(status.Leader)
+			addr, addrErr := (raftSpaceForwarder{NodeAddrs: m.raftNodeAddrs, Client: m.raftBackendClient}).addrForLeader(status.Leader)
 			if addrErr != nil {
 				return nil, addrErr
 			}
-			spaces, err = backend.Client{AuthToken: m.raftBackendAuthToken}.ListRaftSpaces(ctx, addr, includeArchived)
+			spaces, err = m.raftBackendClient.ListRaftSpaces(ctx, addr, includeArchived)
 		}
 		if err != nil {
 			return nil, err

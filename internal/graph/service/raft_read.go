@@ -154,11 +154,11 @@ type raftGraphIdempotencyResponse struct {
 	Read   *StrongReadContext       `json:"read,omitempty"`
 }
 
-func (m *Module) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, token string) {
+func (m *Module) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, client backend.Client) {
 	m.raftLocalNode = local
 	m.raftNodeAddrs = append([]string(nil), addrs...)
-	m.raftBackendClient.AuthToken = token
-	if strings.TrimSpace(token) != "" {
+	m.raftBackendClient = client
+	if token := client.AuthToken; strings.TrimSpace(token) != "" {
 		sum := sha256.Sum256([]byte("mycel.graph.revision-fence.v2\x00" + token))
 		m.revisionFenceMACKey = append([]byte(nil), sum[:]...)
 	}

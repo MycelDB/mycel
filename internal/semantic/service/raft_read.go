@@ -100,10 +100,10 @@ type semanticOperationLeadership struct {
 
 type semanticOperationLeadershipContextKey struct{}
 
-func (m *Module) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, token string) {
+func (m *Module) EnableExperimentalRaftNetworking(local consensus.NodeID, addrs []string, client backend.Client) {
 	m.raftLocalNode = local
 	m.raftNodeAddrs = append([]string(nil), addrs...)
-	m.raftBackendAuthToken = token
+	m.raftBackendClient = client
 }
 
 const conditionalRuleSupportProbeTimeout = 2 * time.Second
@@ -139,7 +139,7 @@ func (m *Module) probeConditionalRuleMutationSupport(ctx context.Context, nodeID
 	if err != nil {
 		return err
 	}
-	raw, err := (backend.Client{AuthToken: m.raftBackendAuthToken}).ExecuteRaftSemanticRead(ctx, m.raftNodeAddrs[idx], spaceID.String(), payload)
+	raw, err := m.raftBackendClient.ExecuteRaftSemanticRead(ctx, m.raftNodeAddrs[idx], spaceID.String(), payload)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func (m *Module) requireLocalSemanticOperationLeader(spaceID domainspace.SpaceID
 }
 
 func (m *Module) requireAuthenticatedSemanticMaintenanceRoute() error {
-	if m.raftGroups == nil || m.raftLocalNode == 0 || strings.TrimSpace(m.raftBackendAuthToken) == "" {
+	if m.raftGroups == nil || m.raftLocalNode == 0 || strings.TrimSpace(m.raftBackendClient.AuthToken) == "" {
 		return errors.New("authenticated clustered semantic maintenance routing is required")
 	}
 	return nil
@@ -328,7 +328,7 @@ func (m *Module) forwardRaftSemanticRead(ctx context.Context, leader consensus.N
 	if err != nil {
 		return err
 	}
-	res, err := backend.Client{AuthToken: m.raftBackendAuthToken}.ExecuteRaftSemanticRead(ctx, m.raftNodeAddrs[idx], req.SpaceID.String(), payload)
+	res, err := m.raftBackendClient.ExecuteRaftSemanticRead(ctx, m.raftNodeAddrs[idx], req.SpaceID.String(), payload)
 	if err != nil {
 		return err
 	}
