@@ -24,6 +24,7 @@ const (
 
 type Module struct {
 	mu                sync.Mutex
+	continuationMu    sync.Mutex
 	sessions          map[string]sessionmodel.GraphSession
 	transactions      map[string]sessionmodel.GraphTransaction
 	sessionRoutes     map[string]sessionmodel.SessionRouteRecord
@@ -32,10 +33,15 @@ type Module struct {
 	commits           map[string]sessionmodel.TransactionCommit
 	localHomeNodeID   consensus.NodeID
 	gate              *quiesce.Gate
+	continuationKey   []byte
+	continuationPath  string
+	continuations     map[string]persistedContinuation
+	continuationCfg   ContinuationConfig
+	continuationNow   func() time.Time
 }
 
 func NewModule() *Module {
-	return &Module{sessions: map[string]sessionmodel.GraphSession{}, transactions: map[string]sessionmodel.GraphTransaction{}, sessionRoutes: map[string]sessionmodel.SessionRouteRecord{}, transactionRoutes: map[string]sessionmodel.TransactionRouteRecord{}, revisions: map[string]int64{}, commits: map[string]sessionmodel.TransactionCommit{}, gate: quiesce.NewGate(ModuleName)}
+	return &Module{sessions: map[string]sessionmodel.GraphSession{}, transactions: map[string]sessionmodel.GraphTransaction{}, sessionRoutes: map[string]sessionmodel.SessionRouteRecord{}, transactionRoutes: map[string]sessionmodel.TransactionRouteRecord{}, revisions: map[string]int64{}, commits: map[string]sessionmodel.TransactionCommit{}, gate: quiesce.NewGate(ModuleName), continuationKey: newEphemeralContinuationKey(), continuations: map[string]persistedContinuation{}, continuationCfg: DefaultContinuationConfig(), continuationNow: time.Now}
 }
 
 func (m *Module) Name() string { return ModuleName }
@@ -61,6 +67,9 @@ func (m *Module) Init(ctx context.Context, host runtime.Host) runtime.InitResult
 	}
 	if m.gate == nil {
 		m.gate = quiesce.NewGate(ModuleName)
+	}
+	if err := m.initContinuationStore(ctx, host.DataDir()); err != nil {
+		return runtime.Abort(ModuleName, "continuation", "initialize retained continuation state", err)
 	}
 	if identityProvider, ok := host.(runtime.LocalRouteIdentityProvider); ok {
 		identity := identityProvider.LocalRouteIdentity()

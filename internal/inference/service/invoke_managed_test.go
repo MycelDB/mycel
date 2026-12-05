@@ -155,6 +155,35 @@ func TestManagedEmbeddingCompletionFenceFailureDoesNotReturnOrSucceedVector(t *t
 	}
 }
 
+func TestManagedWorkloadModeHonorsSideEffectFreeResolveContract(t *testing.T) {
+	request := inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{UsageMode: inference.UsageModeSemantic, ManagedWorkloadMode: inference.WorkloadRetrieval}}
+	if got := managedWorkloadMode(request); got != inference.WorkloadRetrieval {
+		t.Fatalf("managed workload mode = %q, want %q", got, inference.WorkloadRetrieval)
+	}
+}
+
+func TestManagedEmbeddingCompletionUsesSanitizedCallerFailureReason(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedEmbeddingAttemptFixture(t, 2)
+	connector := &connectors.FakeConnector{Vector: []float64{1, 0}}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	callbackErr := errors.New("private validation detail")
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{SpaceID: fixture.scope.SpaceID, Operation: inference.OperationEmbeddings, UsageMode: inference.UsageModeInteractive, ProfileRef: fixture.profile.ID, ActorPrincipalID: fixture.actorID},
+		Input:   "private query", RequestID: uuid.NewString(), BatchItems: 1,
+		ManagedEmbeddingCompletionFailureReason: "invalid_provider_response",
+		BeforeManagedEmbeddingCompletion:        func(context.Context, []float64) error { return callbackErr },
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if !errors.Is(err, callbackErr) || response.Status != inference.UsageStatusFailed || len(response.Embedding) != 0 {
+		t.Fatalf("managed embedding completion response status=%q vector_count=%d err=%v", response.Status, len(response.Embedding), err)
+	}
+	attempts, listErr := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if listErr != nil || len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptFailed || attempts[0].ErrorReason != "invalid_provider_response" {
+		t.Fatalf("managed embedding completion attempts=%+v err=%v", attempts, listErr)
+	}
+}
+
 func TestManagedInvokeRecordsBudgetPreflightDenialAfterAuthorization(t *testing.T) {
 	ctx := context.Background()
 	limits := defaultManagedAttemptLimits()

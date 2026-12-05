@@ -14,6 +14,7 @@ const (
 	ReasonIndexGenerationLost                       Reason = "INDEX_GENERATION_LOST"
 	ReasonIndexWaitTimeout                          Reason = "INDEX_WAIT_TIMEOUT"
 	ReasonSnapshotExpired                           Reason = "SNAPSHOT_EXPIRED"
+	ReasonCursorExpired                             Reason = "CURSOR_EXPIRED"
 	ReasonSecurityPopulationUnsupported             Reason = "SECURITY_POPULATION_UNSUPPORTED"
 	ReasonAuthorizationChanged                      Reason = "AUTHORIZATION_CHANGED"
 	ReasonPendingRevisionSpanLimitExceeded          Reason = "PENDING_REVISION_SPAN_LIMIT_EXCEEDED"
@@ -26,6 +27,14 @@ const (
 	ReasonAuthorizedFallbackPopulationLimitExceeded Reason = "AUTHORIZED_FALLBACK_POPULATION_LIMIT_EXCEEDED"
 	ReasonAuthorizedFallbackMemoryLimitExceeded     Reason = "AUTHORIZED_FALLBACK_MEMORY_LIMIT_EXCEEDED"
 	ReasonQueryResourceLimitExceeded                Reason = "QUERY_RESOURCE_LIMIT_EXCEEDED"
+	ReasonEmbeddingTypeIncompatible                 Reason = "EMBEDDING_TYPE_INCOMPATIBLE"
+	ReasonInferenceDenied                           Reason = "INFERENCE_DENIED"
+	ReasonInferenceBudgetExhausted                  Reason = "INFERENCE_BUDGET_EXHAUSTED"
+	ReasonInferenceRouteIncompatible                Reason = "INFERENCE_ROUTE_INCOMPATIBLE"
+	ReasonInferenceProviderUnavailable              Reason = "INFERENCE_PROVIDER_UNAVAILABLE"
+	ReasonInferenceProviderRateLimited              Reason = "INFERENCE_PROVIDER_RATE_LIMITED"
+	ReasonInferenceProviderTimeout                  Reason = "INFERENCE_PROVIDER_TIMEOUT"
+	ReasonInferenceProviderOutcomeAmbiguous         Reason = "INFERENCE_PROVIDER_OUTCOME_AMBIGUOUS"
 	ReasonAuthoritativeStorageCorrupt               Reason = "AUTHORITATIVE_STORAGE_CORRUPT"
 )
 

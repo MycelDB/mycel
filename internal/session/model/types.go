@@ -137,3 +137,48 @@ type TransactionCommit struct {
 	IdempotencyKey       string
 	IdempotencyExpiresAt time.Time
 }
+
+// ContinuationBinding fixes retained server-side state to one principal,
+// security context and data snapshot. AuthorizationRevision and security
+// identities are opaque equality evidence, never orderable revisions.
+type ContinuationBinding struct {
+	PrincipalID                 string
+	AuthSessionID               string
+	SpaceID                     string
+	DomainID                    string
+	DataRevision                uint64
+	AuthorizationRevision       string
+	SecurityPopulationID        string
+	SecurityPopulationVersionID string
+	MembershipPolicyFingerprint string
+	SecurityClass               string
+	SnapshotExpireTime          time.Time
+}
+
+type RetainContinuationInput struct {
+	ID       string
+	Binding  ContinuationBinding
+	Kind     string
+	Payload  []byte
+	Lease    time.Duration
+	Position uint64
+	// ExpireTime preserves an explicitly selected fixed lease. It never extends
+	// beyond the binding snapshot.
+	ExpireTime time.Time
+}
+
+type RetainedContinuation struct {
+	ID          string
+	Binding     ContinuationBinding
+	Kind        string
+	Payload     []byte
+	PayloadSize uint64
+	Position    uint64
+	CreateTime  time.Time
+	ExpireTime  time.Time
+}
+
+type ContinuationToken struct {
+	Token      []byte
+	ExpireTime time.Time
+}

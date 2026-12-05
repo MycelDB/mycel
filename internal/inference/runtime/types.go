@@ -42,6 +42,10 @@ type ResolveRequest struct {
 	ActorPrincipalID      string
 	OnBehalfOfPrincipalID string
 	Metadata              map[string]any
+	// ManagedWorkloadMode selects the replacement managed-inference workload
+	// contract for side-effect-free authorization checks. It is ignored by the
+	// legacy inference authority.
+	ManagedWorkloadMode domaininference.WorkloadMode
 }
 
 type ResolveResult struct {
@@ -102,6 +106,10 @@ type InvokeRequest struct {
 	// common embedding-set path. Returning an error records a known failed
 	// persistence outcome and prevents the vector from being returned.
 	BeforeManagedEmbeddingCompletion func(context.Context, []float64) error
+	// ManagedEmbeddingCompletionFailureReason classifies a failed managed
+	// embedding completion fence without persisting callback error text. The
+	// default remains result_persistence_failed for stored-generation callers.
+	ManagedEmbeddingCompletionFailureReason string
 }
 
 type SemanticBudgetScopeRequest struct {

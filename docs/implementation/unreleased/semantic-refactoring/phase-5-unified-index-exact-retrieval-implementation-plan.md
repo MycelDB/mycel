@@ -391,6 +391,39 @@ Implement:
 - cancellation/deadline and post-provider-start ambiguity that never receives an
   automatic retry disposition.
 
+Implementation status: complete. `internal/retrieval/service` now resolves typed
+vectors without inference access and managed text through one exact immutable
+embedding-definition, embedding-type and inference-profile contract. Managed
+query attempts use the existing authoritative atomic admission, conservative
+budget reservation, current authorization recheck, durable provider-start fence
+and terminal accounting path. The query completion fence converts provider
+output exactly once to little-endian Float32 and validates the immutable
+numerical contract before an attempt can succeed. Execution-local reuse is
+single-flight and is keyed by the query digest, fixed data revision, principal,
+current security population/revision, exact definition/type/profile,
+preprocessing/output fingerprints and budget context; every consuming path still
+performs its own current authorization decision. Cancellation, denial, budget
+exhaustion, provider rate limiting and post-start ambiguity remain explicit, and
+a fenced or ambiguous attempt is never automatically repeated. Infrastructure
+failures without authoritative denial evidence remain availability failures.
+
+`internal/session/service` now owns bounded encrypted local continuation state
+with HMAC-authenticated opaque handle/binding-digest tokens, a two-minute default
+lease, ten-minute maximum, fixed snapshot ceiling and no heartbeat extension.
+State is principal, auth-session, scope, data-revision, authorization-revision and
+security-population bound. It persists across daemon restart under a key derived
+from the persistent access-token authority, accounts for encrypted JSON encoding
+at the configured retained-byte ceiling, quarantines corrupt rebuildable local
+state, isolates continuation persistence from the session/transaction mutex, and
+distinguishes cursor from snapshot expiry. The retrieval continuation layer
+retains either an exact ephemeral query vector or one materialized final order;
+page handles authenticate only the retained root identity, binding and offset,
+so replay is deterministic without consuming one retained state per page. Tokens
+never contain query text or raw vectors. Focused restart, near-capacity recovery,
+replay, expiry, authorization-change, bounded-state pagination, ambiguity, budget,
+rate-limit, one-provider-attempt and race tests pass. Public service registration
+remains deferred. Tranche 5G is next.
+
 ### Tranche 5G — Daemon APIs, authorization and structured errors
 
 Packages:

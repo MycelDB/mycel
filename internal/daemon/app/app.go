@@ -392,6 +392,12 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		_ = rt.Close()
 		return nil, fmt.Errorf("configure phase 4 embedding and derived data services: %w", err)
 	}
+	continuationKey, err := phase4Services.tokens.DeriveKey("retrieval-continuation-state-v1")
+	if err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("derive retrieval continuation key: %w", err)
+	}
+	sessionService.WithContinuationKey(continuationKey)
 	phase5Services, err := newPhase5IndexServices(graphService, catalogService, principalService, indexBuildScopeLister{spaces: spaceService})
 	if err != nil {
 		_ = rt.Close()
