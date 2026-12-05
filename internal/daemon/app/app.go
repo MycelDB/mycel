@@ -392,7 +392,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		_ = rt.Close()
 		return nil, fmt.Errorf("configure phase 4 embedding and derived data services: %w", err)
 	}
-	phase5Services, err := newPhase5IndexServices(graphService, catalogService, principalService)
+	phase5Services, err := newPhase5IndexServices(graphService, catalogService, principalService, indexBuildScopeLister{spaces: spaceService})
 	if err != nil {
 		_ = rt.Close()
 		return nil, fmt.Errorf("configure phase 5 index catalog service: %w", err)

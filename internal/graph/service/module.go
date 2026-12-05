@@ -111,6 +111,7 @@ type Module struct {
 	raftGroups                       *consensus.MultiGroup
 	raftPartitionCount               uint32
 	projectionRegistries             *projection.RegistryManager
+	localProjectionRegistry          *projection.Registry
 	raftLocalNode                    consensus.NodeID
 	raftNodeAddrs                    []string
 	raftBackendClient                backend.Client
@@ -152,7 +153,7 @@ func NewModule() *Module {
 	return &Module{
 		stores: map[domainStoreKey]*graphstorage.LocalStore{}, dependencies: map[domainStoreKey]*dependency.Graph{}, graphChangeJournals: map[uint32]*graphjournal.Journal{}, graphJournalCursors: map[string]graphChangeJournalCursorRecord{}, overlays: map[string]*overlay{},
 		transactionMutationLocks: map[string]*transactionMutationLock{}, activeMutationScopes: map[string]*mutationScope{}, finalizedTransactions: map[string]transactionFinalization{},
-		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, pendingEmbeddingProposals: map[uint32]int{}, gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
+		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, pendingEmbeddingProposals: map[uint32]int{}, localProjectionRegistry: projection.NewRegistry(), gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
 	}
 }
 

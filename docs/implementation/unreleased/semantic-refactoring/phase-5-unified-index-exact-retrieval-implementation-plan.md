@@ -257,6 +257,41 @@ repetition, crash before checkpoint, leader promotion without baseline, total
 local generation loss, restart and snapshot installation. Exact fallback alone
 never certifies first activation.
 
+Implementation status: complete. The graph authority now captures exact eligible
+published embedding UUID membership at a retained domain revision without reading
+or copying authoritative vector bytes. Field partition values are converted to
+stable typed digests so source values never enter artifacts, tokens, diagnostics
+or logs. The leader-fenced index worker takes baseline B, validates contiguous
+committed transaction changes through a target revision, falls back to a fresh
+exact rebuild when the retained journal window has a gap, and performs all scans,
+Flat writes, integrity validation and maintenance admission outside deterministic
+Raft apply and graph publication-critical sections. Projection definitions,
+frontiers, checkpoints and node status are published through deterministic
+Raft-routed command identities and checkpoint CAS; a failed checkpoint rolls back
+the local active mapping and exposes no partial generation.
+
+Activation readiness is now concrete and fail-closed: every current non-empty
+logical partition must have a compatible integrity-validated local READY
+checkpoint and replica status at the current fencing epoch through the required
+revision; empty partitions need no file and fallback alone cannot qualify first
+activation. Successful build intents complete through the authoritative index
+catalog transaction family, while replacement generations remain private until
+publication, pinned predecessors remain available until readers drain, and local
+states reconcile from READY to SERVING or SUPERSEDED as replicated lifecycle
+state changes. Runtime corruption or total artifact loss is quarantined and
+fenced before exact rebuild. Retire/delete intents wait for pins, restart
+reconstructs projection evidence from validated manifests, promoted leaders
+rebuild under a new fence, and snapshot reload only wakes background work rather
+than performing physical work inline. Focused recovery, partition-move,
+idempotent replay, stale-fence, checkpoint-rollback, pinning, corruption,
+operation-completion, race, graph, storage and daemon-app suites pass. Two broad
+daemon-app aggregate runs encountered existing transient Raft leader-change
+failures in different Phase 3D integration tests; each focused failing test
+passed three immediate reruns, followed by a successful authoritative serial
+`GOWORK=off make test`. Documentation checks and
+`git diff --check` also pass. Public retrieval and maintenance API registration
+remains deferred. Tranche 5E is next.
+
 ### Tranche 5E — Exact operators, read views and coverage policies
 
 Packages:

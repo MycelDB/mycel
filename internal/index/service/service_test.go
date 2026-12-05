@@ -169,8 +169,8 @@ func TestIndexCatalogLifecycleReplayAndHistoricalReads(t *testing.T) {
 	commitsBeforeInvalidPartition := authority.commitCount
 	if _, err := module.CreateVersion(ctx, CreateVersionInput{
 		Scope: scope, PrincipalID: "principal-a", IndexID: created.ID,
-		Membership: indexmodel.MembershipDefinition{EmbeddingDefinitionVersionIDs: []string{definitionVersionID}},
-		Partitioning: indexmodel.PartitionDefinition{Mode: indexmodel.PartitionModeField, FieldID: uuid.NewString(), MissingValuePolicy: indexmodel.MissingPartitionValueReject},
+		Membership:      indexmodel.MembershipDefinition{EmbeddingDefinitionVersionIDs: []string{definitionVersionID}},
+		Partitioning:    indexmodel.PartitionDefinition{Mode: indexmodel.PartitionModeField, FieldID: uuid.NewString(), MissingValuePolicy: indexmodel.MissingPartitionValueReject},
 		EmbeddingTypeID: typeID, IndexETag: created.ETag, IdempotencyKey: "invalid-partition",
 	}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("CreateVersion(invalid partition) error = %v", err)
@@ -325,6 +325,55 @@ func TestIndexCatalogLifecycleReplayAndHistoricalReads(t *testing.T) {
 	}
 	if historicalRevision != createRevision || historical.ActiveVersionID != "" || !historical.DeleteTime.IsZero() {
 		t.Fatalf("historical index = %#v revision=%d", historical, historicalRevision)
+	}
+}
+
+func TestFinishOperationMarksPreparingVersionReadyAndReplaysExactly(t *testing.T) {
+	ctx := context.Background()
+	domainID := uuid.New()
+	scope := Scope{SpaceID: "space-finish", DomainID: domainID.String()}
+	authority := newFakeAuthority(domainID)
+	definitionVersionID := uuid.NewString()
+	typeID := uuid.NewString()
+	fingerprint, _ := indexmodel.RequestDigest("finish-type")
+	policyFingerprint, _ := indexmodel.RequestDigest("finish-policy")
+	module, err := New(authority, &fakeContracts{value: VectorContract{EmbeddingTypeID: typeID, EmbeddingTypeFingerprint: fingerprint, Metric: indexmodel.MetricCosine}}, &fakePopulations{value: PopulationClassification{Class: indexmodel.SecurityPopulationHomogeneous, MembershipPolicyFingerprint: policyFingerprint, AuthorizationRevision: "auth-finish"}}, &fakeReadiness{ready: true}, fixedClock{now: time.Date(2027, 3, 4, 5, 6, 7, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, _, err := module.CreateIndex(ctx, CreateIndexInput{Scope: scope, PrincipalID: "principal", Key: "finish", DisplayName: "Finish", Kind: indexmodel.KindVector, IdempotencyKey: "create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := module.CreateVersion(ctx, CreateVersionInput{Scope: scope, PrincipalID: "principal", IndexID: index.ID, Membership: indexmodel.MembershipDefinition{EmbeddingDefinitionVersionIDs: []string{definitionVersionID}}, Partitioning: indexmodel.PartitionDefinition{Mode: indexmodel.PartitionModeSingle, MissingValuePolicy: indexmodel.MissingPartitionValueReject}, EmbeddingTypeID: typeID, IndexETag: index.ETag, IdempotencyKey: "version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := module.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: created.Operation.ID, State: indexmodel.OperationSucceeded, IdempotencyKey: "finish-success"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Operation.State != indexmodel.OperationSucceeded || result.Revision != 4 {
+		t.Fatalf("result = %#v", result)
+	}
+	version, served, err := module.GetVersion(ctx, scope, created.Version.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if served != 4 || version.Lifecycle != indexmodel.VersionLifecyclePreparing || version.Readiness != catalogmodel.ReadinessReady {
+		t.Fatalf("version = %#v served=%d", version, served)
+	}
+	commits := authority.commitCount
+	replayed, err := module.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: created.Operation.ID, State: indexmodel.OperationSucceeded, IdempotencyKey: "finish-success"})
+	if err != nil || replayed.Revision != result.Revision || authority.commitCount != commits {
+		t.Fatalf("replay = %#v, %v commits=%d", replayed, err, authority.commitCount)
+	}
+	if _, err := module.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: created.Operation.ID, State: indexmodel.OperationFailed, IdempotencyKey: "finish-success"}); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("conflicting replay error = %v", err)
+	}
+	duplicate, err := module.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: created.Operation.ID, State: indexmodel.OperationSucceeded, IdempotencyKey: "other-worker-finish"})
+	if err != nil || duplicate.Revision != result.Revision || authority.commitCount != commits {
+		t.Fatalf("duplicate worker completion = %#v, %v commits=%d", duplicate, err, authority.commitCount)
 	}
 }
 

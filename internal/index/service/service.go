@@ -667,6 +667,122 @@ func (m *Module) GetOperation(ctx context.Context, scope Scope, id indexmodel.Op
 	return value, servedRevision, nil
 }
 
+func (m *Module) ListOperations(ctx context.Context, scope Scope, states []indexmodel.OperationState, revision uint64) ([]indexmodel.OperationIntent, uint64, error) {
+	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
+	if err != nil {
+		return nil, 0, err
+	}
+	filter := map[indexmodel.OperationState]struct{}{}
+	for _, state := range states {
+		filter[state] = struct{}{}
+	}
+	out := make([]indexmodel.OperationIntent, 0, len(schema.Catalog.IndexOperations))
+	for _, operation := range schema.Catalog.IndexOperations {
+		if len(filter) > 0 {
+			if _, ok := filter[operation.State]; !ok {
+				continue
+			}
+		}
+		out = append(out, operation)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LogicalRevision != out[j].LogicalRevision {
+			return out[i].LogicalRevision < out[j].LogicalRevision
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, servedRevision, nil
+}
+
+func (m *Module) FinishOperation(ctx context.Context, input FinishOperationInput) (OperationResult, error) {
+	scope, domainID, err := validateScope(input.Scope)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	if input.OperationID == "" || strings.TrimSpace(input.IdempotencyKey) == "" {
+		return OperationResult{}, fmt.Errorf("%w: operation id and idempotency key are required", ErrInvalidArgument)
+	}
+	if input.State != indexmodel.OperationSucceeded && input.State != indexmodel.OperationFailed {
+		return OperationResult{}, fmt.Errorf("%w: operation completion state is invalid", ErrInvalidArgument)
+	}
+	input.Scope = scope
+	input.Diagnostic = strings.TrimSpace(input.Diagnostic)
+	if len(input.Diagnostic) > 4096 {
+		input.Diagnostic = input.Diagnostic[:4096]
+	}
+	const principalID = "system:index-maintenance"
+	digest, err := indexmodel.RequestDigest(input)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	commandID := commandIdentity(scope, principalID, input.IdempotencyKey)
+	if replayed, revision, ok, err := m.replay(ctx, scope, domainID, principalID, input.IdempotencyKey, digest); err != nil {
+		return OperationResult{}, err
+	} else if ok {
+		operation, exists := replayed.Catalog.IndexOperations[input.OperationID]
+		if !exists {
+			return OperationResult{}, errors.New("index service: committed operation replay is incomplete")
+		}
+		return OperationResult{Operation: operation, Revision: revision}, nil
+	}
+	current, _, err := m.GetOperation(ctx, scope, input.OperationID, 0)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	if current.State == input.State {
+		return OperationResult{Operation: current, Revision: current.LogicalRevision}, nil
+	}
+	if current.State != indexmodel.OperationPending {
+		return OperationResult{}, ErrPreconditionChanged
+	}
+	result, revision, err := m.mutate(ctx, domainID, mutationRequest{
+		scope: scope, principalID: principalID, idempotencyKey: input.IdempotencyKey,
+		operation: "FINISH_INDEX_OPERATION", requestDigest: digest, commandID: commandID, resultKind: "OPERATION", resultID: string(input.OperationID),
+		apply: func(schema *schemamodel.DomainSchema, nextRevision uint64, now time.Time) error {
+			operation, ok := schema.Catalog.IndexOperations[input.OperationID]
+			if !ok {
+				return ErrNotFound
+			}
+			if operation.State != indexmodel.OperationPending && operation.State != input.State {
+				return ErrPreconditionChanged
+			}
+			operation.State = input.State
+			operation.Diagnostic = input.Diagnostic
+			operation.LogicalRevision = nextRevision
+			operation.UpdateTime = now
+			schema.Catalog.IndexOperations[input.OperationID] = operation
+			if operation.Kind == indexmodel.OperationBuildVersion {
+				version, ok := schema.Catalog.IndexVersions[operation.TargetVersionID]
+				if !ok {
+					return ErrNotFound
+				}
+				if input.State == indexmodel.OperationSucceeded {
+					version.Readiness = catalogmodel.ReadinessReady
+				} else {
+					version.Readiness = catalogmodel.ReadinessFailed
+					message := input.Diagnostic
+					if message == "" {
+						message = "index generation build failed"
+					}
+					version.Diagnostics = append(version.Diagnostics, catalogmodel.ValidationDiagnostic{Code: "INDEX_BUILD_FAILED", Severity: catalogmodel.DiagnosticError, Message: message})
+				}
+				version.Revision = nextRevision
+				version.UpdateTime = now
+				version.ETag, err = indexmodel.VersionETag(version)
+				if err != nil {
+					return err
+				}
+				schema.Catalog.IndexVersions[version.ID] = version
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return OperationResult{Operation: result.Catalog.IndexOperations[input.OperationID], Revision: revision}, nil
+}
+
 func (m *Module) replay(ctx context.Context, scope Scope, domainID uuid.UUID, principalID, key, digest string) (schemamodel.DomainSchema, uint64, bool, error) {
 	schema, _, _, err := m.authority.ReadDomainSchemaTransaction(ctx, scope.SpaceID, domainID)
 	if err != nil {

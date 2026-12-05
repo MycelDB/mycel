@@ -56,6 +56,7 @@ type Manifest struct {
 type mappingEntry struct {
 	GenerationID indexmodel.IndexGenerationID `json:"generation_id"`
 	Epoch        uint64                       `json:"epoch"`
+	State        indexmodel.GenerationState   `json:"state,omitempty"`
 }
 
 type mappingDocument struct {
@@ -305,7 +306,7 @@ func (p *Publication) Activate(ctx context.Context) (func(context.Context) error
 	if exists {
 		nextEpoch = current.Epoch + 1
 	}
-	s.mapping.Entries[key] = mappingEntry{GenerationID: p.manifest.Header.GenerationID, Epoch: nextEpoch}
+	s.mapping.Entries[key] = mappingEntry{GenerationID: p.manifest.Header.GenerationID, Epoch: nextEpoch, State: indexmodel.GenerationStateReady}
 	delete(s.mapping.Fenced, key)
 	if err := s.writeMappingLocked(); err != nil {
 		if exists {
@@ -363,6 +364,143 @@ func (p *Publication) Abort(ctx context.Context) error {
 		return nil
 	}
 	return os.RemoveAll(p.privateDir)
+}
+
+func (s *Store) MarkGenerationState(ctx context.Context, versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID, generationID indexmodel.IndexGenerationID, state indexmodel.GenerationState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if state != indexmodel.GenerationStateReady && state != indexmodel.GenerationStateServing && state != indexmodel.GenerationStateSuperseded {
+		return errors.New("index storage: active generation state is invalid")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := generationKey(versionID, partitionID)
+	entry, ok := s.mapping.Entries[key]
+	if !ok || entry.GenerationID != generationID {
+		return ErrPublicationConflict
+	}
+	if entry.State == state {
+		return nil
+	}
+	previous := entry
+	entry.State = state
+	s.mapping.Entries[key] = entry
+	if err := s.writeMappingLocked(); err != nil {
+		s.mapping.Entries[key] = previous
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ActiveGenerationID(versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID) (indexmodel.IndexGenerationID, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.mapping.Entries[generationKey(versionID, partitionID)]
+	return entry.GenerationID, ok
+}
+
+func (s *Store) NextBuildEpoch(ctx context.Context, versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID, nodeID uint64) (uint64, error) {
+	if nodeID == 0 {
+		return 0, errors.New("index storage: node id is required")
+	}
+	manifests, err := s.Manifests(ctx)
+	if err != nil {
+		return 0, err
+	}
+	next := uint64(time.Now().UTC().UnixNano())
+	if next == 0 {
+		next = 1
+	}
+	for _, manifest := range manifests {
+		header := manifest.Header
+		if header.IndexVersionID == versionID && header.PartitionID == partitionID && header.NodeID == nodeID && header.BuildEpoch >= next {
+			next = header.BuildEpoch + 1
+		}
+	}
+	return next, nil
+}
+
+func (s *Store) FenceCorruptActive(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	entries := make(map[string]mappingEntry, len(s.mapping.Entries))
+	for key, entry := range s.mapping.Entries {
+		entries[key] = entry
+	}
+	s.mu.Unlock()
+	for key, entry := range entries {
+		if _, err := validateGenerationDirectory(ctx, filepath.Join(s.generations, string(entry.GenerationID)), nil); err == nil {
+			continue
+		}
+		s.mu.Lock()
+		current, ok := s.mapping.Entries[key]
+		if ok && current.GenerationID == entry.GenerationID {
+			quarantineErr := s.quarantinePath(filepath.Join(s.generations, string(entry.GenerationID)), "corrupt")
+			delete(s.mapping.Entries, key)
+			s.mapping.Fenced[key] = entry.GenerationID
+			writeErr := s.writeMappingLocked()
+			s.mu.Unlock()
+			if writeErr != nil || quarantineErr != nil {
+				return errors.Join(writeErr, quarantineErr)
+			}
+			continue
+		}
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *Store) FenceActive(ctx context.Context, versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := generationKey(versionID, partitionID)
+	entry, ok := s.mapping.Entries[key]
+	if !ok {
+		return nil
+	}
+	quarantineErr := s.quarantinePath(filepath.Join(s.generations, string(entry.GenerationID)), "corrupt")
+	delete(s.mapping.Entries, key)
+	s.mapping.Fenced[key] = entry.GenerationID
+	return errors.Join(s.writeMappingLocked(), quarantineErr)
+}
+
+func (s *Store) Deactivate(ctx context.Context, versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID) (indexmodel.IndexGenerationID, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := generationKey(versionID, partitionID)
+	entry, ok := s.mapping.Entries[key]
+	if !ok {
+		return "", nil
+	}
+	delete(s.mapping.Entries, key)
+	if err := s.writeMappingLocked(); err != nil {
+		s.mapping.Entries[key] = entry
+		return "", err
+	}
+	return entry.GenerationID, nil
+}
+
+func (s *Store) ManifestsForVersion(ctx context.Context, versionID indexmodel.IndexVersionID) ([]Manifest, error) {
+	manifests, err := s.Manifests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Manifest, 0)
+	for _, manifest := range manifests {
+		if manifest.Header.IndexVersionID == versionID {
+			out = append(out, manifest)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) OpenActive(ctx context.Context, versionID indexmodel.IndexVersionID, partitionID indexmodel.IndexPartitionID) (*Handle, error) {
@@ -470,16 +608,20 @@ func (s *Store) Generations(ctx context.Context) ([]indexmodel.Generation, error
 		return nil, err
 	}
 	s.mu.Lock()
-	active := make(map[indexmodel.IndexGenerationID]struct{}, len(s.mapping.Entries))
+	active := make(map[indexmodel.IndexGenerationID]indexmodel.GenerationState, len(s.mapping.Entries))
 	for _, entry := range s.mapping.Entries {
-		active[entry.GenerationID] = struct{}{}
+		state := entry.State
+		if state == "" {
+			state = indexmodel.GenerationStateServing
+		}
+		active[entry.GenerationID] = state
 	}
 	s.mu.Unlock()
 	out := make([]indexmodel.Generation, 0, len(manifests))
 	for _, manifest := range manifests {
 		state := indexmodel.GenerationStateSuperseded
-		if _, ok := active[manifest.Header.GenerationID]; ok {
-			state = indexmodel.GenerationStateServing
+		if activeState, ok := active[manifest.Header.GenerationID]; ok {
+			state = activeState
 		}
 		generation, err := manifest.Generation(state)
 		if err != nil {
@@ -626,6 +768,13 @@ func (s *Store) loadMapping() (mappingDocument, error) {
 		}
 		if _, err := uuid.Parse(string(entry.GenerationID)); err != nil {
 			return mappingDocument{}, fmt.Errorf("%w: active generation identity", ErrCorruptArtifact)
+		}
+		if entry.State != "" && entry.State != indexmodel.GenerationStateReady && entry.State != indexmodel.GenerationStateServing && entry.State != indexmodel.GenerationStateSuperseded {
+			return mappingDocument{}, fmt.Errorf("%w: active generation state", ErrCorruptArtifact)
+		}
+		if entry.State == "" {
+			entry.State = indexmodel.GenerationStateServing
+			doc.Entries[key] = entry
 		}
 		if _, fenced := doc.Fenced[key]; fenced {
 			return mappingDocument{}, fmt.Errorf("%w: mapping is both active and fenced", ErrCorruptArtifact)

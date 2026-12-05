@@ -106,6 +106,14 @@ type DeleteIndexInput struct {
 	IdempotencyKey string
 }
 
+type FinishOperationInput struct {
+	Scope          Scope
+	OperationID    indexmodel.OperationID
+	State          indexmodel.OperationState
+	Diagnostic     string
+	IdempotencyKey string
+}
+
 type CreateVersionResult struct {
 	Version   indexmodel.Version
 	Operation indexmodel.OperationIntent

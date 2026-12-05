@@ -542,6 +542,33 @@ func (s *LocalStore) EmbeddingMappings(ctx context.Context) (map[embeddingmodel.
 	return out, s.revision, nil
 }
 
+func (s *LocalStore) ListEmbeddingInstanceIDsAt(ctx context.Context, setID embeddingmodel.SetID, revision uint64) ([]embeddingmodel.EmbeddingID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.ensureReady(); err != nil {
+		return nil, err
+	}
+	if revision != 0 {
+		if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+			return nil, err
+		}
+		if revision > s.revision {
+			return nil, ErrNotFound
+		}
+	}
+	ids := make([]embeddingmodel.EmbeddingID, 0)
+	for id, record := range s.embeddingInstances {
+		if record.Instance.SetID == setID && (revision == 0 || record.Revision <= revision) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids, nil
+}
+
 func (s *LocalStore) ListEmbeddingInstances(ctx context.Context, setID embeddingmodel.SetID) ([]embeddingmodel.Instance, error) {
 	return s.ListEmbeddingInstancesAt(ctx, setID, 0)
 }

@@ -10,6 +10,7 @@ import (
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
 	"github.com/myceldb/mycel/internal/projection"
 	runtime "github.com/myceldb/mycel/internal/runtime"
+	spaceservice "github.com/myceldb/mycel/internal/space/service"
 )
 
 const phase5IndexServicesModuleName = "phase5-index-catalog"
@@ -23,9 +24,36 @@ type phase5IndexServices struct {
 	storage           *indexstorage.Store
 	maintenance       *maintenancescheduler.Scheduler
 	maintenanceTarget storageMaintenanceTarget
+	buildSource       indexservice.BuildSource
+	projectionControl indexservice.ProjectionControl
+	activationReady   *indexservice.ProjectionActivationReadiness
+	buildScopes       indexservice.BuildScopeLister
+	worker            *indexservice.BuildWorker
 }
 
-func newPhase5IndexServices(authority indexservice.Authority, embeddingTypes indexservice.EmbeddingTypeReader, populations indexservice.PrincipalPopulationSource) (*phase5IndexServices, error) {
+type indexBuildScopeLister struct {
+	spaces *spaceservice.Module
+}
+
+func (l indexBuildScopeLister) ListIndexBuildScopes(ctx context.Context) ([]indexservice.Scope, error) {
+	spaces, err := l.spaces.ListSpaces(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]indexservice.Scope, 0)
+	for _, space := range spaces {
+		domains, err := l.spaces.ListDomains(ctx, space.SpaceID.String(), false)
+		if err != nil {
+			return nil, err
+		}
+		for _, domain := range domains {
+			out = append(out, indexservice.Scope{SpaceID: space.SpaceID.String(), DomainID: domain.ID.String()})
+		}
+	}
+	return out, nil
+}
+
+func newPhase5IndexServices(authority indexservice.Authority, embeddingTypes indexservice.EmbeddingTypeReader, populations indexservice.PrincipalPopulationSource, scopes indexservice.BuildScopeLister) (*phase5IndexServices, error) {
 	contracts, err := indexservice.NewCatalogVectorContractResolver(authority, embeddingTypes)
 	if err != nil {
 		return nil, err
@@ -34,12 +62,18 @@ func newPhase5IndexServices(authority indexservice.Authority, embeddingTypes ind
 	if err != nil {
 		return nil, err
 	}
-	indexes, err := indexservice.New(authority, contracts, populationClassifier, nil, nil)
+	buildSource, sourceOK := authority.(indexservice.BuildSource)
+	projectionControl, controlOK := authority.(indexservice.ProjectionControl)
+	if !sourceOK || !controlOK || scopes == nil {
+		return nil, errors.New("phase 5 index build authority and scope lister are required")
+	}
+	readiness := indexservice.NewProjectionActivationReadiness(buildSource, projectionControl)
+	indexes, err := indexservice.New(authority, contracts, populationClassifier, readiness, nil)
 	if err != nil {
 		return nil, err
 	}
 	target, _ := authority.(storageMaintenanceTarget)
-	return &phase5IndexServices{indexes: indexes, maintenanceTarget: target}, nil
+	return &phase5IndexServices{indexes: indexes, maintenanceTarget: target, buildSource: buildSource, projectionControl: projectionControl, activationReady: readiness, buildScopes: scopes}, nil
 }
 
 func (s *phase5IndexServices) Name() string { return phase5IndexServicesModuleName }
@@ -76,8 +110,43 @@ func (s *phase5IndexServices) Init(ctx context.Context, host runtime.Host) runti
 	}
 	s.storage = storage
 	s.maintenance = maintenance
+	s.activationReady.SetScheduler(maintenance)
 	if s.maintenanceTarget != nil {
 		s.maintenanceTarget.SetStorageMaintenanceScheduler(maintenance)
 	}
+	s.worker = indexservice.NewBuildWorker(indexservice.BuildWorkerConfig{Enabled: true}, s.indexes, s.buildSource, s.projectionControl, s.buildScopes, storage, maintenance)
+	if result := s.worker.Init(ctx, host); !result.OK {
+		return result
+	}
 	return runtime.OK(phase5IndexServicesModuleName)
+}
+
+func (s *phase5IndexServices) Start(ctx context.Context) error {
+	if s == nil || s.worker == nil {
+		return errors.New("phase 5 index build worker is unavailable")
+	}
+	return s.worker.Start(ctx)
+}
+
+func (s *phase5IndexServices) Stop(ctx context.Context) error {
+	if s == nil || s.worker == nil {
+		return nil
+	}
+	return s.worker.Stop(ctx)
+}
+
+func (s *phase5IndexServices) ReloadAfterSnapshot(context.Context) error {
+	if s != nil && s.worker != nil {
+		s.worker.Wake()
+	}
+	return nil
+}
+
+func (s *phase5IndexServices) Status(ctx context.Context) runtime.ServiceStatus {
+	if s == nil || s.worker == nil {
+		return runtime.ServiceStatus{Name: phase5IndexServicesModuleName, State: "unavailable"}
+	}
+	status := s.worker.Status(ctx)
+	status.Name = phase5IndexServicesModuleName
+	return status
 }

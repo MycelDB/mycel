@@ -375,7 +375,7 @@ func validateIndexCatalogChangeBatch(batch IndexCatalogChangeBatch) error {
 		return fmt.Errorf("%w: incomplete index catalog change batch", ErrInvalidRecord)
 	}
 	switch strings.TrimSpace(batch.Operation) {
-	case "CREATE_INDEX", "CREATE_INDEX_VERSION", "ACTIVATE_INDEX_VERSION", "REACTIVATE_INDEX_VERSION", "DEPRECATE_INDEX_VERSION", "RETIRE_INDEX_VERSION", "DELETE_INDEX":
+	case "CREATE_INDEX", "CREATE_INDEX_VERSION", "ACTIVATE_INDEX_VERSION", "REACTIVATE_INDEX_VERSION", "DEPRECATE_INDEX_VERSION", "RETIRE_INDEX_VERSION", "DELETE_INDEX", "FINISH_INDEX_OPERATION":
 		return nil
 	default:
 		return fmt.Errorf("%w: unsupported index catalog operation %q", ErrUnsupported, batch.Operation)
