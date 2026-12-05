@@ -519,6 +519,22 @@ Mycel Lab:
 - destructive cluster disruption remains separately approval-bound and requires
   `--confirm-destructive`.
 
+Implementation status: complete, with publication pending. The Go and Rust SDKs
+now provide exact typed-vector and natural-language builders, independent policy
+and caller-lowered budget validation, exact little-endian Float32 encoding,
+request-preserving pagination, typed structured errors, opaque-etag index
+lifecycle helpers, and complete retrieval-maintenance inspect/validate/start/
+retry/get/watch/cancel helpers. The Console exposes exact-capability-gated
+retrieval and index workflows, retains daemon continuations and raw vector bytes
+inside Tauri/Rust, clears query/vector drafts after execution, renders
+string-safe coverage/path/limit evidence, and requires explicit review for
+lifecycle, rebuild, compaction, reconciliation, deletion and cancellation.
+Mycel Lab pins a Phase 5 contract and four non-destructive clean-source scenarios
+covering index authority/recovery, exact retrieval/security/continuations,
+maintenance/restart/race behavior, and SDK/Console operability with bounded,
+redacted, path-free evidence. Tranche 5I validation and publication evidence are
+next; destructive Compose/k3d qualification remains separately approval-bound.
+
 ### Tranche 5I — Exit qualification
 
 Run the complete non-destructive validation train, clean-source Lab scenarios and
