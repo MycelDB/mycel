@@ -1,0 +1,69 @@
+name: Verify v0.26.2 publication context without publishing
+
+on:
+  push:
+    branches: [verification/v0262-publication-context]
+    paths: [.github/workflows/verify-publication-context-v0262.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-context:
+    if: github.repository == 'MycelDB/mycel' && github.ref == 'refs/heads/verification/v0262-publication-context' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out exact publisher source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: aa44e6bfbc385461b0efd2b3b46370c084700009
+          path: publisher
+          persist-credentials: false
+      - name: Check out accepted daemon source, not a tag or main tip
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1fbc4e05301ebeb9ffb99e7b9f1bfec96e8d6f29
+          fetch-depth: 0
+          path: mycel
+          persist-credentials: false
+      - name: Check out pinned API source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: MycelDB/mycel-api
+          ref: d66c2f6f540cec90bd0616279f5536d9e66af2c0
+          path: mycel-api
+          persist-credentials: false
+      - name: Require GitHub-hosted Linux AMD64 and record tool versions
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          printf 'Runner image: %s %s\n' "${ImageOS:?}" "${ImageVersion:?}"
+          git --version
+          sha256sum --version
+      - name: Verify the exact archive digest without Docker
+        run: |
+          set -euo pipefail
+          test "$(git -C publisher rev-parse HEAD)" = aa44e6bfbc385461b0efd2b3b46370c084700009
+          test "$(git -C publisher rev-parse 'HEAD^{tree}')" = 35dc498638f8498006227e1daf6585e0598e561d
+          printf '%s  %s\n' 7e1785a598824a83c740f8100d39c38c5c2703500cc944db9cc0482f95395fe4 publisher/.github/workflows/dockerhub.yml | sha256sum --check --strict -
+          daemon_revision=$(git -C mycel rev-parse HEAD)
+          API_REF=$(tr -d '[:space:]' < mycel/.release/mycel-api-ref)
+          test "$daemon_revision" = 1fbc4e05301ebeb9ffb99e7b9f1bfec96e8d6f29
+          test "$API_REF" = d66c2f6f540cec90bd0616279f5536d9e66af2c0
+          test "$(git -C mycel-api rev-parse HEAD)" = "$API_REF"
+          test "$(git -C mycel rev-parse 'HEAD^{tree}')" = 89b5ba1bbcf4db3a7f6b922f2caff75b2009249a
+          test "$(git -C mycel-api rev-parse 'HEAD^{tree}')" = b883b6f5633fd332db30d8e9ec8569a82a28aec7
+          for checkout in publisher mycel mycel-api; do
+            test -z "$(git -C "$checkout" status --porcelain --untracked-files=all)"
+          done
+          # The local packet check compares this block byte for byte with the merged publisher.
+          context_digest=$({
+            git --no-replace-objects -c tar.umask=0002 -C mycel archive --format=tar --prefix=mycel/ "$daemon_revision" &&
+            git --no-replace-objects -c tar.umask=0002 -C mycel-api archive --format=tar --prefix=mycel-api/ "$API_REF"
+          } | sha256sum | awk '{print $1}')
+          test "$context_digest" = 5d24990eb52915e8f53b757558f7187a6b407e6a7f99d4ad04c9ade117aaed95
+          printf 'Verified git-archive-tar-v1 context SHA-256: %s\n' "$context_digest"
