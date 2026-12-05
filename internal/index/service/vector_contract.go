@@ -100,7 +100,7 @@ func (r *CatalogVectorContractResolver) ResolveVectorContract(ctx context.Contex
 		}
 		return left.VersionID < right.VersionID
 	})
-	return VectorContract{EmbeddingTypeID: embeddingTypeID, EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, Metric: metric, Dependencies: dependencies}, nil
+	return VectorContract{EmbeddingTypeID: embeddingTypeID, EmbeddingTypeFingerprint: typeItem.StructuralFingerprint, Dimensions: typeItem.Dimensions, Metric: metric, Dependencies: dependencies}, nil
 }
 
 func indexMetric(metric catalogmodel.Metric) (indexmodel.Metric, error) {

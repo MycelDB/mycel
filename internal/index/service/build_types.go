@@ -15,6 +15,7 @@ type BuildScopeLister interface {
 type BuildSource interface {
 	IndexBuildCurrentRevision(context.Context, string, string) (uint64, error)
 	CaptureIndexMembership(context.Context, indexmodel.Version, uint64) (map[string][]string, uint64, error)
+	CaptureIndexVectors(context.Context, indexmodel.Version, []string, uint64) (map[string][]byte, uint64, error)
 	CommittedIndexChangesAfter(context.Context, string, string, uint64) ([]graphstorage.CommittedChangeBatch, uint64, error)
 }
 

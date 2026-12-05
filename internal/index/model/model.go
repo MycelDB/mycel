@@ -38,6 +38,13 @@ type Algorithm string
 const (
 	AlgorithmFlat Algorithm = "FLAT"
 	AlgorithmHNSW Algorithm = "HNSW"
+
+	HNSWMinimumMaximumConnections = uint32(4)
+	HNSWMaximumMaximumConnections = uint32(64)
+	HNSWDefaultMaximumConnections = uint32(16)
+	HNSWMinimumConstructionEffort = uint32(16)
+	HNSWMaximumConstructionEffort = uint32(4096)
+	HNSWDefaultConstructionEffort = uint32(200)
 )
 
 type GenerationState string
@@ -109,11 +116,18 @@ type PartitionDefinition struct {
 	DefaultPartitionKey string                      `json:"default_partition_key,omitempty"`
 }
 
+type HNSWConstructionConfiguration struct {
+	MaximumConnections uint32 `json:"maximum_connections"`
+	ConstructionEffort uint32 `json:"construction_effort"`
+}
+
 type VectorConfiguration struct {
-	EmbeddingTypeID          string      `json:"embedding_type_id"`
-	EmbeddingTypeFingerprint string      `json:"embedding_type_fingerprint"`
-	Metric                   Metric      `json:"metric"`
-	PermittedAlgorithms      []Algorithm `json:"permitted_algorithms"`
+	EmbeddingTypeID          string                         `json:"embedding_type_id"`
+	EmbeddingTypeFingerprint string                         `json:"embedding_type_fingerprint"`
+	Metric                   Metric                         `json:"metric"`
+	PermittedAlgorithms      []Algorithm                    `json:"permitted_algorithms"`
+	Dimensions               uint32                         `json:"dimensions,omitempty"`
+	HNSW                     *HNSWConstructionConfiguration `json:"hnsw,omitempty"`
 }
 
 type SecurityPopulationBinding struct {

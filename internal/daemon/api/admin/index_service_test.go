@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
@@ -23,6 +24,54 @@ func (f indexAPITestManager) ListIndexes(context.Context, indexservice.Scope, bo
 }
 
 type indexAPITestStore struct{ indexGenerationStore }
+
+type capturingIndexAPITestManager struct {
+	indexCatalogManager
+	input indexservice.CreateVersionInput
+}
+
+func (m *capturingIndexAPITestManager) CreateVersion(_ context.Context, input indexservice.CreateVersionInput) (indexservice.CreateVersionResult, error) {
+	m.input = input
+	return indexservice.CreateVersionResult{}, nil
+}
+
+func TestIndexVersionProjectionPreservesResolvedHNSWConstruction(t *testing.T) {
+	value := indexmodel.Version{VectorConfiguration: indexmodel.VectorConfiguration{
+		PermittedAlgorithms: []indexmodel.Algorithm{indexmodel.AlgorithmFlat, indexmodel.AlgorithmHNSW},
+		HNSW: &indexmodel.HNSWConstructionConfiguration{
+			MaximumConnections: indexmodel.HNSWDefaultMaximumConnections,
+			ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort,
+		},
+	}}
+	projected := indexVersionToProto(value).GetVectorConfiguration()
+	if projected.GetHnsw() == nil || projected.GetHnsw().GetMaximumConnections() != indexmodel.HNSWDefaultMaximumConnections || projected.GetHnsw().GetConstructionEffort() != indexmodel.HNSWDefaultConstructionEffort {
+		t.Fatalf("projected HNSW configuration = %+v", projected.GetHnsw())
+	}
+	if len(projected.GetPermittedAlgorithms()) != 2 || projected.GetPermittedAlgorithms()[0] != adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT || projected.GetPermittedAlgorithms()[1] != adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW {
+		t.Fatalf("projected algorithms = %v", projected.GetPermittedAlgorithms())
+	}
+}
+
+func TestAdminIndexMapsHNSWConstructionWithoutClientFingerprints(t *testing.T) {
+	manager := &capturingIndexAPITestManager{}
+	service, err := NewAdminIndexService(manager, indexAPITestStore{}, &maintenanceTestSpaces{}, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maximumConnections, constructionEffort := uint32(24), uint32(300)
+	_, err = service.CreateIndexVersion(maintenanceTestContext(), &adminv1.CreateIndexVersionRequest{
+		Scope: maintenanceTestScope(), Partitioning: &adminv1.IndexPartitionDefinition{Mode: adminv1.IndexPartitionMode_INDEX_PARTITION_MODE_SINGLE, MissingValuePolicy: adminv1.MissingPartitionValuePolicy_MISSING_PARTITION_VALUE_POLICY_REJECT}, VectorConfiguration: &adminv1.VectorIndexConfiguration{
+			EmbeddingTypeId: uuid.NewString(), PermittedAlgorithms: []adminv1.IndexAlgorithm{adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT, adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW},
+			Hnsw: &adminv1.HnswConstructionConfiguration{MaximumConnections: &maximumConnections, ConstructionEffort: &constructionEffort},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manager.input.PermittedAlgorithms) != 2 || manager.input.HNSW == nil || manager.input.HNSW.MaximumConnections != maximumConnections || manager.input.HNSW.ConstructionEffort != constructionEffort {
+		t.Fatalf("mapped input = %+v", manager.input)
+	}
+}
 
 func TestAdminIndexListUsesOpaqueRequestBoundPaginationAndExactCapability(t *testing.T) {
 	now := time.Now().UTC()

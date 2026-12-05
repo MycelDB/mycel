@@ -33,18 +33,50 @@ func TestStructuralFingerprintCanonicalizesSetLikeConfiguration(t *testing.T) {
 	}
 }
 
-func TestVersionValidateRejectsUnsupportedAlgorithmsAndFingerprintMismatch(t *testing.T) {
+func TestVersionValidateAcceptsBoundedHNSWAndRejectsInvalidConfiguration(t *testing.T) {
 	version := validVersion(t)
 	if err := version.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	version.VectorConfiguration.PermittedAlgorithms = []Algorithm{AlgorithmHNSW}
-	if err := version.Validate(); err == nil {
-		t.Fatal("Validate() accepted HNSW in Phase 5")
+	version.VectorConfiguration.PermittedAlgorithms = []Algorithm{AlgorithmHNSW, AlgorithmFlat}
+	version.VectorConfiguration.Dimensions = 768
+	version = version.Normalized()
+	if version.VectorConfiguration.HNSW == nil || version.VectorConfiguration.HNSW.MaximumConnections != HNSWDefaultMaximumConnections || version.VectorConfiguration.HNSW.ConstructionEffort != HNSWDefaultConstructionEffort {
+		t.Fatalf("HNSW defaults = %+v", version.VectorConfiguration.HNSW)
 	}
-	version = validVersion(t)
-	version.StructuralFingerprint = digestOf("wrong")
-	if err := version.Validate(); err == nil {
+	version.StructuralFingerprint, _ = StructuralFingerprint(version)
+	version.ETag, _ = VersionETag(version)
+	if err := version.Validate(); err != nil {
+		t.Fatalf("Validate(HNSW) error = %v", err)
+	}
+	baseline := version.StructuralFingerprint
+	version.VectorConfiguration.HNSW.ConstructionEffort++
+	version.StructuralFingerprint, _ = StructuralFingerprint(version)
+	version.ETag, _ = VersionETag(version)
+	if version.StructuralFingerprint == baseline {
+		t.Fatal("HNSW construction change did not change structural fingerprint")
+	}
+	if err := version.Validate(); err != nil {
+		t.Fatalf("Validate(changed HNSW) error = %v", err)
+	}
+
+	invalid := validVersion(t)
+	invalid.VectorConfiguration.PermittedAlgorithms = []Algorithm{"IVF"}
+	invalid.StructuralFingerprint, _ = StructuralFingerprint(invalid)
+	invalid.ETag, _ = VersionETag(invalid)
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted an unsupported algorithm")
+	}
+	invalid = validVersion(t)
+	invalid.VectorConfiguration.HNSW = &HNSWConstructionConfiguration{MaximumConnections: HNSWDefaultMaximumConnections, ConstructionEffort: HNSWDefaultConstructionEffort}
+	invalid.StructuralFingerprint, _ = StructuralFingerprint(invalid)
+	invalid.ETag, _ = VersionETag(invalid)
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted HNSW construction without HNSW permission")
+	}
+	invalid = validVersion(t)
+	invalid.StructuralFingerprint = digestOf("wrong")
+	if err := invalid.Validate(); err == nil {
 		t.Fatal("Validate() accepted a mismatched structural fingerprint")
 	}
 }

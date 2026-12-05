@@ -18,17 +18,22 @@ import (
 
 	"github.com/google/uuid"
 	indexflat "github.com/myceldb/mycel/internal/index/flat"
+	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	"github.com/myceldb/mycel/internal/projection"
 )
 
 const (
-	manifestVersion     = uint32(1)
-	mappingVersion      = uint32(1)
-	manifestName        = "manifest.json"
-	flatFileName        = "generation.mycelflat"
-	mappingName         = "active.json"
-	MaterializerVersion = "mycel-flat-v1"
+	manifestVersion           = uint32(1)
+	mappingVersion            = uint32(1)
+	manifestName              = "manifest.json"
+	flatFileName              = "generation.mycelflat"
+	hnswFileName              = "generation.mycelhnsw"
+	mappingName               = "active.json"
+	FlatMaterializerVersion   = "mycel-flat-v1"
+	HNSWMaterializerVersion   = "mycel-hnsw-v1"
+	VectorMaterializerVersion = "mycel-vector-v2"
+	MaterializerVersion       = VectorMaterializerVersion
 )
 
 var (
@@ -38,19 +43,49 @@ var (
 	ErrPinned              = errors.New("index storage: generation is pinned")
 )
 
+type GenerationHeader struct {
+	Version                  uint32                               `json:"version"`
+	GenerationID             indexmodel.IndexGenerationID         `json:"generation_id"`
+	IndexVersionID           indexmodel.IndexVersionID            `json:"index_version_id"`
+	PartitionID              indexmodel.IndexPartitionID          `json:"partition_id"`
+	PartitionKey             string                               `json:"partition_key"`
+	NodeID                   uint64                               `json:"node_id"`
+	BuildEpoch               uint64                               `json:"build_epoch"`
+	Algorithm                indexmodel.Algorithm                 `json:"algorithm"`
+	BuildRevision            uint64                               `json:"build_revision"`
+	AppliedRevision          uint64                               `json:"applied_revision"`
+	DurableRevision          uint64                               `json:"durable_revision"`
+	EmbeddingTypeID          string                               `json:"embedding_type_id"`
+	EmbeddingTypeFingerprint string                               `json:"embedding_type_fingerprint"`
+	ConfigurationFingerprint string                               `json:"configuration_fingerprint"`
+	SecurityPopulation       indexmodel.SecurityPopulationBinding `json:"security_population"`
+	EntryCount               uint64                               `json:"entry_count"`
+	CreateTime               time.Time                            `json:"create_time"`
+	Dimensions               uint32                               `json:"dimensions,omitempty"`
+	Metric                   indexmodel.Metric                    `json:"metric,omitempty"`
+	MaximumConnections       uint32                               `json:"maximum_connections,omitempty"`
+	ConstructionEffort       uint32                               `json:"construction_effort,omitempty"`
+	EntryPoint               uint32                               `json:"entry_point,omitempty"`
+	MaximumLevel             uint8                                `json:"maximum_level,omitempty"`
+}
+
 type Manifest struct {
-	Version            uint32                  `json:"version"`
-	Header             indexflat.Header        `json:"header"`
-	ProjectionID       projection.ProjectionID `json:"projection_id"`
-	Scope              projection.Scope        `json:"scope"`
-	ConfigurationEpoch uint64                  `json:"configuration_epoch"`
-	FencingEpoch       uint64                  `json:"fencing_epoch"`
-	FileBytes          uint64                  `json:"file_bytes"`
-	FileSHA256         string                  `json:"file_sha256"`
-	HeaderSHA256       string                  `json:"header_sha256"`
-	EntriesSHA256      string                  `json:"entries_sha256"`
-	ManifestDigest     string                  `json:"manifest_digest"`
-	CreateTime         time.Time               `json:"create_time"`
+	Version             uint32                  `json:"version"`
+	Header              GenerationHeader        `json:"header"`
+	ProjectionID        projection.ProjectionID `json:"projection_id"`
+	Scope               projection.Scope        `json:"scope"`
+	ConfigurationEpoch  uint64                  `json:"configuration_epoch"`
+	FencingEpoch        uint64                  `json:"fencing_epoch"`
+	FileBytes           uint64                  `json:"file_bytes"`
+	FileSHA256          string                  `json:"file_sha256"`
+	HeaderSHA256        string                  `json:"header_sha256"`
+	EntriesSHA256       string                  `json:"entries_sha256"`
+	IDsSHA256           string                  `json:"ids_sha256,omitempty"`
+	VectorsSHA256       string                  `json:"vectors_sha256,omitempty"`
+	GraphSHA256         string                  `json:"graph_sha256,omitempty"`
+	MaterializerVersion string                  `json:"materializer_version,omitempty"`
+	ManifestDigest      string                  `json:"manifest_digest"`
+	CreateTime          time.Time               `json:"create_time"`
 }
 
 type mappingEntry struct {
@@ -79,8 +114,9 @@ type Store struct {
 }
 
 type BuildRequest struct {
-	Header                     indexflat.Header
+	Header                     GenerationHeader
 	EmbeddingIDs               []string
+	HNSWGraph                  *indexhnsw.Graph
 	ExpectedActiveGenerationID indexmodel.IndexGenerationID
 	ProjectionID               projection.ProjectionID
 	Scope                      projection.Scope
@@ -102,11 +138,70 @@ type Publication struct {
 }
 
 type Handle struct {
-	mu       sync.Mutex
-	store    *Store
-	manifest Manifest
-	reader   *indexflat.Reader
-	closed   bool
+	mu         sync.Mutex
+	store      *Store
+	manifest   Manifest
+	flatReader *indexflat.Reader
+	hnswReader *indexhnsw.Reader
+	closed     bool
+}
+
+func (header GenerationHeader) Validate() error {
+	switch header.Algorithm {
+	case indexmodel.AlgorithmFlat:
+		if header.Dimensions != 0 || header.Metric != "" || header.MaximumConnections != 0 || header.ConstructionEffort != 0 || header.EntryPoint != 0 || header.MaximumLevel != 0 {
+			return errors.New("index storage: Flat header contains HNSW configuration")
+		}
+		return header.flat().Validate()
+	case indexmodel.AlgorithmHNSW:
+		return header.hnsw().Validate()
+	default:
+		return fmt.Errorf("index storage: unsupported algorithm %q", header.Algorithm)
+	}
+}
+
+func (header GenerationHeader) flat() indexflat.Header {
+	return indexflat.Header{
+		Version: header.Version, GenerationID: header.GenerationID, IndexVersionID: header.IndexVersionID,
+		PartitionID: header.PartitionID, PartitionKey: header.PartitionKey, NodeID: header.NodeID, BuildEpoch: header.BuildEpoch,
+		Algorithm: header.Algorithm, BuildRevision: header.BuildRevision, AppliedRevision: header.AppliedRevision, DurableRevision: header.DurableRevision,
+		EmbeddingTypeID: header.EmbeddingTypeID, EmbeddingTypeFingerprint: header.EmbeddingTypeFingerprint, ConfigurationFingerprint: header.ConfigurationFingerprint,
+		SecurityPopulation: header.SecurityPopulation, EntryCount: header.EntryCount, CreateTime: header.CreateTime,
+	}
+}
+
+func generationHeaderFromFlat(header indexflat.Header) GenerationHeader {
+	return GenerationHeader{
+		Version: header.Version, GenerationID: header.GenerationID, IndexVersionID: header.IndexVersionID,
+		PartitionID: header.PartitionID, PartitionKey: header.PartitionKey, NodeID: header.NodeID, BuildEpoch: header.BuildEpoch,
+		Algorithm: header.Algorithm, BuildRevision: header.BuildRevision, AppliedRevision: header.AppliedRevision, DurableRevision: header.DurableRevision,
+		EmbeddingTypeID: header.EmbeddingTypeID, EmbeddingTypeFingerprint: header.EmbeddingTypeFingerprint, ConfigurationFingerprint: header.ConfigurationFingerprint,
+		SecurityPopulation: header.SecurityPopulation, EntryCount: header.EntryCount, CreateTime: header.CreateTime,
+	}
+}
+
+func (header GenerationHeader) hnsw() indexhnsw.Header {
+	return indexhnsw.Header{
+		Version: header.Version, GenerationID: header.GenerationID, IndexVersionID: header.IndexVersionID,
+		PartitionID: header.PartitionID, PartitionKey: header.PartitionKey, NodeID: header.NodeID, BuildEpoch: header.BuildEpoch,
+		Algorithm: header.Algorithm, BuildRevision: header.BuildRevision, AppliedRevision: header.AppliedRevision, DurableRevision: header.DurableRevision,
+		EmbeddingTypeID: header.EmbeddingTypeID, EmbeddingTypeFingerprint: header.EmbeddingTypeFingerprint, ConfigurationFingerprint: header.ConfigurationFingerprint,
+		SecurityPopulation: header.SecurityPopulation, Dimensions: header.Dimensions, Metric: header.Metric,
+		MaximumConnections: header.MaximumConnections, ConstructionEffort: header.ConstructionEffort,
+		EntryPoint: header.EntryPoint, MaximumLevel: header.MaximumLevel, EntryCount: header.EntryCount, CreateTime: header.CreateTime,
+	}
+}
+
+func generationHeaderFromHNSW(header indexhnsw.Header) GenerationHeader {
+	return GenerationHeader{
+		Version: header.Version, GenerationID: header.GenerationID, IndexVersionID: header.IndexVersionID,
+		PartitionID: header.PartitionID, PartitionKey: header.PartitionKey, NodeID: header.NodeID, BuildEpoch: header.BuildEpoch,
+		Algorithm: header.Algorithm, BuildRevision: header.BuildRevision, AppliedRevision: header.AppliedRevision, DurableRevision: header.DurableRevision,
+		EmbeddingTypeID: header.EmbeddingTypeID, EmbeddingTypeFingerprint: header.EmbeddingTypeFingerprint, ConfigurationFingerprint: header.ConfigurationFingerprint,
+		SecurityPopulation: header.SecurityPopulation, Dimensions: header.Dimensions, Metric: header.Metric,
+		MaximumConnections: header.MaximumConnections, ConstructionEffort: header.ConstructionEffort,
+		EntryPoint: header.EntryPoint, MaximumLevel: header.MaximumLevel, EntryCount: header.EntryCount, CreateTime: header.CreateTime,
+	}
 }
 
 func Open(ctx context.Context, root string) (*Store, error) {
@@ -141,6 +236,29 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	switch request.Header.Algorithm {
+	case indexmodel.AlgorithmFlat:
+		request.Header.Version = indexflat.FormatVersion
+		request.Header.EntryCount = uint64(len(request.EmbeddingIDs))
+		if request.HNSWGraph != nil {
+			return nil, errors.New("index storage: Flat build cannot contain an HNSW graph")
+		}
+	case indexmodel.AlgorithmHNSW:
+		if request.HNSWGraph == nil || len(request.EmbeddingIDs) != 0 {
+			return nil, errors.New("index storage: HNSW build requires a graph and no Flat identities")
+		}
+		configuration := request.HNSWGraph.Configuration()
+		request.Header.Version = indexhnsw.FormatVersion
+		request.Header.EntryCount = request.HNSWGraph.Count()
+		request.Header.Dimensions = configuration.Dimensions
+		request.Header.Metric = configuration.Metric
+		request.Header.MaximumConnections = configuration.MaximumConnections
+		request.Header.ConstructionEffort = configuration.ConstructionEffort
+		request.Header.EntryPoint = request.HNSWGraph.EntryPoint()
+		request.Header.MaximumLevel = request.HNSWGraph.MaximumLevel()
+	default:
+		return nil, fmt.Errorf("index storage: unsupported build algorithm %q", request.Header.Algorithm)
+	}
 	if err := request.Header.Validate(); err != nil {
 		return nil, err
 	}
@@ -171,17 +289,29 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 			_ = os.RemoveAll(privateDir)
 		}
 	}()
-	metadata, err := indexflat.WriteFile(ctx, filepath.Join(privateDir, flatFileName), request.Header, request.EmbeddingIDs)
-	if err != nil {
-		return nil, err
-	}
 	manifest := Manifest{
 		Version: manifestVersion, Header: request.Header, ProjectionID: request.ProjectionID, Scope: request.Scope,
-		ConfigurationEpoch: request.ConfigurationEpoch, FencingEpoch: request.FencingEpoch,
-		FileBytes: metadata.Bytes, FileSHA256: metadata.SHA256,
-		HeaderSHA256: metadata.HeaderSHA256, EntriesSHA256: metadata.EntriesSHA256, CreateTime: request.Header.CreateTime.UTC(),
+		ConfigurationEpoch: request.ConfigurationEpoch, FencingEpoch: request.FencingEpoch, CreateTime: request.Header.CreateTime.UTC(),
 	}
-	manifest.Header.EntryCount = uint64(len(request.EmbeddingIDs))
+	switch request.Header.Algorithm {
+	case indexmodel.AlgorithmFlat:
+		metadata, writeErr := indexflat.WriteFile(ctx, filepath.Join(privateDir, flatFileName), request.Header.flat(), request.EmbeddingIDs)
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		manifest.FileBytes, manifest.FileSHA256 = metadata.Bytes, metadata.SHA256
+		manifest.HeaderSHA256, manifest.EntriesSHA256 = metadata.HeaderSHA256, metadata.EntriesSHA256
+		manifest.MaterializerVersion = VectorMaterializerVersion
+	case indexmodel.AlgorithmHNSW:
+		metadata, writeErr := indexhnsw.WriteFile(ctx, filepath.Join(privateDir, hnswFileName), request.Header.hnsw(), request.HNSWGraph)
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		manifest.FileBytes, manifest.FileSHA256 = metadata.Bytes, metadata.SHA256
+		manifest.HeaderSHA256, manifest.IDsSHA256 = metadata.HeaderSHA256, metadata.IDsSHA256
+		manifest.VectorsSHA256, manifest.GraphSHA256 = metadata.VectorsSHA256, metadata.GraphSHA256
+		manifest.MaterializerVersion = VectorMaterializerVersion
+	}
 	manifest.ManifestDigest, err = manifestDigest(manifest)
 	if err != nil {
 		return nil, err
@@ -192,13 +322,7 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 	if err := syncDirectory(privateDir); err != nil {
 		return nil, err
 	}
-	artifact := projection.ArtifactManifest{
-		ProjectionID: request.ProjectionID, Kind: projection.KindVectorIndex, Scope: request.Scope,
-		ConfigurationHash: request.Header.ConfigurationFingerprint, ConfigurationEpoch: request.ConfigurationEpoch,
-		MaterializerVersion: MaterializerVersion, Source: projection.Frontier{Revision: request.Header.DurableRevision},
-		FencingEpoch: request.FencingEpoch, Generation: string(request.Header.GenerationID), Format: indexflat.FormatName,
-		Checksum: manifest.ManifestDigest, Bytes: metadata.Bytes,
-	}
+	artifact := manifest.ArtifactManifest()
 	if err := artifact.Validate(); err != nil {
 		return nil, err
 	}
@@ -222,11 +346,25 @@ func (m Manifest) Generation(state indexmodel.GenerationState) (indexmodel.Gener
 }
 
 func (m Manifest) ArtifactManifest() projection.ArtifactManifest {
+	materializerVersion := m.MaterializerVersion
+	format := ""
+	switch m.Header.Algorithm {
+	case indexmodel.AlgorithmFlat:
+		if materializerVersion == "" {
+			materializerVersion = FlatMaterializerVersion
+		}
+		format = indexflat.FormatName
+	case indexmodel.AlgorithmHNSW:
+		if materializerVersion == "" {
+			materializerVersion = HNSWMaterializerVersion
+		}
+		format = indexhnsw.FormatName
+	}
 	return projection.ArtifactManifest{
 		ProjectionID: m.ProjectionID, Kind: projection.KindVectorIndex, Scope: m.Scope,
 		ConfigurationHash: m.Header.ConfigurationFingerprint, ConfigurationEpoch: m.ConfigurationEpoch,
-		MaterializerVersion: MaterializerVersion, Source: projection.Frontier{Revision: m.Header.DurableRevision},
-		FencingEpoch: m.FencingEpoch, Generation: string(m.Header.GenerationID), Format: indexflat.FormatName,
+		MaterializerVersion: materializerVersion, Source: projection.Frontier{Revision: m.Header.DurableRevision},
+		FencingEpoch: m.FencingEpoch, Generation: string(m.Header.GenerationID), Format: format,
 		Checksum: m.ManifestDigest, Bytes: m.FileBytes,
 	}
 }
@@ -536,16 +674,43 @@ func (s *Store) openGenerationLocked(ctx context.Context, generationID indexmode
 		}
 		return nil, err
 	}
-	reader, _, err := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
-	if err != nil {
-		return nil, err
+	handle := &Handle{store: s, manifest: manifest}
+	switch manifest.Header.Algorithm {
+	case indexmodel.AlgorithmFlat:
+		reader, _, openErr := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
+		if openErr != nil {
+			return nil, openErr
+		}
+		handle.flatReader = reader
+	case indexmodel.AlgorithmHNSW:
+		reader, _, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
+		if openErr != nil {
+			return nil, openErr
+		}
+		handle.hnswReader = reader
+	default:
+		return nil, ErrCorruptArtifact
 	}
 	s.pins[generationID]++
-	return &Handle{store: s, manifest: manifest, reader: reader}, nil
+	return handle, nil
 }
 
-func (h *Handle) Manifest() Manifest        { return h.manifest }
-func (h *Handle) Reader() *indexflat.Reader { return h.reader }
+func (h *Handle) Manifest() Manifest            { return h.manifest }
+func (h *Handle) Reader() *indexflat.Reader     { return h.flatReader }
+func (h *Handle) HNSWReader() *indexhnsw.Reader { return h.hnswReader }
+
+func (h *Handle) Iterate(ctx context.Context, visit func(string) error) error {
+	if h == nil {
+		return errors.New("index storage: handle is nil")
+	}
+	if h.flatReader != nil {
+		return h.flatReader.Iterate(ctx, visit)
+	}
+	if h.hnswReader != nil {
+		return h.hnswReader.Iterate(ctx, visit)
+	}
+	return errors.New("index storage: generation reader is unavailable")
+}
 
 func (h *Handle) Close() error {
 	if h == nil {
@@ -557,7 +722,13 @@ func (h *Handle) Close() error {
 		return nil
 	}
 	h.closed = true
-	err := h.reader.Close()
+	var err error
+	if h.flatReader != nil {
+		err = h.flatReader.Close()
+	}
+	if h.hnswReader != nil {
+		err = errors.Join(err, h.hnswReader.Close())
+	}
 	h.store.releasePin(h.manifest.Header.GenerationID)
 	return err
 }
@@ -850,13 +1021,35 @@ func validateGenerationDirectory(ctx context.Context, directory string, expected
 	if expected != nil && expected.ManifestDigest != manifest.ManifestDigest {
 		return Manifest{}, fmt.Errorf("%w: unexpected manifest", ErrCorruptArtifact)
 	}
-	reader, metadata, err := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
-	if err != nil {
-		return Manifest{}, fmt.Errorf("%w: %v", ErrCorruptArtifact, err)
-	}
-	_ = reader.Close()
-	if reader.Header() != manifest.Header || metadata.Bytes != manifest.FileBytes || metadata.SHA256 != manifest.FileSHA256 || metadata.HeaderSHA256 != manifest.HeaderSHA256 || metadata.EntriesSHA256 != manifest.EntriesSHA256 {
-		return Manifest{}, fmt.Errorf("%w: manifest/file mismatch", ErrCorruptArtifact)
+	switch manifest.Header.Algorithm {
+	case indexmodel.AlgorithmFlat:
+		if manifest.MaterializerVersion != "" && manifest.MaterializerVersion != FlatMaterializerVersion && manifest.MaterializerVersion != VectorMaterializerVersion || manifest.IDsSHA256 != "" || manifest.VectorsSHA256 != "" || manifest.GraphSHA256 != "" {
+			return Manifest{}, fmt.Errorf("%w: Flat manifest metadata", ErrCorruptArtifact)
+		}
+		reader, metadata, openErr := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
+		if openErr != nil {
+			return Manifest{}, fmt.Errorf("%w: %v", ErrCorruptArtifact, openErr)
+		}
+		header := generationHeaderFromFlat(reader.Header())
+		_ = reader.Close()
+		if header != manifest.Header || metadata.Bytes != manifest.FileBytes || metadata.SHA256 != manifest.FileSHA256 || metadata.HeaderSHA256 != manifest.HeaderSHA256 || metadata.EntriesSHA256 != manifest.EntriesSHA256 {
+			return Manifest{}, fmt.Errorf("%w: Flat manifest/file mismatch", ErrCorruptArtifact)
+		}
+	case indexmodel.AlgorithmHNSW:
+		if manifest.MaterializerVersion != VectorMaterializerVersion || manifest.EntriesSHA256 != "" {
+			return Manifest{}, fmt.Errorf("%w: HNSW manifest metadata", ErrCorruptArtifact)
+		}
+		reader, metadata, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
+		if openErr != nil {
+			return Manifest{}, fmt.Errorf("%w: %v", ErrCorruptArtifact, openErr)
+		}
+		header := generationHeaderFromHNSW(reader.Header())
+		_ = reader.Close()
+		if header != manifest.Header || metadata.Bytes != manifest.FileBytes || metadata.SHA256 != manifest.FileSHA256 || metadata.HeaderSHA256 != manifest.HeaderSHA256 || metadata.IDsSHA256 != manifest.IDsSHA256 || metadata.VectorsSHA256 != manifest.VectorsSHA256 || metadata.GraphSHA256 != manifest.GraphSHA256 {
+			return Manifest{}, fmt.Errorf("%w: HNSW manifest/file mismatch", ErrCorruptArtifact)
+		}
+	default:
+		return Manifest{}, fmt.Errorf("%w: unsupported generation algorithm", ErrCorruptArtifact)
 	}
 	return manifest, nil
 }

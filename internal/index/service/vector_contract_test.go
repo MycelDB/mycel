@@ -47,7 +47,7 @@ func TestCatalogVectorContractResolverPinsDefinitionsAndType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveVectorContract() error = %v", err)
 	}
-	if contract.EmbeddingTypeID != typeID || contract.EmbeddingTypeFingerprint != fingerprint || contract.Metric != "INNER_PRODUCT" || len(contract.Dependencies) != 2 {
+	if contract.EmbeddingTypeID != typeID || contract.EmbeddingTypeFingerprint != fingerprint || contract.Dimensions != 4 || contract.Metric != "INNER_PRODUCT" || len(contract.Dependencies) != 2 {
 		t.Fatalf("ResolveVectorContract() = %#v", contract)
 	}
 }

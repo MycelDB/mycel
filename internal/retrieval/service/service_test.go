@@ -14,7 +14,7 @@ import (
 	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
 	"github.com/myceldb/mycel/internal/embedding/numerical"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
-	indexflat "github.com/myceldb/mycel/internal/index/flat"
+	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
@@ -346,6 +346,31 @@ func TestAuthorizationAndSecurityOverlayChangesAbortFinalization(t *testing.T) {
 	}
 }
 
+func TestExactRetrievalUsesHNSWIdentitySectionButAuthoritativeScores(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	version := fixture.version
+	version.VectorConfiguration.Dimensions = fixture.typeItem.Dimensions
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	fixture.module.catalog.(*fakeCatalog).version = version
+	idA := fixture.population.refs[0].EmbeddingID
+	fixture.module.generations = buildHNSWGeneration(t, version, 8, map[string][]byte{idA: fixture.population.vectors[idA]})
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyExact}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 || result.Results[0].Score != 2 || result.Results[1].Score != 1 {
+		t.Fatalf("exact HNSW-backed results = %+v", result.Results)
+	}
+	if result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyExact {
+		t.Fatalf("achieved accuracy = %s", result.Evidence.AchievedPolicy.Accuracy)
+	}
+}
+
 func TestExactOperatorsUseInclusiveThresholdStableTiesAndMaximumEntityAggregation(t *testing.T) {
 	binding := retrievalmodel.CandidateBinding{
 		DataRevision: 1, IdentityDomain: retrievalmodel.IdentityDomainEmbedding,
@@ -639,8 +664,8 @@ func buildGeneration(t *testing.T, version indexmodel.Version, revision uint64, 
 	}
 	partitionKey := indexmodel.SinglePartitionKey
 	partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
-	header := indexflat.Header{
-		Version: indexflat.FormatVersion, GenerationID: indexmodel.StableGenerationID(version.ID, partitionKey, 1, 1, indexmodel.AlgorithmFlat),
+	header := indexstorage.GenerationHeader{
+		GenerationID:   indexmodel.StableGenerationID(version.ID, partitionKey, 1, 1, indexmodel.AlgorithmFlat),
 		IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: 1, BuildEpoch: 1, Algorithm: indexmodel.AlgorithmFlat,
 		BuildRevision: revision, AppliedRevision: revision, DurableRevision: revision,
 		EmbeddingTypeID: version.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint,
@@ -654,6 +679,49 @@ func buildGeneration(t *testing.T, version indexmodel.Version, revision uint64, 
 	publication, err := store.BeginBuild(ctx, indexstorage.BuildRequest{
 		Header: header, EmbeddingIDs: ids, ProjectionID: projectionID, Scope: scope, ConfigurationEpoch: 1, FencingEpoch: 1,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func buildHNSWGeneration(t *testing.T, version indexmodel.Version, revision uint64, vectors map[string][]byte) *indexstorage.Store {
+	t.Helper()
+	ctx := context.Background()
+	store, err := indexstorage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]indexhnsw.Entry, 0, len(vectors))
+	for id, raw := range vectors {
+		values, decodeErr := numerical.DecodeAndValidate(testEmbeddingType(), raw)
+		if decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		entries = append(entries, indexhnsw.Entry{ID: id, Vector: values})
+	}
+	graph, err := indexhnsw.Build(entries, indexhnsw.Configuration{Dimensions: version.VectorConfiguration.Dimensions, Metric: version.VectorConfiguration.Metric, MaximumConnections: version.VectorConfiguration.HNSW.MaximumConnections, ConstructionEffort: version.VectorConfiguration.HNSW.ConstructionEffort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	partitionKey := indexmodel.SinglePartitionKey
+	partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
+	header := indexstorage.GenerationHeader{
+		GenerationID:   indexmodel.StableGenerationID(version.ID, partitionKey, 1, 1, indexmodel.AlgorithmHNSW),
+		IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: 1, BuildEpoch: 1, Algorithm: indexmodel.AlgorithmHNSW,
+		BuildRevision: revision, AppliedRevision: revision, DurableRevision: revision,
+		EmbeddingTypeID: version.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint,
+		ConfigurationFingerprint: version.StructuralFingerprint, SecurityPopulation: version.SecurityPopulation, CreateTime: time.Now().UTC(),
+	}
+	scope := projection.Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	projectionID, err := projection.IDFor(projection.KindVectorIndex, scope, "vector-index/"+string(version.ID)+"/"+string(partitionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := store.BeginBuild(ctx, indexstorage.BuildRequest{Header: header, HNSWGraph: graph, ProjectionID: projectionID, Scope: scope, ConfigurationEpoch: 1, FencingEpoch: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

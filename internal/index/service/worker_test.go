@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
+	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
@@ -124,6 +127,23 @@ func (s *fakeBuildSource) CaptureIndexMembership(_ context.Context, _ indexmodel
 	return clonePartitions(values), revision, nil
 }
 
+func (s *fakeBuildSource) CaptureIndexVectors(_ context.Context, version indexmodel.Version, embeddingIDs []string, revision uint64) (map[string][]byte, uint64, error) {
+	dimensions := int(version.VectorConfiguration.Dimensions)
+	if dimensions == 0 {
+		dimensions = 4
+	}
+	vectors := make(map[string][]byte, len(embeddingIDs))
+	for identityIndex, id := range embeddingIDs {
+		raw := make([]byte, dimensions*4)
+		for dimension := 0; dimension < dimensions; dimension++ {
+			value := float32((identityIndex+1)*(dimension+1)) / float32(dimensions)
+			binary.LittleEndian.PutUint32(raw[dimension*4:], math.Float32bits(value))
+		}
+		vectors[id] = raw
+	}
+	return vectors, revision, nil
+}
+
 func (s *fakeBuildSource) CommittedIndexChangesAfter(context.Context, string, string, uint64) ([]graphstorage.CommittedChangeBatch, uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -223,6 +243,99 @@ func TestBuildWorkerBuildsAndCatchesUpExactMembership(t *testing.T) {
 		t.Fatalf("finished = %#v", manager.finished)
 	}
 	assertReadyProjection(t, control.registry.Snapshot(), version, 7)
+}
+
+func TestBuildWorkerBuildsHNSWFromAuthoritativeSnapshot(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = 4
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	operation := indexmodel.OperationIntent{ID: indexmodel.StableOperationID("hnsw-build", indexmodel.OperationBuildVersion), Kind: indexmodel.OperationBuildVersion, State: indexmodel.OperationPending, TargetVersionID: version.ID, LogicalRevision: 2}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}, operations: []indexmodel.OperationIntent{operation}}
+	source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: ids}}, changeTarget: 5}
+	control := newFakeProjectionControl(3)
+	store, scheduler := openWorkerDependencies(t)
+	worker := NewBuildWorker(BuildWorkerConfig{Enabled: true}, manager, source, control, fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	if err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partitionID := indexmodel.StablePartitionID(version.ID, indexmodel.SinglePartitionKey)
+	handle, err := store.OpenActive(ctx, version.ID, partitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if handle.Manifest().Header.Algorithm != indexmodel.AlgorithmHNSW || handle.HNSWReader() == nil || handle.Reader() != nil {
+		t.Fatalf("HNSW handle = %+v", handle.Manifest())
+	}
+	result, err := handle.HNSWReader().Search([]float32{1, 1, 1, 1}, indexhnsw.SearchOptions{Limit: 2, Effort: 4, MaximumCandidates: 64})
+	if err != nil || len(result.Candidates) != 2 {
+		t.Fatalf("HNSW Search() result=%+v error=%v", result, err)
+	}
+}
+
+func TestBuildWorkerAdaptivelyReplacesFlatAndHNSWWithHysteresis(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = 4
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmFlat, indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}}
+	source := &fakeBuildSource{
+		currentRevisions: []uint64{5, 6, 7},
+		partitions: map[uint64]map[string][]string{
+			5: {indexmodel.SinglePartitionKey: ids[:2]},
+			6: {indexmodel.SinglePartitionKey: ids},
+			7: {indexmodel.SinglePartitionKey: ids[:1]},
+		},
+		changeTarget: 5,
+	}
+	store, scheduler := openWorkerDependencies(t)
+	worker := NewBuildWorker(BuildWorkerConfig{Enabled: true, AdaptivePolicy: &AdaptiveGenerationPolicy{PromotionEntryCount: 3, DemotionEntryCount: 1}}, manager, source, newFakeProjectionControl(3), fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	partitionID := indexmodel.StablePartitionID(version.ID, indexmodel.SinglePartitionKey)
+	assertAlgorithm := func(want indexmodel.Algorithm) indexmodel.IndexGenerationID {
+		t.Helper()
+		if err := worker.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		handle, err := store.OpenActive(ctx, version.ID, partitionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer handle.Close()
+		if got := handle.Manifest().Header.Algorithm; got != want {
+			t.Fatalf("active algorithm = %s, want %s", got, want)
+		}
+		return handle.Manifest().Header.GenerationID
+	}
+	flatGeneration := assertAlgorithm(indexmodel.AlgorithmFlat)
+	source.mu.Lock()
+	source.changeTarget = 6
+	source.changes = []graphstorage.CommittedChangeBatch{{Revision: 6}}
+	source.mu.Unlock()
+	hnswGeneration := assertAlgorithm(indexmodel.AlgorithmHNSW)
+	if hnswGeneration == flatGeneration {
+		t.Fatal("promotion reused the Flat generation identity")
+	}
+	source.mu.Lock()
+	source.changeTarget = 7
+	source.changes = []graphstorage.CommittedChangeBatch{{Revision: 7}}
+	source.mu.Unlock()
+	demotedGeneration := assertAlgorithm(indexmodel.AlgorithmFlat)
+	if demotedGeneration == hnswGeneration || demotedGeneration == flatGeneration {
+		t.Fatal("demotion did not create a new Flat generation")
+	}
 }
 
 func TestBuildWorkerJournalGapUsesFreshRebuild(t *testing.T) {

@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,7 +15,7 @@ import (
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
-	indexflat "github.com/myceldb/mycel/internal/index/flat"
+	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
@@ -21,13 +23,17 @@ import (
 	"github.com/myceldb/mycel/internal/runtime"
 )
 
-const BuildWorkerModuleName = "index-build-worker"
+const (
+	BuildWorkerModuleName              = "index-build-worker"
+	maximumHNSWBuildWorkingMemoryBytes = uint64(512 << 20)
+)
 
 var errIndexLeadershipChanged = errors.New("index build leadership changed")
 
 type BuildWorkerConfig struct {
-	Enabled  bool
-	Interval time.Duration
+	Enabled        bool
+	Interval       time.Duration
+	AdaptivePolicy *AdaptiveGenerationPolicy
 }
 
 type buildManager interface {
@@ -70,6 +76,11 @@ func (w *BuildWorker) Init(_ context.Context, host runtime.Host) runtime.InitRes
 	}
 	if w.manager == nil || w.source == nil || w.control == nil || w.scopes == nil || w.storage == nil || w.scheduler == nil {
 		return runtime.Abort(BuildWorkerModuleName, "dependencies", "index build worker dependencies are incomplete", errors.New("manager, source, projection control, scopes, storage, and scheduler are required"))
+	}
+	if w.config.AdaptivePolicy != nil {
+		if err := w.config.AdaptivePolicy.Validate(); err != nil {
+			return runtime.Abort(BuildWorkerModuleName, "configuration", "index adaptive generation policy is invalid", err)
+		}
 	}
 	return runtime.OK(BuildWorkerModuleName)
 }
@@ -287,11 +298,6 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 	case catalogmodel.ReadinessBlocked, catalogmodel.ReadinessFailed:
 		workClass = maintenancescheduler.WorkIndexRebuild
 	}
-	permit, err := w.scheduler.Acquire(ctx, maintenancescheduler.Request{Class: workClass, SpaceID: version.SpaceID, DomainID: version.DomainID, CPUUnits: 1, MemoryBytes: 1 << 20, IOBytes: 1 << 20})
-	if err != nil {
-		return 0, false, err
-	}
-	defer permit.Release()
 	baselineRevision, err := w.source.IndexBuildCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
 	if err != nil {
 		return 0, false, err
@@ -325,19 +331,46 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 			return 0, false, errors.New("index build catch-up revision changed")
 		}
 	}
+	keys := make([]string, 0, len(partitions))
+	entryCount := uint64(0)
+	for key, ids := range partitions {
+		if len(ids) != 0 {
+			keys = append(keys, key)
+			entryCount += uint64(len(ids))
+		}
+	}
+	sort.Strings(keys)
+	cpuUnits, memoryBytes, ioBytes := uint64(1), uint64(1<<20), uint64(1<<20)
+	if permittedAlgorithm(version.VectorConfiguration.PermittedAlgorithms, indexmodel.AlgorithmHNSW) {
+		cpuUnits = 2
+		memoryBytes = estimateHNSWBuildMemory(entryCount, version.VectorConfiguration.Dimensions, hnswMaximumConnections(version))
+		if memoryBytes < 1<<20 {
+			memoryBytes = 1 << 20
+		}
+		if memoryBytes > maximumHNSWBuildWorkingMemoryBytes {
+			memoryBytes = maximumHNSWBuildWorkingMemoryBytes
+		}
+		vectorBytesPerEntry := uint64(version.VectorConfiguration.Dimensions) * 4
+		if vectorBytesPerEntry != 0 && entryCount > uint64(1<<30)/vectorBytesPerEntry {
+			ioBytes = 1 << 30
+		} else {
+			ioBytes = entryCount * vectorBytesPerEntry
+			if ioBytes < 1<<20 {
+				ioBytes = 1 << 20
+			}
+		}
+	}
+	permit, err := w.scheduler.Acquire(ctx, maintenancescheduler.Request{Class: workClass, SpaceID: version.SpaceID, DomainID: version.DomainID, CPUUnits: cpuUnits, MemoryBytes: memoryBytes, IOBytes: ioBytes})
+	if err != nil {
+		return 0, false, err
+	}
+	defer permit.Release()
 	if err := w.storage.FenceCorruptActive(ctx); err != nil {
 		return 0, false, err
 	}
 	if err := w.deactivateEmptyPartitions(ctx, version, partitions, targetRevision, fencingEpoch); err != nil {
 		return 0, false, err
 	}
-	keys := make([]string, 0, len(partitions))
-	for key, ids := range partitions {
-		if len(ids) != 0 {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
 	for _, key := range keys {
 		if err := w.ensurePartition(ctx, version, key, partitions[key], baselineRevision, targetRevision, nodeID, fencingEpoch); err != nil {
 			return targetRevision, false, err
@@ -348,11 +381,22 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 
 func (w *BuildWorker) ensurePartition(ctx context.Context, version indexmodel.Version, partitionKey string, embeddingIDs []string, baselineRevision, targetRevision, nodeID, fencingEpoch uint64) error {
 	partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
+	currentAlgorithm := indexmodel.Algorithm("")
+	if handle, openErr := w.storage.OpenActive(ctx, version.ID, partitionID); openErr == nil {
+		currentAlgorithm = handle.Manifest().Header.Algorithm
+		_ = handle.Close()
+	} else if !errors.Is(openErr, indexstorage.ErrGenerationNotFound) && !errors.Is(openErr, indexstorage.ErrCorruptArtifact) {
+		return openErr
+	}
+	algorithm, err := selectGenerationAlgorithm(version, currentAlgorithm, uint64(len(embeddingIDs)), w.config.AdaptivePolicy)
+	if err != nil {
+		return err
+	}
 	definition, err := w.ensureDefinition(ctx, version, partitionKey, targetRevision, fencingEpoch)
 	if err != nil {
 		return err
 	}
-	if manifest, ok, err := w.usableActiveManifest(ctx, version, partitionID, targetRevision, fencingEpoch); err != nil {
+	if manifest, ok, err := w.usableActiveManifest(ctx, version, partitionID, algorithm, targetRevision, fencingEpoch); err != nil {
 		return err
 	} else if ok {
 		return w.publishRecoveredManifest(ctx, version, definition, manifest, targetRevision)
@@ -362,9 +406,9 @@ func (w *BuildWorker) ensurePartition(ctx context.Context, version indexmodel.Ve
 	if err != nil {
 		return err
 	}
-	generationID := indexmodel.StableGenerationID(version.ID, partitionKey, nodeID, buildEpoch, indexmodel.AlgorithmFlat)
+	generationID := indexmodel.StableGenerationID(version.ID, partitionKey, nodeID, buildEpoch, algorithm)
 	now := time.Now().UTC()
-	building := indexmodel.Generation{ID: generationID, IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: nodeID, BuildEpoch: buildEpoch, Algorithm: indexmodel.AlgorithmFlat, State: indexmodel.GenerationStateBuilding, BuildRevision: baselineRevision, AppliedRevision: baselineRevision, SecurityPopulation: version.SecurityPopulation, CreateTime: now, UpdateTime: now}
+	building := indexmodel.Generation{ID: generationID, IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: nodeID, BuildEpoch: buildEpoch, Algorithm: algorithm, State: indexmodel.GenerationStateBuilding, BuildRevision: baselineRevision, AppliedRevision: baselineRevision, SecurityPopulation: version.SecurityPopulation, CreateTime: now, UpdateTime: now}
 	hasPublishedStatus, err := w.hasReplicaStatus(ctx, definition, nodeID)
 	if err != nil {
 		return err
@@ -383,8 +427,36 @@ func (w *BuildWorker) ensurePartition(ctx context.Context, version indexmodel.Ve
 			return err
 		}
 	}
-	header := indexflat.Header{Version: indexflat.FormatVersion, GenerationID: generationID, IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: nodeID, BuildEpoch: buildEpoch, Algorithm: indexmodel.AlgorithmFlat, BuildRevision: baselineRevision, AppliedRevision: targetRevision, DurableRevision: targetRevision, EmbeddingTypeID: version.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint, ConfigurationFingerprint: version.StructuralFingerprint, SecurityPopulation: version.SecurityPopulation, EntryCount: uint64(len(embeddingIDs)), CreateTime: now}
-	publication, err := w.storage.BeginBuild(ctx, indexstorage.BuildRequest{Header: header, EmbeddingIDs: embeddingIDs, ExpectedActiveGenerationID: expectedActive, ProjectionID: definition.ID, Scope: definition.Scope, ConfigurationEpoch: definition.ConfigurationEpoch, FencingEpoch: fencingEpoch})
+	header := indexstorage.GenerationHeader{GenerationID: generationID, IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: nodeID, BuildEpoch: buildEpoch, Algorithm: algorithm, BuildRevision: baselineRevision, AppliedRevision: targetRevision, DurableRevision: targetRevision, EmbeddingTypeID: version.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint, ConfigurationFingerprint: version.StructuralFingerprint, SecurityPopulation: version.SecurityPopulation, EntryCount: uint64(len(embeddingIDs)), CreateTime: now}
+	buildRequest := indexstorage.BuildRequest{Header: header, ExpectedActiveGenerationID: expectedActive, ProjectionID: definition.ID, Scope: definition.Scope, ConfigurationEpoch: definition.ConfigurationEpoch, FencingEpoch: fencingEpoch}
+	if algorithm == indexmodel.AlgorithmHNSW {
+		if version.VectorConfiguration.HNSW == nil {
+			return errors.New("index build: HNSW configuration is unavailable")
+		}
+		if exceedsHNSWBuildMemory(uint64(len(embeddingIDs)), version.VectorConfiguration.Dimensions, version.VectorConfiguration.HNSW.MaximumConnections, maximumHNSWBuildWorkingMemoryBytes) {
+			return errors.New("index build: HNSW working memory ceiling exceeded")
+		}
+		vectors, servedRevision, captureErr := w.source.CaptureIndexVectors(ctx, version, embeddingIDs, targetRevision)
+		if captureErr != nil {
+			return captureErr
+		}
+		if servedRevision != targetRevision {
+			return errors.New("index build vector snapshot revision changed")
+		}
+		entries, decodeErr := hnswEntries(version, embeddingIDs, vectors)
+		if decodeErr != nil {
+			return decodeErr
+		}
+		configuration := indexhnsw.Configuration{Dimensions: version.VectorConfiguration.Dimensions, Metric: version.VectorConfiguration.Metric, MaximumConnections: version.VectorConfiguration.HNSW.MaximumConnections, ConstructionEffort: version.VectorConfiguration.HNSW.ConstructionEffort}
+		graph, buildErr := indexhnsw.Build(entries, configuration)
+		if buildErr != nil {
+			return buildErr
+		}
+		buildRequest.HNSWGraph = graph
+	} else {
+		buildRequest.EmbeddingIDs = embeddingIDs
+	}
+	publication, err := w.storage.BeginBuild(ctx, buildRequest)
 	if err != nil {
 		return err
 	}
@@ -485,7 +557,7 @@ func (w *BuildWorker) ensureDefinition(ctx context.Context, version indexmodel.V
 	return definition, nil
 }
 
-func (w *BuildWorker) usableActiveManifest(ctx context.Context, version indexmodel.Version, partitionID indexmodel.IndexPartitionID, targetRevision, fencingEpoch uint64) (indexstorage.Manifest, bool, error) {
+func (w *BuildWorker) usableActiveManifest(ctx context.Context, version indexmodel.Version, partitionID indexmodel.IndexPartitionID, algorithm indexmodel.Algorithm, targetRevision, fencingEpoch uint64) (indexstorage.Manifest, bool, error) {
 	handle, err := w.storage.OpenActive(ctx, version.ID, partitionID)
 	if err != nil {
 		if errors.Is(err, indexstorage.ErrGenerationNotFound) {
@@ -499,7 +571,7 @@ func (w *BuildWorker) usableActiveManifest(ctx context.Context, version indexmod
 	defer handle.Close()
 	manifest := handle.Manifest()
 	header := manifest.Header
-	compatible := manifest.FencingEpoch == fencingEpoch && header.DurableRevision >= targetRevision && header.ConfigurationFingerprint == version.StructuralFingerprint && header.EmbeddingTypeID == version.VectorConfiguration.EmbeddingTypeID && strings.EqualFold(header.EmbeddingTypeFingerprint, version.VectorConfiguration.EmbeddingTypeFingerprint) && header.SecurityPopulation == version.SecurityPopulation && header.Algorithm == indexmodel.AlgorithmFlat
+	compatible := manifest.MaterializerVersion == indexstorage.VectorMaterializerVersion && manifest.FencingEpoch == fencingEpoch && header.DurableRevision >= targetRevision && header.ConfigurationFingerprint == version.StructuralFingerprint && header.EmbeddingTypeID == version.VectorConfiguration.EmbeddingTypeID && strings.EqualFold(header.EmbeddingTypeFingerprint, version.VectorConfiguration.EmbeddingTypeFingerprint) && header.SecurityPopulation == version.SecurityPopulation && header.Algorithm == algorithm
 	return manifest, compatible, nil
 }
 
@@ -655,6 +727,74 @@ func (w *BuildWorker) finishDestructiveOperation(ctx context.Context, scope Scop
 	}
 	_, err = w.manager.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: operation.ID, State: indexmodel.OperationSucceeded, IdempotencyKey: finishOperationIdentity(operation, operation.LogicalRevision, "succeeded")})
 	return err
+}
+
+func selectGenerationAlgorithm(version indexmodel.Version, current indexmodel.Algorithm, entryCount uint64, policy *AdaptiveGenerationPolicy) (indexmodel.Algorithm, error) {
+	permitted := version.VectorConfiguration.PermittedAlgorithms
+	if policy != nil {
+		return policy.Select(current, entryCount, permitted)
+	}
+	hasFlat := permittedAlgorithm(permitted, indexmodel.AlgorithmFlat)
+	hasHNSW := permittedAlgorithm(permitted, indexmodel.AlgorithmHNSW)
+	switch {
+	case hasFlat && !hasHNSW:
+		return indexmodel.AlgorithmFlat, nil
+	case hasHNSW && !hasFlat:
+		return indexmodel.AlgorithmHNSW, nil
+	case hasFlat && hasHNSW:
+		if current == indexmodel.AlgorithmFlat || current == indexmodel.AlgorithmHNSW {
+			return current, nil
+		}
+		return indexmodel.AlgorithmFlat, nil
+	default:
+		return "", ErrUnsupportedAlgorithm
+	}
+}
+
+func hnswMaximumConnections(version indexmodel.Version) uint32 {
+	if version.VectorConfiguration.HNSW == nil || version.VectorConfiguration.HNSW.MaximumConnections == 0 {
+		return indexmodel.HNSWDefaultMaximumConnections
+	}
+	return version.VectorConfiguration.HNSW.MaximumConnections
+}
+
+func estimateHNSWBuildMemory(entryCount uint64, dimensions, maximumConnections uint32) uint64 {
+	if entryCount == 0 {
+		return 0
+	}
+	perEntry := uint64(dimensions)*12 + uint64(maximumConnections)*32 + 256
+	maximum := ^uint64(0)
+	if perEntry == 0 || entryCount > maximum/perEntry {
+		return maximum
+	}
+	return entryCount * perEntry
+}
+
+func exceedsHNSWBuildMemory(entryCount uint64, dimensions, maximumConnections uint32, limit uint64) bool {
+	return estimateHNSWBuildMemory(entryCount, dimensions, maximumConnections) > limit
+}
+
+func hnswEntries(version indexmodel.Version, embeddingIDs []string, vectors map[string][]byte) ([]indexhnsw.Entry, error) {
+	dimensions := int(version.VectorConfiguration.Dimensions)
+	if dimensions == 0 || version.VectorConfiguration.HNSW == nil {
+		return nil, errors.New("index build: HNSW vector configuration is incomplete")
+	}
+	entries := make([]indexhnsw.Entry, 0, len(embeddingIDs))
+	for _, id := range embeddingIDs {
+		raw, ok := vectors[id]
+		if !ok {
+			return nil, fmt.Errorf("index build: authoritative vector %s is unavailable", id)
+		}
+		if len(raw) != dimensions*4 {
+			return nil, fmt.Errorf("index build: authoritative vector %s has %d bytes; expected %d", id, len(raw), dimensions*4)
+		}
+		vector := make([]float32, dimensions)
+		for dimension := range vector {
+			vector[dimension] = math.Float32frombits(binary.LittleEndian.Uint32(raw[dimension*4 : dimension*4+4]))
+		}
+		entries = append(entries, indexhnsw.Entry{ID: id, Vector: vector})
+	}
+	return entries, nil
 }
 
 func contiguousIndexChanges(changes []graphstorage.CommittedChangeBatch, baselineRevision, targetRevision uint64) bool {

@@ -494,11 +494,11 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 			base.searchable = manifest.Header.AppliedRevision
 		}
 		base.evidence = append(base.evidence, retrievalmodel.PathEvidence{
-			PathID: fmt.Sprintf("vector-flat-%d", index+1), IndexID: population.index.ID, IndexVersionID: population.version.ID,
+			PathID: fmt.Sprintf("vector-%s-%d", strings.ToLower(string(manifest.Header.Algorithm)), index+1), IndexID: population.index.ID, IndexVersionID: population.version.ID,
 			IndexGenerationID: manifest.Header.GenerationID, BaseRevision: manifest.Header.BuildRevision,
 			SearchableRevision: manifest.Header.AppliedRevision, DurableRevision: manifest.Header.DurableRevision, Fallback: retrievalmodel.FallbackNone,
 		})
-		err = handle.Reader().Iterate(ctx, func(id string) error {
+		err = handle.Iterate(ctx, func(id string) error {
 			if _, duplicate := base.ids[id]; duplicate {
 				return retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "embedding identity occurs in multiple active partitions", nil)
 			}

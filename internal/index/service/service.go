@@ -159,6 +159,10 @@ func (m *Module) CreateVersion(ctx context.Context, input CreateVersionInput) (C
 	if _, err := uuid.Parse(string(input.VersionID)); err != nil {
 		return CreateVersionResult{}, fmt.Errorf("%w: index_version_id must be a UUID", ErrInvalidArgument)
 	}
+	input.PermittedAlgorithms, input.HNSW, err = resolveVectorAlgorithms(input.PermittedAlgorithms, input.HNSW)
+	if err != nil {
+		return CreateVersionResult{}, err
+	}
 	digest, err := indexmodel.RequestDigest(input)
 	if err != nil {
 		return CreateVersionResult{}, err
@@ -224,8 +228,8 @@ func (m *Module) CreateVersion(ctx context.Context, input CreateVersionInput) (C
 				ID: input.VersionID, IndexID: index.ID, Version: versionNumber, SpaceID: scope.SpaceID, DomainID: scope.DomainID,
 				Kind: index.Kind, Membership: input.Membership, Partitioning: input.Partitioning,
 				VectorConfiguration: indexmodel.VectorConfiguration{
-					EmbeddingTypeID: contract.EmbeddingTypeID, EmbeddingTypeFingerprint: contract.EmbeddingTypeFingerprint,
-					Metric: contract.Metric, PermittedAlgorithms: []indexmodel.Algorithm{indexmodel.AlgorithmFlat},
+					EmbeddingTypeID: contract.EmbeddingTypeID, EmbeddingTypeFingerprint: contract.EmbeddingTypeFingerprint, Dimensions: contract.Dimensions,
+					Metric: contract.Metric, PermittedAlgorithms: append([]indexmodel.Algorithm(nil), input.PermittedAlgorithms...), HNSW: cloneHNSWConfiguration(input.HNSW),
 				},
 				SecurityPopulation: indexmodel.SecurityPopulationBinding{
 					SecurityPopulationID: population.ID, SecurityPopulationVersionID: populationVersion.ID,
@@ -1128,6 +1132,55 @@ func cloneLabels(values map[string]string) map[string]string {
 
 func cloneDependencies(values []catalogmodel.ResolvedDependency) []catalogmodel.ResolvedDependency {
 	return append([]catalogmodel.ResolvedDependency(nil), values...)
+}
+
+func resolveVectorAlgorithms(values []indexmodel.Algorithm, hnsw *indexmodel.HNSWConstructionConfiguration) ([]indexmodel.Algorithm, *indexmodel.HNSWConstructionConfiguration, error) {
+	if len(values) == 0 {
+		values = []indexmodel.Algorithm{indexmodel.AlgorithmFlat}
+	}
+	seen := make(map[indexmodel.Algorithm]struct{}, len(values))
+	algorithms := make([]indexmodel.Algorithm, 0, len(values))
+	hnswPermitted := false
+	for _, algorithm := range values {
+		if algorithm != indexmodel.AlgorithmFlat && algorithm != indexmodel.AlgorithmHNSW {
+			return nil, nil, ErrUnsupportedAlgorithm
+		}
+		if _, duplicate := seen[algorithm]; duplicate {
+			continue
+		}
+		seen[algorithm] = struct{}{}
+		algorithms = append(algorithms, algorithm)
+		hnswPermitted = hnswPermitted || algorithm == indexmodel.AlgorithmHNSW
+	}
+	sort.Slice(algorithms, func(left, right int) bool { return algorithms[left] < algorithms[right] })
+	if !hnswPermitted {
+		if hnsw != nil {
+			return nil, nil, fmt.Errorf("%w: HNSW construction requires HNSW to be permitted", ErrInvalidArgument)
+		}
+		return algorithms, nil, nil
+	}
+	configuration := indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	if hnsw != nil {
+		configuration = *hnsw
+		if configuration.MaximumConnections == 0 {
+			configuration.MaximumConnections = indexmodel.HNSWDefaultMaximumConnections
+		}
+		if configuration.ConstructionEffort == 0 {
+			configuration.ConstructionEffort = indexmodel.HNSWDefaultConstructionEffort
+		}
+	}
+	if configuration.MaximumConnections < indexmodel.HNSWMinimumMaximumConnections || configuration.MaximumConnections > indexmodel.HNSWMaximumMaximumConnections || configuration.ConstructionEffort < indexmodel.HNSWMinimumConstructionEffort || configuration.ConstructionEffort > indexmodel.HNSWMaximumConstructionEffort || configuration.ConstructionEffort < configuration.MaximumConnections {
+		return nil, nil, fmt.Errorf("%w: HNSW construction configuration is outside accepted bounds", ErrInvalidArgument)
+	}
+	return algorithms, &configuration, nil
+}
+
+func cloneHNSWConfiguration(value *indexmodel.HNSWConstructionConfiguration) *indexmodel.HNSWConstructionConfiguration {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }
 
 func isDigest(value string) bool {

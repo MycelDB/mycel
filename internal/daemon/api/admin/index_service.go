@@ -150,12 +150,22 @@ func (s *AdminIndexService) CreateIndexVersion(ctx context.Context, req *adminv1
 	if req.GetVectorConfiguration() == nil {
 		return nil, status.Error(codes.InvalidArgument, "vector_configuration is required")
 	}
+	algorithms := make([]indexmodel.Algorithm, 0, len(req.GetVectorConfiguration().GetPermittedAlgorithms()))
 	for _, algorithm := range req.GetVectorConfiguration().GetPermittedAlgorithms() {
-		if algorithm != adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT {
-			return nil, structured.Index(indexservice.ErrUnsupportedAlgorithm)
+		switch algorithm {
+		case adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT:
+			algorithms = append(algorithms, indexmodel.AlgorithmFlat)
+		case adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW:
+			algorithms = append(algorithms, indexmodel.AlgorithmHNSW)
+		default:
+			return nil, status.Error(codes.InvalidArgument, "permitted index algorithm is invalid")
 		}
 	}
-	result, err := s.indexes.CreateVersion(ctx, indexservice.CreateVersionInput{Scope: scope, PrincipalID: principalID, IndexID: indexmodel.IndexID(strings.TrimSpace(req.GetIndexId())), VersionID: indexmodel.IndexVersionID(strings.TrimSpace(req.GetIndexVersionId())), Membership: membership, Partitioning: partitioning, EmbeddingTypeID: req.GetVectorConfiguration().GetEmbeddingTypeId(), IndexETag: etagPrecondition(req.GetIndexPrecondition()), IdempotencyKey: req.GetIdempotencyKey()})
+	var hnsw *indexmodel.HNSWConstructionConfiguration
+	if configuration := req.GetVectorConfiguration().GetHnsw(); configuration != nil {
+		hnsw = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: configuration.GetMaximumConnections(), ConstructionEffort: configuration.GetConstructionEffort()}
+	}
+	result, err := s.indexes.CreateVersion(ctx, indexservice.CreateVersionInput{Scope: scope, PrincipalID: principalID, IndexID: indexmodel.IndexID(strings.TrimSpace(req.GetIndexId())), VersionID: indexmodel.IndexVersionID(strings.TrimSpace(req.GetIndexVersionId())), Membership: membership, Partitioning: partitioning, EmbeddingTypeID: req.GetVectorConfiguration().GetEmbeddingTypeId(), PermittedAlgorithms: algorithms, HNSW: hnsw, IndexETag: etagPrecondition(req.GetIndexPrecondition()), IdempotencyKey: req.GetIdempotencyKey()})
 	if err != nil {
 		return nil, structured.Index(err)
 	}
@@ -591,12 +601,18 @@ func indexVersionToProto(value indexmodel.Version) *adminv1.IndexVersion {
 			algorithms = append(algorithms, adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW)
 		}
 	}
+	vectorConfiguration := &adminv1.VectorIndexConfiguration{EmbeddingTypeId: value.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: digest(value.VectorConfiguration.EmbeddingTypeFingerprint), Metric: indexMetricToProto(value.VectorConfiguration.Metric), PermittedAlgorithms: algorithms}
+	if value.VectorConfiguration.HNSW != nil {
+		maximumConnections := value.VectorConfiguration.HNSW.MaximumConnections
+		constructionEffort := value.VectorConfiguration.HNSW.ConstructionEffort
+		vectorConfiguration.Hnsw = &adminv1.HnswConstructionConfiguration{MaximumConnections: &maximumConnections, ConstructionEffort: &constructionEffort}
+	}
 	return &adminv1.IndexVersion{
 		IndexVersionId: string(value.ID), IndexId: string(value.IndexID), Version: value.Version,
 		Scope: &commonv1.ResourceScope{SpaceId: value.SpaceID, DomainId: value.DomainID}, Kind: indexKindToProto(value.Kind),
 		Membership:          &adminv1.IndexMembershipDefinition{EmbeddingDefinitionVersionIds: append([]string(nil), value.Membership.EmbeddingDefinitionVersionIDs...)},
 		Partitioning:        indexPartitionToProto(value.Partitioning),
-		VectorConfiguration: &adminv1.VectorIndexConfiguration{EmbeddingTypeId: value.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: digest(value.VectorConfiguration.EmbeddingTypeFingerprint), Metric: indexMetricToProto(value.VectorConfiguration.Metric), PermittedAlgorithms: algorithms},
+		VectorConfiguration: vectorConfiguration,
 		SecurityPopulation:  indexSecurityToProto(value.SecurityPopulation), ResolvedDependencies: dependencies,
 		StructuralFingerprint: digest(value.StructuralFingerprint), Lifecycle: indexLifecycleToProto(value.Lifecycle), Readiness: indexReadinessToProto(value.Readiness), Diagnostics: schemaDiagnosticsToProto(value.Diagnostics),
 		ActivationRevision: domainRevision(value.DomainID, value.ActivationRevision), Etag: []byte(value.ETag), CreateTime: timestamp(value.CreateTime), UpdateTime: timestamp(value.UpdateTime),

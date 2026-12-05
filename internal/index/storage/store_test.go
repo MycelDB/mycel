@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	indexflat "github.com/myceldb/mycel/internal/index/flat"
+	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	"github.com/myceldb/mycel/internal/projection"
 )
@@ -89,6 +89,132 @@ func TestStorePublishesReplacesPinsAndRecoversGenerations(t *testing.T) {
 	defer recovered.Close()
 	if recovered.Manifest().ManifestDigest != second.manifest.ManifestDigest {
 		t.Fatalf("recovered manifest = %#v", recovered.Manifest())
+	}
+}
+
+func TestStorePublishesAndReopensHNSWGeneration(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, query := hnswBuildRequest(t, 1, "")
+	publication, err := store.BeginBuild(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publication.Manifest().Format != indexhnsw.FormatName || publication.Manifest().MaterializerVersion != VectorMaterializerVersion {
+		t.Fatalf("artifact manifest = %+v", publication.Manifest())
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle.Reader() != nil || handle.HNSWReader() == nil {
+		t.Fatal("HNSW generation opened with the wrong reader")
+	}
+	result, err := handle.HNSWReader().Search(query, indexhnsw.SearchOptions{Limit: 2, Effort: 4, MaximumCandidates: 64})
+	if err != nil || len(result.Candidates) != 2 {
+		t.Fatalf("Search() result=%+v error=%v", result, err)
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := restarted.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Manifest().Header.Algorithm != indexmodel.AlgorithmHNSW || reopened.Manifest().IDsSHA256 == "" || reopened.Manifest().VectorsSHA256 == "" || reopened.Manifest().GraphSHA256 == "" {
+		t.Fatalf("reopened HNSW manifest = %+v", reopened.Manifest())
+	}
+}
+
+func TestFailedHNSWReplacementLeavesServingPredecessor(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRequest, _ := hnswBuildRequest(t, 1, "")
+	first, err := store.BeginBuild(ctx, firstRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	secondRequest, _ := hnswBuildRequest(t, 2, firstRequest.Header.GenerationID)
+	second, err := store.BeginBuild(ctx, secondRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactPath := filepath.Join(second.privateDir, hnswFileName)
+	file, err := os.OpenFile(artifactPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{0xff}, 48); err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	if _, err := second.Activate(ctx); err == nil {
+		t.Fatal("Activate() accepted a corrupt HNSW replacement")
+	}
+	active, err := store.OpenActive(ctx, firstRequest.Header.IndexVersionID, firstRequest.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	if active.Manifest().Header.GenerationID != firstRequest.Header.GenerationID {
+		t.Fatalf("active generation = %s, want predecessor %s", active.Manifest().Header.GenerationID, firstRequest.Header.GenerationID)
+	}
+}
+
+func TestStoreReopensLegacyFlatManifestWithoutMaterializerField(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := buildRequest(1, "")
+	publication, err := store.BeginBuild(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	legacy := publication.manifest
+	legacy.MaterializerVersion = ""
+	legacy.ManifestDigest, err = manifestDigest(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(root, "generations", string(request.Header.GenerationID))
+	if err := writeJSONAtomic(directory, manifestName, legacy); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := restarted.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if handle.Manifest().ArtifactManifest().MaterializerVersion != FlatMaterializerVersion {
+		t.Fatalf("legacy materializer = %q", handle.Manifest().ArtifactManifest().MaterializerVersion)
 	}
 }
 
@@ -260,13 +386,33 @@ func TestStoreRejectsStaleLocalPublicationExpectation(t *testing.T) {
 	}
 }
 
+func hnswBuildRequest(t *testing.T, epoch uint64, expected indexmodel.IndexGenerationID) (BuildRequest, []float32) {
+	t.Helper()
+	request := buildRequest(epoch, expected)
+	request.Header.Algorithm = indexmodel.AlgorithmHNSW
+	request.Header.GenerationID = indexmodel.StableGenerationID(request.Header.IndexVersionID, request.Header.PartitionKey, request.Header.NodeID, request.Header.BuildEpoch, request.Header.Algorithm)
+	entries := []indexhnsw.Entry{
+		{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("hnsw-a")).String(), Vector: []float32{1, 0, 0, 0}},
+		{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("hnsw-b")).String(), Vector: []float32{0.8, 0.2, 0, 0}},
+		{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("hnsw-c")).String(), Vector: []float32{0, 1, 0, 0}},
+		{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("hnsw-d")).String(), Vector: []float32{-1, 0, 0, 0}},
+	}
+	graph, err := indexhnsw.Build(entries, indexhnsw.DefaultConfiguration(4, indexmodel.MetricInnerProduct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.EmbeddingIDs = nil
+	request.HNSWGraph = graph
+	return request, []float32{1, 0, 0, 0}
+}
+
 func buildRequest(epoch uint64, expected indexmodel.IndexGenerationID) BuildRequest {
 	versionID := indexmodel.StableIndexVersionID("store-version")
 	partitionID := indexmodel.StablePartitionID(versionID, indexmodel.SinglePartitionKey)
 	populationID := indexmodel.StableSecurityPopulationID("space", "00000000-0000-0000-0000-000000000301")
 	fingerprint, _ := indexmodel.RequestDigest("configuration")
-	header := indexflat.Header{
-		Version: indexflat.FormatVersion, IndexVersionID: versionID, PartitionID: partitionID, PartitionKey: indexmodel.SinglePartitionKey,
+	header := GenerationHeader{
+		IndexVersionID: versionID, PartitionID: partitionID, PartitionKey: indexmodel.SinglePartitionKey,
 		NodeID: 7, BuildEpoch: epoch, Algorithm: indexmodel.AlgorithmFlat,
 		BuildRevision: 10, AppliedRevision: 12 + epoch, DurableRevision: 12 + epoch,
 		EmbeddingTypeID: uuid.NewSHA1(uuid.NameSpaceURL, []byte("type")).String(), EmbeddingTypeFingerprint: fingerprint, ConfigurationFingerprint: fingerprint,

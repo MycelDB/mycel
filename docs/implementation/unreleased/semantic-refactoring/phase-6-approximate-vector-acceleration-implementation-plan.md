@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranche 6A
+Status: In progress — Tranches 6A and 6B complete; Tranches 6C and 6D underway
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -12,9 +12,11 @@ exact retrieval semantics or current-security finalization.
 
 `APPROXIMATE` and `AUTO` become functional and explicitly evidenced. `EXACT`
 continues to score every eligible vector from authoritative little-endian
-Float32 bytes and never traverses HNSW. Every ANN candidate returned publicly is
-rescored from authoritative Float32 before thresholding, ordering, tie-breaking
-and evidence publication.
+Float32 bytes and never invokes HNSW graph search or trusts an index-local
+score. It may enumerate the checksummed identity section of a serving generation
+to preserve exact `INDEX_ONLY` coverage. Every ANN candidate returned publicly
+is rescored from authoritative Float32 before thresholding, ordering,
+tie-breaking and evidence publication.
 
 This phase does not add lexical retrieval, hybrid fusion, Search Profiles,
 replacement GQL `SEARCH`, persistent cross-request query-vector caching,
@@ -67,6 +69,26 @@ approval-bound.
   coverage or report achieved approximate accuracy.
 - SDKs intentionally accept only exact accuracy; Console and Lab have no ANN
   evidence or recall surfaces.
+
+## Current delivery state
+
+- Tranche 6A is complete: the API gap audit, architecture gates, fixed-seed ANN
+  reference manifest, exact Top-K digests and HNSW import boundary are committed.
+- Tranche 6B is complete: the additive immutable HNSW construction contract is
+  published and generated Go/Rust bindings are synchronized.
+- Tranche 6C now has a deterministic bounded HNSW builder/searcher, hard
+  candidate ceilings, security-aware traversal exclusion, file-backed vector
+  search, the checksummed `MYCLHNW1` format, strict topology validation and
+  crash-safe algorithm-aware generation storage. Full controlled-runner
+  qualification remains outstanding.
+- Tranche 6D now supports explicit HNSW-only builds and injected adaptive
+  Flat/HNSW policy with hysteresis, replacement rollback, predecessor retention,
+  leader fencing and a 512 MiB build-memory fence. Benchmark-derived production
+  thresholds, large-dataset bounded construction and approximate retrieval
+  execution remain outstanding.
+- Approximate retrieval is still rejected explicitly; no public execution path
+  is advertised until Tranches 6E and 6F close authoritative reranking,
+  coverage, erasure and recovery gates.
 
 ## Fixed implementation decisions
 

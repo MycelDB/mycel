@@ -26,6 +26,18 @@ func (v Version) Normalized() Version {
 	v.VectorConfiguration.EmbeddingTypeID = strings.TrimSpace(v.VectorConfiguration.EmbeddingTypeID)
 	v.VectorConfiguration.EmbeddingTypeFingerprint = strings.ToLower(strings.TrimSpace(v.VectorConfiguration.EmbeddingTypeFingerprint))
 	v.VectorConfiguration.PermittedAlgorithms = sortedUniqueAlgorithms(v.VectorConfiguration.PermittedAlgorithms)
+	if v.VectorConfiguration.HNSW != nil {
+		configuration := *v.VectorConfiguration.HNSW
+		if configuration.MaximumConnections == 0 {
+			configuration.MaximumConnections = HNSWDefaultMaximumConnections
+		}
+		if configuration.ConstructionEffort == 0 {
+			configuration.ConstructionEffort = HNSWDefaultConstructionEffort
+		}
+		v.VectorConfiguration.HNSW = &configuration
+	} else if containsAlgorithm(v.VectorConfiguration.PermittedAlgorithms, AlgorithmHNSW) {
+		v.VectorConfiguration.HNSW = &HNSWConstructionConfiguration{MaximumConnections: HNSWDefaultMaximumConnections, ConstructionEffort: HNSWDefaultConstructionEffort}
+	}
 	v.SecurityPopulation.MembershipPolicyFingerprint = strings.ToLower(strings.TrimSpace(v.SecurityPopulation.MembershipPolicyFingerprint))
 	sort.Slice(v.ResolvedDependencies, func(i, j int) bool {
 		left, right := v.ResolvedDependencies[i], v.ResolvedDependencies[j]
@@ -123,8 +135,29 @@ func (v Version) Validate() error {
 	default:
 		return fmt.Errorf("%w: vector metric is required", ErrInvalid)
 	}
-	if len(v.VectorConfiguration.PermittedAlgorithms) != 1 || v.VectorConfiguration.PermittedAlgorithms[0] != AlgorithmFlat {
-		return fmt.Errorf("%w: Phase 5 requires FLAT as the sole permitted algorithm", ErrInvalid)
+	if len(v.VectorConfiguration.PermittedAlgorithms) == 0 {
+		return fmt.Errorf("%w: at least one vector index algorithm is required", ErrInvalid)
+	}
+	for _, algorithm := range v.VectorConfiguration.PermittedAlgorithms {
+		if algorithm != AlgorithmFlat && algorithm != AlgorithmHNSW {
+			return fmt.Errorf("%w: unsupported vector index algorithm %q", ErrInvalid, algorithm)
+		}
+	}
+	if v.VectorConfiguration.Dimensions > 8192 {
+		return fmt.Errorf("%w: vector dimensions exceed 8192", ErrInvalid)
+	}
+	hnswPermitted := containsAlgorithm(v.VectorConfiguration.PermittedAlgorithms, AlgorithmHNSW)
+	if !hnswPermitted && v.VectorConfiguration.HNSW != nil {
+		return fmt.Errorf("%w: HNSW construction requires HNSW to be permitted", ErrInvalid)
+	}
+	if hnswPermitted {
+		configuration := v.VectorConfiguration.HNSW
+		if v.VectorConfiguration.Dimensions == 0 {
+			return fmt.Errorf("%w: HNSW construction requires vector dimensions", ErrInvalid)
+		}
+		if configuration == nil || configuration.MaximumConnections < HNSWMinimumMaximumConnections || configuration.MaximumConnections > HNSWMaximumMaximumConnections || configuration.ConstructionEffort < HNSWMinimumConstructionEffort || configuration.ConstructionEffort > HNSWMaximumConstructionEffort || configuration.ConstructionEffort < configuration.MaximumConnections {
+			return fmt.Errorf("%w: HNSW construction configuration is outside accepted bounds", ErrInvalid)
+		}
 	}
 	if !validUUID(string(v.SecurityPopulation.SecurityPopulationID)) || !validUUID(string(v.SecurityPopulation.SecurityPopulationVersionID)) || !validDigest(v.SecurityPopulation.MembershipPolicyFingerprint) {
 		return fmt.Errorf("%w: security population binding is incomplete", ErrInvalid)
@@ -232,8 +265,8 @@ func (g Generation) Validate() error {
 	if g.PartitionID != StablePartitionID(g.IndexVersionID, partitionKey) || g.ID != StableGenerationID(g.IndexVersionID, partitionKey, g.NodeID, g.BuildEpoch, g.Algorithm) {
 		return fmt.Errorf("%w: index generation stable identity mismatch", ErrInvalid)
 	}
-	if g.Algorithm != AlgorithmFlat {
-		return fmt.Errorf("%w: Phase 5 generation algorithm must be FLAT", ErrInvalid)
+	if g.Algorithm != AlgorithmFlat && g.Algorithm != AlgorithmHNSW {
+		return fmt.Errorf("%w: unsupported generation algorithm %q", ErrInvalid, g.Algorithm)
 	}
 	switch g.State {
 	case GenerationStateBuilding, GenerationStateCatchingUp, GenerationStateReady, GenerationStateServing, GenerationStateSuperseded, GenerationStateFailed:
@@ -443,6 +476,15 @@ func sortedUniqueStrings(values []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func containsAlgorithm(values []Algorithm, target Algorithm) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedUniqueAlgorithms(values []Algorithm) []Algorithm {

@@ -67,6 +67,45 @@ func (m *Module) CaptureIndexMembership(ctx context.Context, version indexmodel.
 	return partitions, served, nil
 }
 
+// CaptureIndexVectors copies authoritative Float32 bytes for one already
+// captured index membership at the same retained revision. Physical index work
+// remains outside Raft apply and graph publication-critical sections.
+func (m *Module) CaptureIndexVectors(ctx context.Context, version indexmodel.Version, embeddingIDs []string, revision uint64) (map[string][]byte, uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	version = version.Normalized()
+	if err := version.Validate(); err != nil {
+		return nil, 0, err
+	}
+	handle, err := m.NewEmbeddingReadHandleAt(ctx, version.SpaceID, version.DomainID, revision)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer handle.Close()
+	ids := make([]embeddingmodel.EmbeddingID, len(embeddingIDs))
+	for index, value := range embeddingIDs {
+		id, parseErr := uuid.Parse(strings.TrimSpace(value))
+		if parseErr != nil || id == uuid.Nil {
+			return nil, handle.Revision(), errors.New("index build: embedding identity is invalid")
+		}
+		ids[index] = embeddingmodel.EmbeddingID(id.String())
+	}
+	records, err := handle.GetBatch(ids)
+	if err != nil {
+		return nil, handle.Revision(), err
+	}
+	vectors := make(map[string][]byte, len(records))
+	for _, record := range records {
+		id := string(record.EmbeddingID)
+		if _, duplicate := vectors[id]; duplicate {
+			return nil, handle.Revision(), errors.New("index build: duplicate authoritative vector identity")
+		}
+		vectors[id] = append([]byte(nil), record.Bytes...)
+	}
+	return vectors, handle.Revision(), nil
+}
+
 func (m *Module) CommittedIndexChangesAfter(ctx context.Context, spaceID, domainID string, afterRevision uint64) ([]graphstorage.CommittedChangeBatch, uint64, error) {
 	store, err := m.store(ctx, spaceID, domainID)
 	if err != nil {

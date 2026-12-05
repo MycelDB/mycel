@@ -39,6 +39,7 @@ type Authority interface {
 type VectorContract struct {
 	EmbeddingTypeID          string
 	EmbeddingTypeFingerprint string
+	Dimensions               uint32
 	Metric                   indexmodel.Metric
 	Dependencies             []catalogmodel.ResolvedDependency
 }
@@ -78,15 +79,17 @@ type CreateIndexInput struct {
 }
 
 type CreateVersionInput struct {
-	Scope           Scope
-	PrincipalID     string
-	IndexID         indexmodel.IndexID
-	VersionID       indexmodel.IndexVersionID
-	Membership      indexmodel.MembershipDefinition
-	Partitioning    indexmodel.PartitionDefinition
-	EmbeddingTypeID string
-	IndexETag       string
-	IdempotencyKey  string
+	Scope               Scope
+	PrincipalID         string
+	IndexID             indexmodel.IndexID
+	VersionID           indexmodel.IndexVersionID
+	Membership          indexmodel.MembershipDefinition
+	Partitioning        indexmodel.PartitionDefinition
+	EmbeddingTypeID     string
+	PermittedAlgorithms []indexmodel.Algorithm
+	HNSW                *indexmodel.HNSWConstructionConfiguration
+	IndexETag           string
+	IdempotencyKey      string
 }
 
 type MutateVersionInput struct {

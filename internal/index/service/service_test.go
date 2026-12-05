@@ -112,6 +112,26 @@ type fixedClock struct{ now time.Time }
 
 func (f fixedClock) Now() time.Time { return f.now }
 
+func TestResolveVectorAlgorithmsDefaultsAndValidatesHNSW(t *testing.T) {
+	algorithms, configuration, err := resolveVectorAlgorithms(nil, nil)
+	if err != nil || len(algorithms) != 1 || algorithms[0] != indexmodel.AlgorithmFlat || configuration != nil {
+		t.Fatalf("Flat defaults = %v %+v error=%v", algorithms, configuration, err)
+	}
+	algorithms, configuration, err = resolveVectorAlgorithms([]indexmodel.Algorithm{indexmodel.AlgorithmHNSW, indexmodel.AlgorithmFlat, indexmodel.AlgorithmHNSW}, &indexmodel.HNSWConstructionConfiguration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(algorithms) != 2 || algorithms[0] != indexmodel.AlgorithmFlat || algorithms[1] != indexmodel.AlgorithmHNSW || configuration == nil || configuration.MaximumConnections != indexmodel.HNSWDefaultMaximumConnections || configuration.ConstructionEffort != indexmodel.HNSWDefaultConstructionEffort {
+		t.Fatalf("HNSW defaults = %v %+v", algorithms, configuration)
+	}
+	if _, _, err := resolveVectorAlgorithms([]indexmodel.Algorithm{indexmodel.AlgorithmHNSW}, &indexmodel.HNSWConstructionConfiguration{MaximumConnections: 64, ConstructionEffort: 32}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("invalid HNSW error = %v", err)
+	}
+	if _, _, err := resolveVectorAlgorithms([]indexmodel.Algorithm{indexmodel.AlgorithmFlat}, &indexmodel.HNSWConstructionConfiguration{}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("unpermitted HNSW error = %v", err)
+	}
+}
+
 func TestIndexCatalogLifecycleReplayAndHistoricalReads(t *testing.T) {
 	ctx := context.Background()
 	domainID := uuid.New()
