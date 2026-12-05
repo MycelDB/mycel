@@ -331,9 +331,9 @@ func newPhaseFQueryCluster(t *testing.T) *phaseFQueryCluster {
 	}
 	for _, n := range cluster.nodes {
 		n.forwarding = clusterbackend.NewForwardingConnPool(clusterbackend.Client{}, addrs)
-		n.graphs.EnableExperimentalRaftNetworking(n.id, addrs, "")
+		n.graphs.EnableExperimentalRaftNetworking(n.id, addrs, clusterbackend.Client{})
 		n.graphs.SetForwardingConnPool(n.forwarding)
-		n.router = NewBackendClientRequestRouter(testForwardingClusterID("phase-f4"), n.id, addrs, "")
+		n.router = NewBackendClientRequestRouter(testForwardingClusterID("phase-f4"), n.id, addrs, clusterbackend.Client{})
 		n.router.Client = n.router.Client.WithForwardingConnPool(n.forwarding)
 		n.sessionsAPI.WithClientRequestRouter(n.router)
 		n.transactionsAPI.WithClientRequestRouter(n.router)

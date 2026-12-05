@@ -235,9 +235,9 @@ func TestQuiesceStreamInterceptorRejectsQuiescedRequest(t *testing.T) {
 		t.Fatalf("Quiesce() error = %v", err)
 	}
 	defer lease.Release(context.Background())
-	interceptor := quiesceStreamInterceptor(gate, nil, nil)
+	interceptor := quiesceStreamInterceptor(gate, defaultQuiesceExemptMethods(), defaultQuiesceReadOnlyMethods())
 	called := false
-	err = interceptor("srv", testServerStream{}, &grpc.StreamServerInfo{FullMethod: "/svc/Stream"}, func(srv any, stream grpc.ServerStream) error {
+	err = interceptor("srv", testServerStream{}, &grpc.StreamServerInfo{FullMethod: clusterpb.ClusterBackendService_ForwardCreateBlobNode_FullMethodName}, func(srv any, stream grpc.ServerStream) error {
 		called = true
 		return nil
 	})

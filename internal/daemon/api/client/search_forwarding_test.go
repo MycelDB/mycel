@@ -56,7 +56,7 @@ func TestStatelessSearchDoesNotFallBackWhenRemoteForwardingIsUnavailable(t *test
 		router ClientRequestRouter
 	}{
 		{"missing router", nil},
-		{"disabled router", NewBackendClientRequestRouter(nil, 1, nil, "")},
+		{"disabled router", NewBackendClientRequestRouter(nil, 1, nil, clusterbackend.Client{})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newSearchPaginationFixture(1)
@@ -98,7 +98,7 @@ func TestStatelessSearchAndStatusForwardOverBackendWireAndReauthorizePrincipal(t
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(); _ = listener.Close(); <-done })
-	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), 1, []string{"local", "bufnet"}, "test-cluster-token")
+	router := NewBackendClientRequestRouter(testForwardingClusterID("cluster_a"), 1, []string{"local", "bufnet"}, clusterbackend.Client{AuthToken: "test-cluster-token"})
 	router.Client.DialOptions = []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }), grpc.WithTransportCredentials(insecure.NewCredentials())}
 	ingress := NewSearchService(fixture.lexical, spaces, fixture.graphs).WithGraphWriteRouteProvider(searchForwardRoute{}).WithClientRequestRouter(router)
 

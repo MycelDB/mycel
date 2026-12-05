@@ -17,6 +17,7 @@ import (
 
 	blobmodel "github.com/myceldb/mycel/internal/blob/model"
 	blobstorage "github.com/myceldb/mycel/internal/blob/storage"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/fsperm"
@@ -35,28 +36,29 @@ type usageDeltaApplier interface {
 }
 
 type Module struct {
-	mu                   sync.Mutex
-	dataDir              string
-	metaDir              string
-	stores               map[string]*blobstorage.Store
-	config               Config
-	s3Store              *s3PayloadStore
-	logger               *slog.Logger
-	refCounter           RefCounter
-	gate                 *quiesce.Gate
-	wal                  *wal.Manager
-	walProgress          wal.AppliedLSNStore
-	walWaiter            *wal.ApplyWaiter
-	encryption           *encryption.Service
-	writeAllowed         func() error
-	usageAccounting      usageDeltaApplier
-	raftGroups           *consensus.MultiGroup
-	raftPartitionCount   uint32
-	raftLocalNode        consensus.NodeID
-	raftNodeAddrs        []string
-	raftBackendAuthToken string
-	raftClusterID        string
-	raftAppliedCommands  map[string]struct{}
+	mu                  sync.Mutex
+	dataDir             string
+	metaDir             string
+	stores              map[string]*blobstorage.Store
+	config              Config
+	s3Store             *s3PayloadStore
+	logger              *slog.Logger
+	refCounter          RefCounter
+	gate                *quiesce.Gate
+	wal                 *wal.Manager
+	walProgress         wal.AppliedLSNStore
+	walWaiter           *wal.ApplyWaiter
+	encryption          *encryption.Service
+	writeAllowed        func() error
+	usageAccounting     usageDeltaApplier
+	raftGroups          *consensus.MultiGroup
+	raftPartitionCount  uint32
+	raftLocalNode       consensus.NodeID
+	raftNodeAddrs       []string
+	raftClusterID       string
+	raftAppliedCommands map[string]struct{}
+
+	raftBackendClient backend.Client
 }
 
 func NewModule(refCounter RefCounter, configs ...Config) *Module {

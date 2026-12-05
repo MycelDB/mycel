@@ -166,6 +166,9 @@ type ClusterConfig struct {
 	Name                           string
 	BackendAdvertiseAddr           string
 	BackendAuthToken               string
+	PeerTLSCAFile                  string
+	PeerTLSCertFile                string
+	PeerTLSKeyFile                 string
 	DiscoveryInterval              time.Duration
 	RaftNodeCount                  int
 	RaftPartitionCount             int
@@ -294,6 +297,9 @@ func LoadFromEnv() (Config, error) {
 			Name:                           strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_NAME")),
 			BackendAdvertiseAddr:           strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_BACKEND_ADVERTISE_ADDR")),
 			BackendAuthToken:               strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_BACKEND_AUTH_TOKEN")),
+			PeerTLSCAFile:                  strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_PEER_TLS_CA_FILE")),
+			PeerTLSCertFile:                strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_PEER_TLS_CERT_FILE")),
+			PeerTLSKeyFile:                 strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_PEER_TLS_KEY_FILE")),
 			DiscoveryInterval:              parseDurationEnv(os.Getenv("MYCELD_CLUSTER_DISCOVERY_INTERVAL"), DefaultClusterDiscoveryInterval),
 			RaftNodeCount:                  parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_NODE_COUNT"), DefaultClusterRaftNodeCount),
 			RaftPartitionCount:             parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_PARTITION_COUNT"), DefaultClusterRaftPartitionCount),
@@ -465,6 +471,24 @@ func (c Config) Validate() error {
 	}
 	if c.TLSRequireClientCert && strings.TrimSpace(c.TLSClientCAFile) == "" {
 		return fmt.Errorf("MYCELD_TLS_REQUIRE_CLIENT_CERT requires MYCELD_TLS_CLIENT_CA_FILE")
+	}
+	peerCASet := strings.TrimSpace(c.Cluster.PeerTLSCAFile) != ""
+	peerCertSet := strings.TrimSpace(c.Cluster.PeerTLSCertFile) != ""
+	peerKeySet := strings.TrimSpace(c.Cluster.PeerTLSKeyFile) != ""
+	if peerCertSet != peerKeySet {
+		return fmt.Errorf("MYCELD_CLUSTER_PEER_TLS_CERT_FILE and MYCELD_CLUSTER_PEER_TLS_KEY_FILE must be set together")
+	}
+	if peerCertSet && !peerCASet {
+		return fmt.Errorf("peer TLS client credentials require MYCELD_CLUSTER_PEER_TLS_CA_FILE")
+	}
+	if peerCASet && !certSet {
+		return fmt.Errorf("MYCELD_CLUSTER_PEER_TLS_CA_FILE requires TLS on the shared daemon listener")
+	}
+	if certSet && len(c.Cluster.RaftNodeAddrs) > 1 && !peerCASet {
+		return fmt.Errorf("TLS on a multi-node Raft listener requires MYCELD_CLUSTER_PEER_TLS_CA_FILE")
+	}
+	if peerCASet && c.TLSRequireClientCert && !peerCertSet {
+		return fmt.Errorf("peer TLS with required client certificates needs MYCELD_CLUSTER_PEER_TLS_CERT_FILE and MYCELD_CLUSTER_PEER_TLS_KEY_FILE")
 	}
 	if c.AccessTokenTTL < 0 {
 		return fmt.Errorf("MYCELD_ACCESS_TOKEN_TTL must be positive")

@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/routing"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -66,24 +67,25 @@ func hostRaftPartitionCount(host runtime.Host) uint32 {
 }
 
 type Module struct {
-	spaces               storespaces.Manager
-	domains              storedomains.Manager
-	authorizer           PrincipalAccessAuthorizer
-	dataDir              string
-	gate                 *quiesce.Gate
-	wal                  *wal.Manager
-	walProgress          wal.AppliedLSNStore
-	walWaiter            *wal.ApplyWaiter
-	writeAllowed         func() error
-	partitionExec        routing.PartitionExecutor
-	partitionCount       uint32
-	raftGroups           *consensus.MultiGroup
-	raftLocalNode        consensus.NodeID
-	raftMu               sync.Mutex
-	raftCreateByID       map[string]CreateSpaceResult
-	raftHashByID         map[string][]byte
-	raftNodeAddrs        []string
-	raftBackendAuthToken string
+	spaces         storespaces.Manager
+	domains        storedomains.Manager
+	authorizer     PrincipalAccessAuthorizer
+	dataDir        string
+	gate           *quiesce.Gate
+	wal            *wal.Manager
+	walProgress    wal.AppliedLSNStore
+	walWaiter      *wal.ApplyWaiter
+	writeAllowed   func() error
+	partitionExec  routing.PartitionExecutor
+	partitionCount uint32
+	raftGroups     *consensus.MultiGroup
+	raftLocalNode  consensus.NodeID
+	raftMu         sync.Mutex
+	raftCreateByID map[string]CreateSpaceResult
+	raftHashByID   map[string][]byte
+	raftNodeAddrs  []string
+
+	raftBackendClient backend.Client
 }
 
 func NewModule() *Module { return &Module{gate: quiesce.NewGate(ModuleName)} }

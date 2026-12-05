@@ -12,13 +12,14 @@ import (
 )
 
 type ForwardedClientHandler struct {
-	LocalNode    consensus.NodeID
-	Sessions     *SessionService
-	Transactions *TransactionService
-	Graphs       *GraphService
-	Queries      *QueryService
-	Search       *SearchService
-	Metadata     *MetadataCatalogService
+	LocalNode               consensus.NodeID
+	BlobForwardingClusterID func() string // authoritative admitted identity at request time
+	Sessions                *SessionService
+	Transactions            *TransactionService
+	Graphs                  *GraphService
+	Queries                 *QueryService
+	Search                  *SearchService
+	Metadata                *MetadataCatalogService
 }
 
 func (h ForwardedClientHandler) HandleForwardedClientRequest(ctx context.Context, req clusterbackend.ForwardedClientRequest) (clusterbackend.ForwardedClientResponse, error) {
