@@ -1,11 +1,12 @@
 {
   "schema_version": 1,
   "phase": 6,
-  "classification": "controlled-development-gate-attempt",
+  "classification": "controlled-clean-source-gate-attempt",
   "qualification_status": "failed",
   "failure_gate": "minimum recall@10 0.95",
-  "source_revision_base": "02d93712ac2832f3f4444b5b35936422edf0a721",
-  "source_tree_clean": false,
+  "benchmark_source_revision": "8134a3c8b8e33199cbe64db1998f4c48f065b7a4",
+  "source_tree_clean": true,
+  "output_sha256": "sha256:10f420f4543bae504ce8cadaf0989d29da1447934679f737a0a820a66e371037",
   "environment": {
     "goos": "darwin",
     "goarch": "arm64",
@@ -24,27 +25,35 @@
   "configuration": {
     "maximum_connections": 16,
     "construction_effort": 200,
-    "search_effort": 200,
+    "search_effort_gate": 200,
+    "maximum_diagnostic_search_effort": 4096,
     "top_k": 10,
     "recall_queries": 5,
     "ann_samples": 100,
     "exact_samples": 5
   },
   "measurement": {
-    "dataset_generation_nanoseconds": 1512785959,
-    "build_nanoseconds": 3481078707375,
-    "write_nanoseconds": 1302172090167,
-    "build_total_allocated_bytes": 195768010336,
-    "build_heap_delta_bytes": 6361075752,
-    "build_sys_delta_bytes": 9844381520,
+    "dataset_generation_nanoseconds": 1597775792,
+    "build_nanoseconds": 3584550037958,
+    "write_nanoseconds": 1601642195000,
+    "build_total_allocated_bytes": 195763699360,
+    "build_heap_delta_bytes": 6688263424,
+    "build_sys_delta_bytes": 9854101344,
     "artifact_bytes": 3164526701,
-    "ann_p50_nanoseconds": 2687541,
-    "ann_p95_nanoseconds": 2861041,
-    "exact_scan_p50_nanoseconds": 603589917,
-    "exact_scan_p95_nanoseconds": 610533584,
-    "recall_at_10": 0.0,
-    "recall_matches": 0,
-    "recall_denominator": 50
+    "ann_p50_nanoseconds": 2664917,
+    "ann_p95_nanoseconds": 3168500,
+    "exact_scan_p50_nanoseconds": 595769709,
+    "exact_scan_p95_nanoseconds": 604995375,
+    "recall_at_10_search_effort_200": 0.0,
+    "recall_denominator": 50,
+    "recall_matches_by_search_effort": {
+      "200": 0,
+      "400": 0,
+      "800": 0,
+      "1600": 1,
+      "3200": 3,
+      "4096": 3
+    }
   },
   "diagnostic_100000_vectors": {
     "dimensions": 768,
@@ -62,6 +71,6 @@
     "production_adaptive_defaults_enabled": false,
     "candidate_promotion_entry_count": 25000,
     "candidate_demotion_entry_count": 10000,
-    "required_follow_up": "Improve large high-dimensional graph quality and rerun from a clean committed source tree before Phase 6 exit approval."
+    "required_follow_up": "Improve large high-dimensional graph quality and bounded construction, then rerun from a clean committed source tree before Phase 6 exit approval."
   }
 }
