@@ -97,6 +97,11 @@ func (configuration Configuration) Normalized() Configuration {
 	return configuration
 }
 
+func (configuration Configuration) MaximumBaseConnections() uint32 {
+	configuration = configuration.Normalized()
+	return configuration.MaximumConnections * 2
+}
+
 func (configuration Configuration) Validate() error {
 	configuration = configuration.Normalized()
 	if configuration.Dimensions == 0 || configuration.Dimensions > MaximumDimensions {

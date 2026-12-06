@@ -21,13 +21,21 @@ import (
 )
 
 const (
-	FormatVersion      = uint32(1)
-	FormatName         = "MYCLHNW1"
-	fixedHeaderLength  = 176
-	identityLength     = 16
-	MaximumHeaderBytes = 64 << 10
-	MaximumEntries     = 16_000_000
-	MaximumFileBytes   = uint64(8 << 30)
+	LegacyFormatVersion = uint32(1)
+	FormatVersion       = uint32(2)
+	FormatName          = "MYCLHNW1"
+	fixedHeaderLength   = 176
+	identityLength      = 16
+	MaximumHeaderBytes  = 64 << 10
+	MaximumEntries      = 16_000_000
+	MaximumSegments     = 1_000_000
+	MaximumFileBytes    = uint64(8 << 30)
+)
+
+type NavigationMode string
+
+const (
+	NavigationModeDirectMetric NavigationMode = "DIRECT_METRIC"
 )
 
 var (
@@ -56,11 +64,22 @@ type Header struct {
 	Dimensions               uint32                               `json:"dimensions"`
 	Metric                   indexmodel.Metric                    `json:"metric"`
 	MaximumConnections       uint32                               `json:"maximum_connections"`
+	MaximumBaseConnections   uint32                               `json:"maximum_base_connections,omitempty"`
 	ConstructionEffort       uint32                               `json:"construction_effort"`
+	NavigationMode           NavigationMode                       `json:"navigation_mode,omitempty"`
+	SegmentID                string                               `json:"segment_id,omitempty"`
+	SegmentOrdinal           uint32                               `json:"segment_ordinal,omitempty"`
+	SegmentCount             uint32                               `json:"segment_count,omitempty"`
 	EntryPoint               uint32                               `json:"entry_point"`
 	MaximumLevel             uint8                                `json:"maximum_level"`
 	EntryCount               uint64                               `json:"entry_count"`
 	CreateTime               time.Time                            `json:"create_time"`
+}
+
+type WriteOptions struct {
+	NavigationMode NavigationMode
+	SegmentOrdinal uint32
+	SegmentCount   uint32
 }
 
 type Metadata struct {
@@ -87,14 +106,38 @@ type persistedNode struct {
 	neighbors [][]uint32
 }
 
+func StableSegmentID(generationID indexmodel.IndexGenerationID, ordinal, count uint32) string {
+	generation, err := uuid.Parse(string(generationID))
+	if err != nil || generation == uuid.Nil || count == 0 || ordinal >= count {
+		return ""
+	}
+	identity := fmt.Sprintf("hnsw-segment/%d/%d", ordinal, count)
+	return uuid.NewSHA1(generation, []byte(identity)).String()
+}
+
 func WriteFile(ctx context.Context, path string, header Header, graph *Graph) (Metadata, error) {
+	return WriteSegmentFile(ctx, path, header, graph, WriteOptions{})
+}
+
+func WriteSegmentFile(ctx context.Context, path string, header Header, graph *Graph, options WriteOptions) (Metadata, error) {
+	return writeFileVersion(ctx, path, header, graph, FormatVersion, options)
+}
+
+// WriteLegacyFileV1 exists only for compatibility fixtures and controlled
+// migration validation. New physical generations must use WriteFile or
+// WriteSegmentFile.
+func WriteLegacyFileV1(ctx context.Context, path string, header Header, graph *Graph) (Metadata, error) {
+	return writeFileVersion(ctx, path, header, graph, LegacyFormatVersion, WriteOptions{})
+}
+
+func writeFileVersion(ctx context.Context, path string, header Header, graph *Graph, version uint32, options WriteOptions) (Metadata, error) {
 	if err := ctx.Err(); err != nil {
 		return Metadata{}, err
 	}
 	if graph == nil {
 		return Metadata{}, errors.New("hnsw: graph is required")
 	}
-	header.Version = FormatVersion
+	header.Version = version
 	header.Algorithm = indexmodel.AlgorithmHNSW
 	header.Dimensions = graph.configuration.Dimensions
 	header.Metric = graph.configuration.Metric
@@ -103,6 +146,28 @@ func WriteFile(ctx context.Context, path string, header Header, graph *Graph) (M
 	header.EntryCount = uint64(len(graph.nodes))
 	header.EntryPoint = graph.entryPoint
 	header.MaximumLevel = graph.maximumLevel
+	switch version {
+	case LegacyFormatVersion:
+		header.MaximumBaseConnections = 0
+		header.NavigationMode = ""
+		header.SegmentID = ""
+		header.SegmentOrdinal = 0
+		header.SegmentCount = 0
+	case FormatVersion:
+		if options.NavigationMode == "" {
+			options.NavigationMode = NavigationModeDirectMetric
+		}
+		if options.SegmentCount == 0 {
+			options.SegmentCount = 1
+		}
+		header.MaximumBaseConnections = graph.configuration.MaximumBaseConnections()
+		header.NavigationMode = options.NavigationMode
+		header.SegmentOrdinal = options.SegmentOrdinal
+		header.SegmentCount = options.SegmentCount
+		header.SegmentID = StableSegmentID(header.GenerationID, options.SegmentOrdinal, options.SegmentCount)
+	default:
+		return Metadata{}, fmt.Errorf("%w: version %d", ErrUnsupported, version)
+	}
 	if err := header.Validate(); err != nil {
 		return Metadata{}, err
 	}
@@ -145,7 +210,7 @@ func WriteFile(ctx context.Context, path string, header Header, graph *Graph) (M
 	}
 	prefix := make([]byte, fixedHeaderLength)
 	copy(prefix[:8], formatMagic[:])
-	binary.LittleEndian.PutUint32(prefix[8:12], FormatVersion)
+	binary.LittleEndian.PutUint32(prefix[8:12], version)
 	binary.LittleEndian.PutUint32(prefix[12:16], uint32(len(headerPayload)))
 	binary.LittleEndian.PutUint64(prefix[16:24], uint64(len(graph.nodes)))
 	binary.LittleEndian.PutUint64(prefix[24:32], idsLength)
@@ -284,8 +349,15 @@ func (header Header) Configuration() Configuration {
 	return Configuration{Dimensions: header.Dimensions, Metric: header.Metric, MaximumConnections: header.MaximumConnections, ConstructionEffort: header.ConstructionEffort}
 }
 
+func (header Header) degreeLimit(level int) uint32 {
+	if level == 0 && header.Version >= FormatVersion {
+		return header.MaximumBaseConnections
+	}
+	return header.MaximumConnections
+}
+
 func (header Header) Validate() error {
-	if header.Version != FormatVersion {
+	if header.Version != LegacyFormatVersion && header.Version != FormatVersion {
 		return fmt.Errorf("%w: version %d", ErrUnsupported, header.Version)
 	}
 	if _, err := uuid.Parse(string(header.GenerationID)); err != nil {
@@ -316,6 +388,22 @@ func (header Header) Validate() error {
 	if err := header.Configuration().Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidFormat, err)
 	}
+	switch header.Version {
+	case LegacyFormatVersion:
+		if header.MaximumBaseConnections != 0 || header.NavigationMode != "" || header.SegmentID != "" || header.SegmentOrdinal != 0 || header.SegmentCount != 0 {
+			return fmt.Errorf("%w: legacy header contains version-2 topology", ErrInvalidFormat)
+		}
+	case FormatVersion:
+		if header.MaximumBaseConnections != header.Configuration().MaximumBaseConnections() {
+			return fmt.Errorf("%w: level-zero connection bound", ErrInvalidFormat)
+		}
+		if header.NavigationMode != NavigationModeDirectMetric {
+			return fmt.Errorf("%w: navigation mode %q", ErrUnsupported, header.NavigationMode)
+		}
+		if header.SegmentCount == 0 || header.SegmentCount > MaximumSegments || header.SegmentOrdinal >= header.SegmentCount || header.SegmentID != StableSegmentID(header.GenerationID, header.SegmentOrdinal, header.SegmentCount) {
+			return fmt.Errorf("%w: segment identity", ErrInvalidFormat)
+		}
+	}
 	if header.EntryCount > MaximumEntries || header.MaximumLevel > maximumLevel || header.CreateTime.IsZero() {
 		return fmt.Errorf("%w: entry count, level or create time", ErrInvalidFormat)
 	}
@@ -344,7 +432,8 @@ func validateOpenFile(ctx context.Context, file *os.File) (*Reader, Metadata, er
 	if !bytes.Equal(prefix[:8], formatMagic[:]) {
 		return nil, Metadata{}, fmt.Errorf("%w: magic", ErrInvalidFormat)
 	}
-	if version := binary.LittleEndian.Uint32(prefix[8:12]); version != FormatVersion {
+	version := binary.LittleEndian.Uint32(prefix[8:12])
+	if version != LegacyFormatVersion && version != FormatVersion {
 		return nil, Metadata{}, fmt.Errorf("%w: version %d", ErrUnsupported, version)
 	}
 	headerLength := uint64(binary.LittleEndian.Uint32(prefix[12:16]))
@@ -383,6 +472,9 @@ func validateOpenFile(ctx context.Context, file *os.File) (*Reader, Metadata, er
 	if err := header.Validate(); err != nil {
 		return nil, Metadata{}, err
 	}
+	if header.Version != version {
+		return nil, Metadata{}, fmt.Errorf("%w: prefix/header version mismatch", ErrInvalidFormat)
+	}
 	if header.EntryCount != entryCount {
 		return nil, Metadata{}, fmt.Errorf("%w: entry count mismatch", ErrInvalidFormat)
 	}
@@ -390,7 +482,15 @@ func validateOpenFile(ctx context.Context, file *os.File) (*Reader, Metadata, er
 	if !ok || vectorsLength != expectedVectorsLength {
 		return nil, Metadata{}, fmt.Errorf("%w: vector section length", ErrInvalidFormat)
 	}
-	maximumGraphLength, ok := multiplyUint64(entryCount, 4+uint64(header.MaximumLevel+1)*(4+uint64(header.MaximumConnections)*4))
+	perEntryGraphLength := uint64(4 + 4 + header.degreeLimit(0)*4)
+	if header.MaximumLevel != 0 {
+		upperLength, upperOK := multiplyUint64(uint64(header.MaximumLevel), 4+uint64(header.MaximumConnections)*4)
+		if !upperOK || math.MaxUint64-perEntryGraphLength < upperLength {
+			return nil, Metadata{}, fmt.Errorf("%w: graph section length overflow", ErrInvalidFormat)
+		}
+		perEntryGraphLength += upperLength
+	}
+	maximumGraphLength, ok := multiplyUint64(entryCount, perEntryGraphLength)
 	if !ok || graphLength > maximumGraphLength {
 		return nil, Metadata{}, fmt.Errorf("%w: graph section length", ErrInvalidFormat)
 	}
@@ -569,7 +669,7 @@ func readGraph(ctx context.Context, reader io.Reader, ids []uuid.UUID, header He
 				return nil, err
 			}
 			degree := binary.LittleEndian.Uint16(raw[:2])
-			if raw[2] != 0 || raw[3] != 0 || uint32(degree) > header.MaximumConnections {
+			if raw[2] != 0 || raw[3] != 0 || uint32(degree) > header.degreeLimit(level) {
 				return nil, fmt.Errorf("%w: node degree encoding", ErrInvalidFormat)
 			}
 			neighbors := make([]uint32, degree)
@@ -615,7 +715,7 @@ func validateGraphForWrite(graph *Graph, header Header) error {
 		}
 		nodes[index] = persistedNode{id: value.id, level: value.level, neighbors: make([][]uint32, len(value.neighbors))}
 		for level, neighbors := range value.neighbors {
-			if len(neighbors) > int(graph.configuration.MaximumConnections) {
+			if len(neighbors) > int(header.degreeLimit(level)) {
 				return fmt.Errorf("%w: node %d level %d degree", ErrInvalidFormat, index, level)
 			}
 			nodes[index].neighbors[level] = append([]uint32(nil), neighbors...)
@@ -641,7 +741,7 @@ func validateTopology(nodes []persistedNode, header Header) error {
 			return fmt.Errorf("%w: node %d level count", ErrInvalidFormat, index)
 		}
 		for level, neighbors := range node.neighbors {
-			if len(neighbors) > int(header.MaximumConnections) {
+			if len(neighbors) > int(header.degreeLimit(level)) {
 				return fmt.Errorf("%w: node %d level %d degree", ErrInvalidFormat, index, level)
 			}
 			for neighborIndex, neighbor := range neighbors {
