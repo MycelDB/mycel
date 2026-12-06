@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: Proposed — required corrective tranche before Phase 6 exit
+Status: In progress — Tranche 6H.1 benchmark contract and ground truth implemented; clean-source qualification pending
 
 Prepared: 2026-12-06
 
@@ -354,12 +354,20 @@ No adaptive default is enabled until:
 
 ### 6H.1 Benchmark contract and ground truth
 
-- Freeze versioned representative and stress manifests.
-- Increase release recall queries to at least 100.
-- Commit exact Top-K identifiers/digests and validate the bounded Top-K helper
-  against exhaustive scoring.
-- Add clean-source, hardware, memory, timeout and redaction preflight.
-- Preserve the existing failed result as historical evidence.
+Implementation state: complete; clean-source Lab qualification pending.
+
+- Versioned random-inner-product stress, normalized-manifold representative and
+  clustered-semantic representative manifests are frozen at tuning and release
+  scales.
+- Every release manifest uses 100 fixed queries and exact Top-100 ground truth
+  across 100%, 10%, 1% and 0.1% deterministic filter selectivity.
+- Exact identifiers, dataset digests, ground-truth file digests and exact Top-K
+  digests are committed. The bounded heap helper is checked against exhaustive
+  sorting for every generator family.
+- The controlled tuning runner records clean-source revision, hardware, memory,
+  disk, timeout, build, artifact, latency, candidates, truncation and recall
+  evidence. Mycel Lab supplies bounded output, path redaction and report digests.
+- The existing failed million-vector result remains historical evidence.
 
 Exit: manifests and exact ground truth are independently reproducible, and the
 100,000-vector tuning runner reports complete bounded evidence.
