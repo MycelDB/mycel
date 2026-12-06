@@ -134,6 +134,7 @@ func Build(entries []Entry, configuration Configuration) (*Graph, error) {
 			return nil, err
 		}
 	}
+	graph.ensureLevelZeroReachability()
 	return graph, nil
 }
 
@@ -224,6 +225,52 @@ func (g *Graph) insert(entry canonicalEntry) error {
 		g.maximumLevel = level
 	}
 	return nil
+}
+
+func (g *Graph) ensureLevelZeroReachability() {
+	if len(g.nodes) < 2 {
+		return
+	}
+	order := make([]uint32, 0, len(g.nodes))
+	order = append(order, g.entryPoint)
+	for index := range g.nodes {
+		candidate := uint32(index)
+		if candidate != g.entryPoint {
+			order = append(order, candidate)
+		}
+	}
+	for index := 0; index+1 < len(order); index++ {
+		g.connectRequired(order[index], order[index+1], 0)
+	}
+}
+
+func (g *Graph) connectRequired(nodeIndex, requiredNeighbor uint32, level int) {
+	neighbors := g.nodes[nodeIndex].neighbors[level]
+	for _, candidate := range neighbors {
+		if candidate == requiredNeighbor {
+			return
+		}
+	}
+	scores := make([]scoredNode, 0, len(neighbors))
+	for _, candidate := range neighbors {
+		if candidate == nodeIndex || candidate == requiredNeighbor {
+			continue
+		}
+		scores = append(scores, scoredNode{index: candidate, score: vectorScore(g.configuration.Metric, g.nodes[nodeIndex].vector, g.nodes[candidate].vector)})
+	}
+	sortScoredNodes(scores)
+	keep := int(g.configuration.MaximumConnections) - 1
+	if len(scores) > keep {
+		scores = scores[:keep]
+	}
+	g.nodes[nodeIndex].neighbors[level] = g.nodes[nodeIndex].neighbors[level][:0]
+	for _, candidate := range scores {
+		g.nodes[nodeIndex].neighbors[level] = append(g.nodes[nodeIndex].neighbors[level], candidate.index)
+	}
+	g.nodes[nodeIndex].neighbors[level] = append(g.nodes[nodeIndex].neighbors[level], requiredNeighbor)
+	sort.Slice(g.nodes[nodeIndex].neighbors[level], func(left, right int) bool {
+		return g.nodes[nodeIndex].neighbors[level][left] < g.nodes[nodeIndex].neighbors[level][right]
+	})
 }
 
 func (g *Graph) connectAndPrune(nodeIndex, neighborIndex uint32, level int) {

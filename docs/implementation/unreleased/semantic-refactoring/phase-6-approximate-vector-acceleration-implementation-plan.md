@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6E complete; Tranches 6F and 6G underway
+Status: In progress — Tranches 6A through 6G complete; Tranche 6H underway
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -84,8 +84,10 @@ approval-bound.
 - Tranche 6D supports explicit HNSW-only builds and injected adaptive Flat/HNSW
   policy with hysteresis, replacement rollback, predecessor retention, leader
   fencing, promoted-replica HNSW rebuild and a 512 MiB build-memory fence.
-  Benchmark-derived production thresholds and larger bounded construction remain
-  outstanding, so production adaptive switching is not enabled by default.
+  The initial benchmark-derived 25,000-entry promotion and 10,000-entry demotion
+  thresholds are recorded in `baselines/phase6-development-arm64.json` and are
+  enabled as replica-local defaults. Cross-architecture release qualification and
+  larger bounded construction remain outstanding.
 - Tranche 6E is complete in the daemon: `APPROXIMATE` and `AUTO` resolve against
   serving generations, ANN discovery expands under execution-local effort,
   every candidate is authoritatively reranked, Flat and pending exact coverage
@@ -146,16 +148,18 @@ approval-bound.
   will add an additive public configuration message before daemon construction
   behavior is enabled.
 - Initial accepted ranges are: maximum connections `M` 4–64 and construction
-  effort `efConstruction` 16–4,096, with provisional defaults 16 and 200.
-  Defaults remain provisional until the controlled benchmark tranche records
-  recall, latency, memory and storage evidence.
+  effort `efConstruction` 16–4,096, with defaults 16 and 200. The committed
+  reference recall gate and controlled ARM64 development baseline record recall,
+  latency, allocation and storage evidence for these initial defaults.
 - Query search effort is runtime tuning, bounded by execution budgets and not an
   index-version fingerprint. Adaptive expansion starts from a bounded effort and
   grows geometrically until enough authorized eligible candidates are found or
   the candidate/deadline budget is exhausted.
 - Adaptive Flat/HNSW thresholds are local runtime policy, not logical index
   structure. Promotion and demotion create a new generation and use hysteresis.
-  No numeric threshold is accepted until benchmark evidence is recorded.
+  The initial accepted source baseline promotes at 25,000 entries and demotes at
+  10,000 entries; later controlled platform evidence may change local policy
+  without changing an immutable logical index version.
 
 ### Coverage and recovery
 

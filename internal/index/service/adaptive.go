@@ -7,12 +7,21 @@ import (
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 )
 
+const (
+	DefaultAdaptivePromotionEntryCount uint64 = 25_000
+	DefaultAdaptiveDemotionEntryCount  uint64 = 10_000
+)
+
 // AdaptiveGenerationPolicy controls replica-local physical algorithm changes.
 // Thresholds are operational policy, not immutable index-version structure.
 // Demotion must remain below promotion to provide hysteresis.
 type AdaptiveGenerationPolicy struct {
 	PromotionEntryCount uint64
 	DemotionEntryCount  uint64
+}
+
+func DefaultAdaptiveGenerationPolicy() AdaptiveGenerationPolicy {
+	return AdaptiveGenerationPolicy{PromotionEntryCount: DefaultAdaptivePromotionEntryCount, DemotionEntryCount: DefaultAdaptiveDemotionEntryCount}
 }
 
 func (policy AdaptiveGenerationPolicy) Validate() error {

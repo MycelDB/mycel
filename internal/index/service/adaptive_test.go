@@ -6,6 +6,16 @@ import (
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 )
 
+func TestDefaultAdaptiveGenerationPolicyUsesRecordedBenchmarkThresholds(t *testing.T) {
+	policy := DefaultAdaptiveGenerationPolicy()
+	if policy.PromotionEntryCount != 25_000 || policy.DemotionEntryCount != 10_000 {
+		t.Fatalf("default adaptive policy = %+v", policy)
+	}
+	if err := policy.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAdaptiveGenerationPolicyUsesHysteresis(t *testing.T) {
 	policy := AdaptiveGenerationPolicy{PromotionEntryCount: 10_000, DemotionEntryCount: 6_000}
 	permitted := []indexmodel.Algorithm{indexmodel.AlgorithmFlat, indexmodel.AlgorithmHNSW}
