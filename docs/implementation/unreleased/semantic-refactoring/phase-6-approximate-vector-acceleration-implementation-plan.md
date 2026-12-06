@@ -4,6 +4,8 @@ Status: In progress — Tranches 6A through 6G complete; Tranche 6H blocked on t
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
+Corrective tranche: [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
+
 ## Outcome and boundaries
 
 Phase 6 adds replica-local HNSW acceleration and adaptive Flat/HNSW physical
