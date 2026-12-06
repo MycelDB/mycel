@@ -33,7 +33,7 @@ reopen Gates 1–12.
 | Phase 3F SDK, Console and Lab clients | Qualified | [`phase-3f-exit-qualification.md`](phase-3f-exit-qualification.md) records Go/Rust lifecycle and opaque-evidence helpers, complete Console replacement controls, write-only credential safety, four clean-source Lab scenarios and cross-repository client validation |
 | Phase 4 embedding sets and authoritative vector storage | Approved | [`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md) and [`phase-4-exit-review.md`](phase-4-exit-review.md) record the additive APIs, exact Float32 authority, transaction-integrated vector storage, lifecycle/publication services, bounded recovery, managed generation, SDK, Console and clean-source Lab evidence |
 | Phase 5 unified index catalog and exact vector retrieval | Approved | [`phase-5-unified-index-exact-retrieval-implementation-plan.md`](phase-5-unified-index-exact-retrieval-implementation-plan.md) and [`phase-5-exit-review.md`](phase-5-exit-review.md) record the authoritative index/security-population catalog, crash-safe replica-local Flat storage, leader-fenced online build/catch-up/readiness/activation recovery, exact snapshot/security-bound retrieval with independent coverage policies, managed query embeddings and continuations, complete daemon/SDK/Console surfaces, controlled exact benchmarks and four clean-source Lab scenarios |
-| Phase 6 approximate vector acceleration | In progress — Tranche 6A | [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md) fixes the HNSW authority, security, persistence, adaptive-generation, authoritative-reranking, coverage and benchmark boundaries before production approximate execution is enabled |
+| Phase 6 approximate vector acceleration | In progress — large-dataset recall gate failed | [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md), [`baselines/phase6-development-arm64.json`](baselines/phase6-development-arm64.json) and [`baselines/phase6-million-vector-arm64-attempt.json`](baselines/phase6-million-vector-arm64-attempt.json) record the published HNSW/retrieval/client work, small-scale crossover candidate and failed 1,000,000-vector recall gate; production adaptive defaults and Phase 6 exit remain disabled |
 
 ## Baseline rules
 
@@ -60,8 +60,9 @@ Phase 2 is complete under
 [`phase-2-exit-review.md`](phase-2-exit-review.md). Phase 3 is approved under
 [`phase-3-exit-review.md`](phase-3-exit-review.md). Phase 4 is approved under
 [`phase-4-exit-review.md`](phase-4-exit-review.md), with its tranche record in
-[`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md). Phase 5 is in progress under
-[`phase-5-unified-index-exact-retrieval-implementation-plan.md`](phase-5-unified-index-exact-retrieval-implementation-plan.md).
+[`phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md`](phase-4-embedding-sets-authoritative-vector-storage-implementation-plan.md). Phase 5 is approved under
+[`phase-5-exit-review.md`](phase-5-exit-review.md), and Phase 6 remains in progress under
+[`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md).
 The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting

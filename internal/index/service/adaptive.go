@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	DefaultAdaptivePromotionEntryCount uint64 = 25_000
-	DefaultAdaptiveDemotionEntryCount  uint64 = 10_000
+	BenchmarkCandidateAdaptivePromotionEntryCount uint64 = 25_000
+	BenchmarkCandidateAdaptiveDemotionEntryCount  uint64 = 10_000
 )
 
 // AdaptiveGenerationPolicy controls replica-local physical algorithm changes.
@@ -20,8 +20,11 @@ type AdaptiveGenerationPolicy struct {
 	DemotionEntryCount  uint64
 }
 
-func DefaultAdaptiveGenerationPolicy() AdaptiveGenerationPolicy {
-	return AdaptiveGenerationPolicy{PromotionEntryCount: DefaultAdaptivePromotionEntryCount, DemotionEntryCount: DefaultAdaptiveDemotionEntryCount}
+// BenchmarkCandidateAdaptiveGenerationPolicy returns the current small-scale
+// crossover candidate. It must not be enabled as the daemon default until the
+// accepted large-dataset recall gate passes.
+func BenchmarkCandidateAdaptiveGenerationPolicy() AdaptiveGenerationPolicy {
+	return AdaptiveGenerationPolicy{PromotionEntryCount: BenchmarkCandidateAdaptivePromotionEntryCount, DemotionEntryCount: BenchmarkCandidateAdaptiveDemotionEntryCount}
 }
 
 func (policy AdaptiveGenerationPolicy) Validate() error {

@@ -6,10 +6,10 @@ import (
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 )
 
-func TestDefaultAdaptiveGenerationPolicyUsesRecordedBenchmarkThresholds(t *testing.T) {
-	policy := DefaultAdaptiveGenerationPolicy()
+func TestBenchmarkCandidateAdaptiveGenerationPolicyUsesRecordedSmallScaleThresholds(t *testing.T) {
+	policy := BenchmarkCandidateAdaptiveGenerationPolicy()
 	if policy.PromotionEntryCount != 25_000 || policy.DemotionEntryCount != 10_000 {
-		t.Fatalf("default adaptive policy = %+v", policy)
+		t.Fatalf("benchmark candidate adaptive policy = %+v", policy)
 	}
 	if err := policy.Validate(); err != nil {
 		t.Fatal(err)

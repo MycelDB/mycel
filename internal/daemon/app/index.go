@@ -114,8 +114,7 @@ func (s *phase5IndexServices) Init(ctx context.Context, host runtime.Host) runti
 	if s.maintenanceTarget != nil {
 		s.maintenanceTarget.SetStorageMaintenanceScheduler(maintenance)
 	}
-	adaptivePolicy := indexservice.DefaultAdaptiveGenerationPolicy()
-	s.worker = indexservice.NewBuildWorker(indexservice.BuildWorkerConfig{Enabled: true, AdaptivePolicy: &adaptivePolicy}, s.indexes, s.buildSource, s.projectionControl, s.buildScopes, storage, maintenance)
+	s.worker = indexservice.NewBuildWorker(indexservice.BuildWorkerConfig{Enabled: true}, s.indexes, s.buildSource, s.projectionControl, s.buildScopes, storage, maintenance)
 	if result := s.worker.Init(ctx, host); !result.OK {
 		return result
 	}

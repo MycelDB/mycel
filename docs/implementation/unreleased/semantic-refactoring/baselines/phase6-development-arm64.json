@@ -2,8 +2,10 @@
   "schema_version": 1,
   "phase": 6,
   "classification": "controlled-source-development-baseline",
-  "accepted_for": "initial replica-local adaptive hysteresis",
+  "accepted_for": "small-scale adaptive crossover candidate",
   "not_accepted_for": [
+    "production adaptive defaults",
+    "large-dataset ANN qualification",
     "cross-architecture release qualification",
     "destructive failover qualification",
     "caller-visible recall promises"
@@ -46,7 +48,7 @@
       "exact_scan_p95_nanoseconds": 745041
     }
   ],
-  "accepted_policy": {
+  "candidate_policy": {
     "promotion_entry_count": 25000,
     "demotion_entry_count": 10000,
     "hysteresis": true,

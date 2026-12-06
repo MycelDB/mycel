@@ -30,6 +30,27 @@ func TestConfigurationDefaultsAndBounds(t *testing.T) {
 	}
 }
 
+func TestDeterministicLevelUsesMaximumConnectionDistribution(t *testing.T) {
+	configuration := DefaultConfiguration(8, indexmodel.MetricInnerProduct)
+	var levelOne, levelTwo int
+	for index := 0; index < 10_000; index++ {
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("ann-level-%08d", index)))
+		level := deterministicLevel(id, configuration)
+		if level >= 1 {
+			levelOne++
+		}
+		if level >= 2 {
+			levelTwo++
+		}
+	}
+	if levelOne < 500 || levelOne > 750 {
+		t.Fatalf("level >= 1 population = %d; want approximately 10000/16", levelOne)
+	}
+	if levelTwo < 20 || levelTwo > 70 {
+		t.Fatalf("level >= 2 population = %d; want approximately 10000/256", levelTwo)
+	}
+}
+
 func TestBuildIsDeterministicAndRejectsDuplicateEntries(t *testing.T) {
 	entries := testEntries(128, 8, 17)
 	configuration := DefaultConfiguration(8, indexmodel.MetricInnerProduct)

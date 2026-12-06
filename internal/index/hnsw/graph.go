@@ -1,6 +1,7 @@
 package hnsw
 
 import (
+	"bytes"
 	"container/heap"
 	"crypto/sha256"
 	"encoding/binary"
@@ -176,7 +177,10 @@ func (g *Graph) Search(query []float32, options SearchOptions) (SearchResult, er
 func (g *Graph) insert(entry canonicalEntry) error {
 	level := deterministicLevel(entry.id, g.configuration)
 	newIndex := uint32(len(g.nodes))
-	newNode := node{id: entry.id, vector: append([]float32(nil), entry.vector...), level: level, neighbors: make([][]uint32, int(level)+1)}
+	// canonicalEntries already copied and validated the vector. Transfer that
+	// private copy into the node instead of retaining a second full-dimensional
+	// copy during large generation builds.
+	newNode := node{id: entry.id, vector: entry.vector, level: level, neighbors: make([][]uint32, int(level)+1)}
 	if len(g.nodes) == 0 {
 		g.nodes = append(g.nodes, newNode)
 		g.entryPoint = 0
@@ -512,7 +516,7 @@ func canonicalEntries(entries []Entry, configuration Configuration) ([]canonical
 		}
 		out = append(out, canonicalEntry{id: id, vector: append([]float32(nil), entry.Vector...)})
 	}
-	sort.Slice(out, func(left, right int) bool { return strings.Compare(out[left].id.String(), out[right].id.String()) < 0 })
+	sort.Slice(out, func(left, right int) bool { return bytes.Compare(out[left].id[:], out[right].id[:]) < 0 })
 	for index := 1; index < len(out); index++ {
 		if out[index-1].id == out[index].id {
 			return nil, fmt.Errorf("%w: %s", ErrDuplicateEntry, out[index].id)
@@ -573,14 +577,16 @@ func deterministicLevel(id uuid.UUID, configuration Configuration) uint8 {
 	binary.LittleEndian.PutUint32(raw[16:20], configuration.MaximumConnections)
 	binary.LittleEndian.PutUint32(raw[20:24], configuration.ConstructionEffort)
 	digest := sha256.Sum256(raw[:])
+	// HNSW's hierarchy uses an exponentially decreasing population. Bind the
+	// promotion probability to M so the expected population at level L is
+	// N/M^L. The previous fixed one-in-four promotion overpopulated upper layers
+	// for the default M=16 and collapsed large, high-dimensional recall.
+	value := binary.LittleEndian.Uint64(digest[:8])
+	divisor := uint64(configuration.MaximumConnections)
 	level := uint8(0)
-	for _, value := range digest {
-		for shift := uint(0); shift < 8 && level < maximumLevel; shift += 2 {
-			if value&(0x3<<shift) != 0 {
-				return level
-			}
-			level++
-		}
+	for level < maximumLevel && value%divisor == 0 {
+		level++
+		value /= divisor
 	}
 	return level
 }

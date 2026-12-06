@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G complete; Tranche 6H underway
+Status: In progress — Tranches 6A through 6G complete; Tranche 6H blocked on the large-dataset recall gate
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -84,10 +84,11 @@ approval-bound.
 - Tranche 6D supports explicit HNSW-only builds and injected adaptive Flat/HNSW
   policy with hysteresis, replacement rollback, predecessor retention, leader
   fencing, promoted-replica HNSW rebuild and a 512 MiB build-memory fence.
-  The initial benchmark-derived 25,000-entry promotion and 10,000-entry demotion
-  thresholds are recorded in `baselines/phase6-development-arm64.json` and are
-  enabled as replica-local defaults. Cross-architecture release qualification and
-  larger bounded construction remain outstanding.
+  The small-scale 25,000-entry promotion and 10,000-entry demotion crossover is
+  recorded in `baselines/phase6-development-arm64.json` as a candidate policy.
+  It is not enabled by default after the 1,000,000-vector, 768-dimensional run
+  failed the recall gate. Cross-architecture release qualification and larger
+  bounded construction remain outstanding.
 - Tranche 6E is complete in the daemon: `APPROXIMATE` and `AUTO` resolve against
   serving generations, ANN discovery expands under execution-local effort,
   every candidate is authoritatively reranked, Flat and pending exact coverage
@@ -98,8 +99,12 @@ approval-bound.
   keeps fine-grained populations on exact authorized-first paths, and has
   restart/promotion coverage. Controlled multi-node revocation and destructive
   recovery qualification remain outstanding.
-- Tranche 6G Go/Rust typed policy and HNSW construction helpers are implemented;
-  Console and Mycel Lab qualification remain outstanding.
+- Tranche 6G is complete: Go/Rust typed policy and HNSW construction helpers,
+  Console operability and four clean-source Mycel Lab scenarios are published.
+- Tranche 6H recorded the required ARM64 1,000,000-vector, 768-dimensional run in
+  `baselines/phase6-million-vector-arm64-attempt.json`. Latency passed, but
+  recall@10 was `0/50` at effort 200, so production adaptive defaults and Phase 6
+  exit approval remain disabled pending graph-quality work and a clean rerun.
 
 ## Fixed implementation decisions
 
@@ -111,7 +116,9 @@ approval-bound.
   adjacency needed for candidate discovery. Final thresholding, public scores,
   entity aggregation, tie-breaking and evidence always use authoritative vector
   bytes through `VectorRerank`.
-- `EXACT` never opens or traverses an HNSW artifact. `APPROXIMATE` never claims
+- `EXACT` never performs HNSW graph search or trusts HNSW-local scores. It may
+  enumerate the checksummed identity section for exact `INDEX_ONLY` coverage,
+  while authoritative storage supplies every score. `APPROXIMATE` never claims
   exact accuracy. Exact refinement of ANN candidates does not upgrade discovery
   accuracy to exact.
 
@@ -157,9 +164,10 @@ approval-bound.
   the candidate/deadline budget is exhausted.
 - Adaptive Flat/HNSW thresholds are local runtime policy, not logical index
   structure. Promotion and demotion create a new generation and use hysteresis.
-  The initial accepted source baseline promotes at 25,000 entries and demotes at
-  10,000 entries; later controlled platform evidence may change local policy
-  without changing an immutable logical index version.
+  The 25,000-entry promotion and 10,000-entry demotion values remain a recorded
+  small-scale candidate only. The daemon default stays disabled until the large
+  high-dimensional recall gate passes; later controlled platform evidence may
+  change local policy without changing an immutable logical index version.
 
 ### Coverage and recovery
 
