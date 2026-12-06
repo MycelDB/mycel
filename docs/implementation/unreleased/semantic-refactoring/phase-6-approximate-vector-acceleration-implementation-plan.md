@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A and 6B complete; Tranches 6C and 6D underway
+Status: In progress — Tranches 6A through 6E complete; Tranches 6F and 6G underway
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -76,19 +76,28 @@ approval-bound.
   reference manifest, exact Top-K digests and HNSW import boundary are committed.
 - Tranche 6B is complete: the additive immutable HNSW construction contract is
   published and generated Go/Rust bindings are synchronized.
-- Tranche 6C now has a deterministic bounded HNSW builder/searcher, hard
-  candidate ceilings, security-aware traversal exclusion, file-backed vector
-  search, the checksummed `MYCLHNW1` format, strict topology validation and
-  crash-safe algorithm-aware generation storage. Full controlled-runner
-  qualification remains outstanding.
-- Tranche 6D now supports explicit HNSW-only builds and injected adaptive
-  Flat/HNSW policy with hysteresis, replacement rollback, predecessor retention,
-  leader fencing and a 512 MiB build-memory fence. Benchmark-derived production
-  thresholds, large-dataset bounded construction and approximate retrieval
-  execution remain outstanding.
-- Approximate retrieval is still rejected explicitly; no public execution path
-  is advertised until Tranches 6E and 6F close authoritative reranking,
-  coverage, erasure and recovery gates.
+- Tranche 6C is complete in the daemon: deterministic bounded HNSW
+  construction/search, hard candidate ceilings, security-aware traversal,
+  file-backed vector search, the checksummed `MYCLHNW1` format, strict topology
+  validation, crash-safe algorithm-aware storage and legacy Flat reopen coverage
+  are committed.
+- Tranche 6D supports explicit HNSW-only builds and injected adaptive Flat/HNSW
+  policy with hysteresis, replacement rollback, predecessor retention, leader
+  fencing, promoted-replica HNSW rebuild and a 512 MiB build-memory fence.
+  Benchmark-derived production thresholds and larger bounded construction remain
+  outstanding, so production adaptive switching is not enabled by default.
+- Tranche 6E is complete in the daemon: `APPROXIMATE` and `AUTO` resolve against
+  serving generations, ANN discovery expands under execution-local effort,
+  every candidate is authoritatively reranked, Flat and pending exact coverage
+  combine with ANN for `SNAPSHOT_COMPLETE`, and requested/achieved accuracy is
+  reported independently.
+- Tranche 6F now fences corrupt active artifacts, rechecks security immediately
+  before traversal and publication, excludes current erasure during traversal,
+  keeps fine-grained populations on exact authorized-first paths, and has
+  restart/promotion coverage. Controlled multi-node revocation and destructive
+  recovery qualification remain outstanding.
+- Tranche 6G Go/Rust typed policy and HNSW construction helpers are implemented;
+  Console and Mycel Lab qualification remain outstanding.
 
 ## Fixed implementation decisions
 

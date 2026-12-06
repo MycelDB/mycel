@@ -201,9 +201,13 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 	if spec.text != nil {
 		operators = append(operators, retrievalOperator("resolve-query-embedding", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_RESOLVE_QUERY_EMBEDDING))
 	}
+	operators = append(operators, retrievalOperator("resolve-embeddings", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_RESOLVE_EMBEDDINGS))
+	if spec.policy.Accuracy == retrievalmodel.AccuracyExact {
+		operators = append(operators, retrievalOperator("vector-exact-search", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_VECTOR_EXACT_SEARCH))
+	} else {
+		operators = append(operators, retrievalOperator("vector-authoritative-rerank", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_VECTOR_RERANK))
+	}
 	operators = append(operators,
-		retrievalOperator("resolve-embeddings", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_RESOLVE_EMBEDDINGS),
-		retrievalOperator("vector-exact-search", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_VECTOR_EXACT_SEARCH),
 		retrievalOperator("entity-aggregate", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_ENTITY_AGGREGATE),
 		retrievalOperator("top-k", clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_TOP_K),
 	)
@@ -213,7 +217,7 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 	readOnly := !selection.readWrite
 	preconditions := []*clientv1.RetrievalExecutionPrecondition{
 		{Code: "READ_ONLY_TRANSACTION_REQUIRED", Description: "retrieval execution requires no read-write transaction overlay", Satisfied: readOnly},
-		{Code: "EXACT_VECTOR_RETRIEVAL_SUPPORTED", Description: "the selected accuracy policy resolves to exact vector retrieval", Satisfied: spec.policy.Accuracy != retrievalmodel.AccuracyApproximate},
+		{Code: "RETRIEVAL_ACCURACY_POLICY_SUPPORTED", Description: "the selected exact, approximate, or automatic accuracy policy is supported", Satisfied: true},
 	}
 	fallback := commonv1.RetrievalFallback_RETRIEVAL_FALLBACK_NONE
 	if spec.policy.Coverage == retrievalmodel.CoverageSnapshotComplete {
@@ -488,6 +492,12 @@ func retrievalPolicyToProto(value retrievalmodel.RetrievalPolicy) *commonv1.Retr
 		out.Coverage = commonv1.IndexCoveragePolicy_INDEX_COVERAGE_POLICY_INDEX_ONLY
 	case retrievalmodel.CoverageWaitForIndex:
 		out.Coverage = commonv1.IndexCoveragePolicy_INDEX_COVERAGE_POLICY_WAIT_FOR_INDEX
+	}
+	switch value.Accuracy {
+	case retrievalmodel.AccuracyApproximate:
+		out.Accuracy = commonv1.AccuracyPolicy_ACCURACY_POLICY_APPROXIMATE
+	case retrievalmodel.AccuracyAuto:
+		out.Accuracy = commonv1.AccuracyPolicy_ACCURACY_POLICY_AUTO
 	}
 	if value.PartialResults == retrievalmodel.PartialResultsAllow {
 		out.PartialResults = commonv1.PartialResultPolicy_PARTIAL_RESULT_POLICY_ALLOW

@@ -1,6 +1,6 @@
-// Package service implements exact vector retrieval operators and coherent
-// snapshot/security-bound read views. Public gRPC adapters are intentionally
-// deferred until the complete Phase 5 service contract is functional.
+// Package service implements exact and replica-local accelerated vector
+// retrieval over coherent snapshot/security-bound read views. Public scores
+// always come from authoritative Float32 vectors.
 package service
 
 import (
@@ -92,15 +92,46 @@ func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retr
 			Fallback: view.CandidateFallback[reference.EmbeddingID], Freshness: freshness,
 		}
 	}
-	base, err := VectorExactSearch(ctx, view.BaseCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
-	if err != nil {
-		return retrievalmodel.ExecuteResult{}, err
+	var scored []retrievalmodel.ScoredCandidate
+	if view.Evidence.AchievedPolicy.Accuracy == retrievalmodel.AccuracyApproximate {
+		annCandidates, truncated, searchErr := m.vectorANNSearch(ctx, view, request.QueryVectorFloat32LE, request.Limit, request.MinimumScore != nil, tracker)
+		if searchErr != nil {
+			return retrievalmodel.ExecuteResult{}, searchErr
+		}
+		if truncated {
+			if view.Evidence.RequestedPolicy.PartialResults != retrievalmodel.PartialResultsAllow {
+				return retrievalmodel.ExecuteResult{}, retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "execute approximate retrieval", "ANN candidate budget was exhausted before search completed", nil)
+			}
+			markANNPartial(view)
+		}
+		base, searchErr := VectorExactSearch(ctx, view.FlatBaseCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+		if searchErr != nil {
+			return retrievalmodel.ExecuteResult{}, searchErr
+		}
+		pending, searchErr := VectorDeltaSearch(ctx, view.PendingCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+		if searchErr != nil {
+			return retrievalmodel.ExecuteResult{}, searchErr
+		}
+		reranked, searchErr := vectorRerankDiscovered(ctx, annCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+		if searchErr != nil {
+			return retrievalmodel.ExecuteResult{}, searchErr
+		}
+		scored = append(scored, base...)
+		scored = append(scored, pending...)
+		scored = append(scored, reranked...)
+	} else {
+		base, searchErr := VectorExactSearch(ctx, view.BaseCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+		if searchErr != nil {
+			return retrievalmodel.ExecuteResult{}, searchErr
+		}
+		pending, searchErr := VectorDeltaSearch(ctx, view.PendingCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+		if searchErr != nil {
+			return retrievalmodel.ExecuteResult{}, searchErr
+		}
+		scored = append(scored, base...)
+		scored = append(scored, pending...)
 	}
-	pending, err := VectorDeltaSearch(ctx, view.PendingCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
-	if err != nil {
-		return retrievalmodel.ExecuteResult{}, err
-	}
-	aggregated, err := EntityAggregate(append(base, pending...))
+	aggregated, err := EntityAggregate(scored)
 	if err != nil {
 		return retrievalmodel.ExecuteResult{}, err
 	}
@@ -113,6 +144,21 @@ func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retr
 	view.Statistics.AuthoritativeVectorBytesRead = tracker.stats.AuthoritativeVectorBytesRead
 	view.Statistics.Elapsed = time.Since(started)
 	return retrievalmodel.ExecuteResult{Results: results, Evidence: view.Evidence, Statistics: view.Statistics}, nil
+}
+
+func markANNPartial(view *VectorReadView) {
+	view.Evidence.Partial = true
+	view.Evidence.Truncated = true
+	generations := make(map[indexmodel.IndexGenerationID]struct{}, len(view.annPartitions))
+	for _, partition := range view.annPartitions {
+		generations[partition.generationID] = struct{}{}
+	}
+	for index := range view.Evidence.AccessPaths {
+		if _, ok := generations[view.Evidence.AccessPaths[index].IndexGenerationID]; ok {
+			view.Evidence.AccessPaths[index].Partial = true
+			view.Evidence.AccessPaths[index].Truncated = true
+		}
+	}
 }
 
 func (m *Module) finalizeSecurity(ctx context.Context, view *VectorReadView, results []retrievalmodel.SearchResult, limit uint32) ([]retrievalmodel.SearchResult, error) {

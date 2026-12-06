@@ -28,6 +28,7 @@ type EmbeddingTypeReader interface {
 type GenerationStore interface {
 	ActiveManifests(context.Context) ([]indexstorage.Manifest, error)
 	OpenActive(context.Context, indexmodel.IndexVersionID, indexmodel.IndexPartitionID) (*indexstorage.Handle, error)
+	FenceCorruptActive(context.Context) error
 }
 
 type VectorReadHandle interface {

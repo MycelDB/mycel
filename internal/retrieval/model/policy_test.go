@@ -43,12 +43,16 @@ func TestPolicyKeepsCoverageAccuracyAndPartialResultsIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if policy.Freshness != retrievalmodel.FreshnessAllowStale || policy.Coverage != retrievalmodel.CoverageIndexOnly || policy.Accuracy != retrievalmodel.AccuracyExact || policy.PartialResults != retrievalmodel.PartialResultsAllow {
+	if policy.Freshness != retrievalmodel.FreshnessAllowStale || policy.Coverage != retrievalmodel.CoverageIndexOnly || policy.Accuracy != retrievalmodel.AccuracyAuto || policy.PartialResults != retrievalmodel.PartialResultsAllow {
 		t.Fatalf("policy=%+v", policy)
 	}
-	_, _, err = (retrievalmodel.RetrievalPolicy{Accuracy: retrievalmodel.AccuracyApproximate}).Resolve(nil)
+	approximate, _, err := (retrievalmodel.RetrievalPolicy{Accuracy: retrievalmodel.AccuracyApproximate}).Resolve(nil)
+	if err != nil || approximate.Accuracy != retrievalmodel.AccuracyApproximate {
+		t.Fatalf("approximate=%+v error=%v", approximate, err)
+	}
+	_, _, err = (retrievalmodel.RetrievalPolicy{Accuracy: retrievalmodel.AccuracyPolicy("UNSUPPORTED")}).Resolve(nil)
 	var retrievalErr *retrievalmodel.Error
-	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonRetrievalAccuracyUnsupported {
+	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonInvalidArgument {
 		t.Fatalf("error=%v", err)
 	}
 }

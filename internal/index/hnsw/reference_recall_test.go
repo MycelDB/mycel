@@ -64,7 +64,7 @@ func TestCommittedReferenceRecallAt10(t *testing.T) {
 		for queryIndex, query := range queries {
 			expected := exactFilteredIndexes(seed, entries, query, contract.TopK, selectivity)
 			result, searchErr := graph.Search(query, SearchOptions{
-				Limit: contract.TopK, Effort: 400, MaximumCandidates: 100_000,
+				Limit: contract.TopK, Effort: 200, MaximumCandidates: 100_000,
 				Eligible: func(id string) bool { return referenceEligible(seed, entryIndexes[id], selectivity) },
 			})
 			if searchErr != nil {

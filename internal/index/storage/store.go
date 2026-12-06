@@ -672,20 +672,23 @@ func (s *Store) openGenerationLocked(ctx context.Context, generationID indexmode
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrGenerationNotFound
 		}
-		return nil, err
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: generation %s: %v", ErrCorruptArtifact, generationID, err)
 	}
 	handle := &Handle{store: s, manifest: manifest}
 	switch manifest.Header.Algorithm {
 	case indexmodel.AlgorithmFlat:
 		reader, _, openErr := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
 		if openErr != nil {
-			return nil, openErr
+			return nil, fmt.Errorf("%w: flat generation %s: %v", ErrCorruptArtifact, generationID, openErr)
 		}
 		handle.flatReader = reader
 	case indexmodel.AlgorithmHNSW:
 		reader, _, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
 		if openErr != nil {
-			return nil, openErr
+			return nil, fmt.Errorf("%w: HNSW generation %s: %v", ErrCorruptArtifact, generationID, openErr)
 		}
 		handle.hnswReader = reader
 	default:

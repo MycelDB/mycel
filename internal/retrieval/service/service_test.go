@@ -348,15 +348,8 @@ func TestAuthorizationAndSecurityOverlayChangesAbortFinalization(t *testing.T) {
 
 func TestExactRetrievalUsesHNSWIdentitySectionButAuthoritativeScores(t *testing.T) {
 	fixture := newIndexedFixture(t)
-	version := fixture.version
-	version.VectorConfiguration.Dimensions = fixture.typeItem.Dimensions
-	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
-	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
-	version = version.Normalized()
-	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
-	fixture.module.catalog.(*fakeCatalog).version = version
 	idA := fixture.population.refs[0].EmbeddingID
-	fixture.module.generations = buildHNSWGeneration(t, version, 8, map[string][]byte{idA: fixture.population.vectors[idA]})
+	configureFixtureHNSW(t, &fixture, 8, map[string][]byte{idA: fixture.population.vectors[idA]})
 	request := fixture.request()
 	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyExact}
 	result, err := fixture.module.ExecuteExact(context.Background(), request)
@@ -368,6 +361,224 @@ func TestExactRetrievalUsesHNSWIdentitySectionButAuthoritativeScores(t *testing.
 	}
 	if result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyExact {
 		t.Fatalf("achieved accuracy = %s", result.Evidence.AchievedPolicy.Accuracy)
+	}
+}
+
+func TestApproximateHNSWReranksAuthoritativeVectorsAndReportsAccuracy(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureHNSW(t, &fixture, 10, map[string][]byte{idA: vectorBytes(t, 100, 0), idB: vectorBytes(t, -100, 0)})
+	request := fixture.request()
+	request.Limit = 1
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityB.ID || result.Results[0].Score != 2 {
+		t.Fatalf("authoritatively reranked results = %+v", result.Results)
+	}
+	if result.Evidence.RequestedPolicy.Accuracy != retrievalmodel.AccuracyApproximate || result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyApproximate {
+		t.Fatalf("accuracy evidence = requested %s achieved %s", result.Evidence.RequestedPolicy.Accuracy, result.Evidence.AchievedPolicy.Accuracy)
+	}
+	if result.Statistics.VectorsScored != 2 || result.Statistics.AuthoritativeVectorBytesRead != 16 {
+		t.Fatalf("statistics = %+v", result.Statistics)
+	}
+}
+
+func TestAutoUsesExactFlatPathAndPreservesRequestedAccuracy(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyAuto}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Evidence.RequestedPolicy.Accuracy != retrievalmodel.AccuracyAuto || result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyExact {
+		t.Fatalf("accuracy evidence = requested %s achieved %s", result.Evidence.RequestedPolicy.Accuracy, result.Evidence.AchievedPolicy.Accuracy)
+	}
+}
+
+func TestCorruptGenerationIsFencedBeforeRetrievalFailsClosed(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	store := &corruptGenerationStore{}
+	fixture.module.generations = store
+	_, err := fixture.module.ExecuteExact(context.Background(), fixture.request())
+	var retrievalErr *retrievalmodel.Error
+	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonIndexGenerationLost {
+		t.Fatalf("error = %v", err)
+	}
+	if store.fenceCalls != 1 {
+		t.Fatalf("fence calls = %d", store.fenceCalls)
+	}
+	if reads := fixture.population.readIDs(); len(reads) != 0 {
+		t.Fatalf("vectors read from corrupt generation: %v", reads)
+	}
+}
+
+func TestApproximateIndexOnlyRejectsFlatGenerationBeforeVectorReads(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	_, err := fixture.module.ExecuteExact(context.Background(), request)
+	var retrievalErr *retrievalmodel.Error
+	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonRetrievalAccuracyUnsupported {
+		t.Fatalf("error = %v", err)
+	}
+	if reads := fixture.population.readIDs(); len(reads) != 0 {
+		t.Fatalf("authoritative vectors read before approximate rejection: %v", reads)
+	}
+}
+
+func TestApproximateSnapshotCompleteCombinesANNBaseAndExactPending(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA := fixture.population.refs[0].EmbeddingID
+	configureFixtureHNSW(t, &fixture, 8, map[string][]byte{idA: fixture.population.vectors[idA]})
+	request := fixture.request()
+	request.Limit = 2
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 || result.Results[0].Entity.ID != fixture.entityB.ID || result.Results[1].Entity.ID != fixture.entityA.ID {
+		t.Fatalf("combined results = %+v", result.Results)
+	}
+	if result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyApproximate || result.Evidence.AchievedPolicy.Coverage != retrievalmodel.CoverageSnapshotComplete {
+		t.Fatalf("achieved policy = %+v", result.Evidence.AchievedPolicy)
+	}
+}
+
+func TestApproximateFilterTraversesAuthorizedPopulationButPublishesOnlyEligibleEntities(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	fixture.population.captureHook = func(selector graphservice.EmbeddingPopulationSelector) {
+		if selector.RestrictToEligibleEntities {
+			t.Fatal("approximate homogeneous capture restricted traversal population to the result filter")
+		}
+	}
+	request := fixture.request()
+	request.EligibleEntities = []retrievalmodel.EntityRef{fixture.entityB}
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityB.ID {
+		t.Fatalf("filtered results = %+v", result.Results)
+	}
+	for _, id := range fixture.population.readIDs() {
+		if id == idA {
+			t.Fatalf("non-eligible embedding %s was authoritatively scored", idA)
+		}
+	}
+}
+
+func TestApproximateTraversalExcludesCurrentlyErasedEntity(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	fixture.population.visible = map[string]bool{fixture.entityA.Key(): false, fixture.entityB.Key(): true}
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityB.ID {
+		t.Fatalf("visible results = %+v", result.Results)
+	}
+	for _, id := range fixture.population.readIDs() {
+		if id == idA {
+			t.Fatalf("erased embedding %s was authoritatively scored", idA)
+		}
+	}
+}
+
+func TestApproximateCandidateBudgetHonorsPartialResultPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		partial retrievalmodel.PartialResultPolicy
+		wantErr bool
+	}{
+		{name: "disallow", partial: retrievalmodel.PartialResultsDisallow, wantErr: true},
+		{name: "allow", partial: retrievalmodel.PartialResultsAllow},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newIndexedFixture(t)
+			idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+			configureFixtureHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+			fixture.module.executionBudget = retrievalmodel.ExecutionBudget{MaximumCandidatesExamined: 1, MaximumVectorsScored: 10, MaximumAuthoritativeVectorBytes: 1 << 20}
+			request := fixture.request()
+			request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate, PartialResults: test.partial}
+			result, err := fixture.module.ExecuteExact(context.Background(), request)
+			if test.wantErr {
+				var retrievalErr *retrievalmodel.Error
+				if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonQueryResourceLimitExceeded {
+					t.Fatalf("error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.Evidence.Partial || !result.Evidence.Truncated || len(result.Results) == 0 {
+				t.Fatalf("partial result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestApproximateRejectsFineGrainedSecurityPopulation(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	catalog := fixture.module.catalog.(*fakeCatalog)
+	catalog.population.Class = indexmodel.SecurityPopulationFineGrained
+	binding := retrievalmodel.SecurityBinding{
+		PrincipalID: "principal", AuthorizationRevision: "auth-1",
+		SecurityPopulationID:        fixture.version.SecurityPopulation.SecurityPopulationID,
+		SecurityPopulationVersionID: fixture.version.SecurityPopulation.SecurityPopulationVersionID,
+		MembershipPolicyFingerprint: fixture.version.SecurityPopulation.MembershipPolicyFingerprint,
+		Class:                       indexmodel.SecurityPopulationFineGrained,
+	}
+	controller, err := retrievalsecurity.NewStaticController(binding, []retrievalmodel.EntityRef{fixture.entityA, fixture.entityB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.module.security = controller
+	request := fixture.request()
+	request.EligibleEntities = []retrievalmodel.EntityRef{fixture.entityA, fixture.entityB}
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyApproximate}
+	_, err = fixture.module.ExecuteExact(context.Background(), request)
+	var retrievalErr *retrievalmodel.Error
+	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonSecurityPopulationUnsupported {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestApproximateRechecksSecurityBeforeTraversal(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	view, err := fixture.module.OpenVectorReadView(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	fixture.population.setSecurityRevision(view.SecurityRevision + 1)
+	tracker, err := newExecutionTracker(retrievalmodel.DefaultExecutionBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = fixture.module.vectorANNSearch(context.Background(), view, request.QueryVectorFloat32LE, request.Limit, false, tracker)
+	var retrievalErr *retrievalmodel.Error
+	if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonAuthorizationChanged {
+		t.Fatalf("error = %v", err)
+	}
+	if tracker.stats.CandidatesExamined != 0 {
+		t.Fatalf("candidates examined before security rejection = %d", tracker.stats.CandidatesExamined)
 	}
 }
 
@@ -544,6 +755,19 @@ func (f fakeTypeReader) GetEmbeddingType(context.Context, catalogmodel.Embedding
 	return f.value, nil
 }
 
+type corruptGenerationStore struct{ fenceCalls int }
+
+func (s *corruptGenerationStore) ActiveManifests(context.Context) ([]indexstorage.Manifest, error) {
+	return nil, indexstorage.ErrCorruptArtifact
+}
+func (s *corruptGenerationStore) OpenActive(context.Context, indexmodel.IndexVersionID, indexmodel.IndexPartitionID) (*indexstorage.Handle, error) {
+	return nil, indexstorage.ErrCorruptArtifact
+}
+func (s *corruptGenerationStore) FenceCorruptActive(context.Context) error {
+	s.fenceCalls++
+	return nil
+}
+
 type emptyGenerationStore struct{}
 
 func (emptyGenerationStore) ActiveManifests(context.Context) ([]indexstorage.Manifest, error) {
@@ -552,6 +776,7 @@ func (emptyGenerationStore) ActiveManifests(context.Context) ([]indexstorage.Man
 func (emptyGenerationStore) OpenActive(context.Context, indexmodel.IndexVersionID, indexmodel.IndexPartitionID) (*indexstorage.Handle, error) {
 	return nil, indexstorage.ErrGenerationNotFound
 }
+func (emptyGenerationStore) FenceCorruptActive(context.Context) error { return nil }
 
 type fakePopulationSource struct {
 	mu               sync.Mutex
@@ -686,6 +911,24 @@ func buildGeneration(t *testing.T, version indexmodel.Version, revision uint64, 
 		t.Fatal(err)
 	}
 	return store
+}
+
+func configureFixtureHNSW(t *testing.T, fixture *indexedFixture, revision uint64, vectors map[string][]byte) {
+	t.Helper()
+	version := fixture.version
+	version.VectorConfiguration.Dimensions = fixture.typeItem.Dimensions
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	var err error
+	version.StructuralFingerprint, err = indexmodel.StructuralFingerprint(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.version = version
+	fixture.module.catalog.(*fakeCatalog).version = version
+	fixture.store = buildHNSWGeneration(t, version, revision, vectors)
+	fixture.module.generations = fixture.store
 }
 
 func buildHNSWGeneration(t *testing.T, version indexmodel.Version, revision uint64, vectors map[string][]byte) *indexstorage.Store {

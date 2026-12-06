@@ -18,7 +18,10 @@ import (
 	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
 )
 
-const estimatedCandidateWorkingBytes = uint64(96)
+const (
+	estimatedCandidateWorkingBytes    = uint64(96)
+	maximumReadViewWorkingMemoryBytes = uint64(512 << 20)
+)
 
 type ExecuteRequest struct {
 	Scope                indexservice.Scope
@@ -37,6 +40,13 @@ type ExecuteRequest struct {
 	DisableFullFallback  bool
 }
 
+type vectorANNPartition struct {
+	handle       *indexstorage.Handle
+	generationID indexmodel.IndexGenerationID
+	partitionKey string
+	vectorCount  uint64
+}
+
 type VectorReadView struct {
 	Scope               indexservice.Scope
 	DataRevision        uint64
@@ -46,12 +56,15 @@ type VectorReadView struct {
 	Security            retrievalmodel.SecurityBinding
 	SecurityRevision    uint64
 	References          map[string]retrievalmodel.EmbeddingReference
+	TraversalReferences map[string]retrievalmodel.EmbeddingReference
 	BaseCandidates      *retrievalmodel.SortedCandidateSet
+	FlatBaseCandidates  *retrievalmodel.SortedCandidateSet
 	PendingCandidates   *retrievalmodel.SortedCandidateSet
 	CandidateFallback   map[string]retrievalmodel.Fallback
 	CandidateGeneration map[string]indexmodel.IndexGenerationID
 	VectorHandle        VectorReadHandle
 	GenerationHandles   []*indexstorage.Handle
+	annPartitions       []vectorANNPartition
 	Evidence            retrievalmodel.ReadEvidence
 	Statistics          retrievalmodel.ExecutionStatistics
 }
@@ -84,10 +97,13 @@ type resolvedPopulation struct {
 }
 
 type baseSnapshot struct {
-	handles    []*indexstorage.Handle
-	ids        map[string]indexmodel.IndexGenerationID
-	evidence   []retrievalmodel.PathEvidence
-	searchable uint64
+	handles        []*indexstorage.Handle
+	ids            map[string]indexmodel.IndexGenerationID
+	flatIDs        map[string]indexmodel.IndexGenerationID
+	evidence       []retrievalmodel.PathEvidence
+	annPartitions  []vectorANNPartition
+	searchable     uint64
+	annUnavailable bool
 }
 
 // CaptureSecurityBinding resolves the authoritative snapshot and logical
@@ -129,6 +145,8 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 	}
 	effectiveCoverageBudget := coverageBudget
 	policy.CoverageBudget = &effectiveCoverageBudget
+	requestedPolicy := policy
+	executionAccuracy := policy.Accuracy
 	request.Policy = policy
 	if err := validateExecuteRequest(request); err != nil {
 		return nil, err
@@ -155,6 +173,12 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 		return nil, err
 	}
 	if population.direct {
+		if policy.Accuracy == retrievalmodel.AccuracyApproximate {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonRetrievalAccuracyUnsupported, "open vector read view", "APPROXIMATE requires a compatible HNSW generation", nil)
+		}
+		if policy.Accuracy == retrievalmodel.AccuracyAuto {
+			executionAccuracy = retrievalmodel.AccuracyExact
+		}
 		switch policy.Coverage {
 		case retrievalmodel.CoverageIndexOnly:
 			return nil, retrievalmodel.NewError(retrievalmodel.ReasonIndexCoverageUnavailable, "open vector read view", "INDEX_ONLY requires a compatible secure index generation", nil)
@@ -165,6 +189,10 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 
 	eligibleEntities := normalizeEntities(request.EligibleEntities)
 	if securityBinding.Class != indexmodel.SecurityPopulationHomogeneous {
+		if policy.Accuracy == retrievalmodel.AccuracyApproximate {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonSecurityPopulationUnsupported, "open vector read view", "APPROXIMATE requires one homogeneous security population", nil)
+		}
+		executionAccuracy = retrievalmodel.AccuracyExact
 		eligibleEntities, err = m.security.AuthorizeEntities(ctx, securityBinding, eligibleEntities)
 		if err != nil {
 			return nil, err
@@ -174,7 +202,8 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 		}
 	}
 	population.selector.EligibleEntities = entityDataRefs(eligibleEntities)
-	population.selector.RestrictToEligibleEntities = len(request.EligibleEntities) != 0 || securityBinding.Class != indexmodel.SecurityPopulationHomogeneous
+	annTraversalPopulation := !population.direct && securityBinding.Class == indexmodel.SecurityPopulationHomogeneous && policy.Accuracy != retrievalmodel.AccuracyExact
+	population.selector.RestrictToEligibleEntities = (len(request.EligibleEntities) != 0 || securityBinding.Class != indexmodel.SecurityPopulationHomogeneous) && !annTraversalPopulation
 	// Capture both current and stale published representations so MISSING
 	// evidence remains distinct from freshness-policy exclusion.
 	population.selector.AllowStale = true
@@ -194,8 +223,13 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 	}
 
 	referenceMap := make(map[string]retrievalmodel.EmbeddingReference, len(references))
+	traversalReferences := make(map[string]retrievalmodel.EmbeddingReference, len(references))
 	eligibleIDs := make(map[string]struct{}, len(references))
 	representedEntities := make(map[string]struct{})
+	requestedEntityKeys := make(map[string]struct{}, len(eligibleEntities))
+	for _, entity := range eligibleEntities {
+		requestedEntityKeys[entity.Key()] = struct{}{}
+	}
 	for _, reference := range references {
 		representedEntities[reference.Entity.Key()] = struct{}{}
 		freshness := reference.Freshness
@@ -203,11 +237,17 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 			freshness = derivedmodel.FreshnessCurrent
 			reference.Freshness = freshness
 		}
+		if _, duplicate := traversalReferences[reference.EmbeddingID]; duplicate {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthoritativeStorageCorrupt, "open vector read view", "duplicate embedding identity in authoritative population", nil)
+		}
+		traversalReferences[reference.EmbeddingID] = reference
+		if len(request.EligibleEntities) != 0 {
+			if _, allowed := requestedEntityKeys[reference.Entity.Key()]; !allowed {
+				continue
+			}
+		}
 		if policy.Freshness == retrievalmodel.FreshnessCurrentOnly && freshness != derivedmodel.FreshnessCurrent {
 			continue
-		}
-		if _, duplicate := referenceMap[reference.EmbeddingID]; duplicate {
-			return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthoritativeStorageCorrupt, "open vector read view", "duplicate embedding identity in authoritative population", nil)
 		}
 		referenceMap[reference.EmbeddingID] = reference
 		eligibleIDs[reference.EmbeddingID] = struct{}{}
@@ -238,13 +278,32 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 	}()
 
 	if policy.Coverage == retrievalmodel.CoverageWaitForIndex {
-		base, err = m.waitForCompleteBase(ctx, population, expectedPartitions, eligibleIDs, base, coverageBudget.MaximumWait)
+		base, err = m.waitForCompleteBase(ctx, population, expectedPartitions, eligibleIDs, base, coverageBudget.MaximumWait, policy.Accuracy == retrievalmodel.AccuracyApproximate)
 		if err != nil {
 			return nil, err
 		}
 	}
+	if securityBinding.Class == indexmodel.SecurityPopulationHomogeneous && !population.direct {
+		switch policy.Accuracy {
+		case retrievalmodel.AccuracyAuto:
+			if len(base.annPartitions) != 0 {
+				executionAccuracy = retrievalmodel.AccuracyApproximate
+			} else {
+				executionAccuracy = retrievalmodel.AccuracyExact
+			}
+		case retrievalmodel.AccuracyApproximate:
+			if len(eligibleIDs) == 0 {
+				executionAccuracy = retrievalmodel.AccuracyExact
+			} else if (policy.Coverage == retrievalmodel.CoverageIndexOnly || policy.Coverage == retrievalmodel.CoverageWaitForIndex) && base.annUnavailable {
+				return nil, retrievalmodel.NewError(retrievalmodel.ReasonRetrievalAccuracyUnsupported, "open vector read view", "compatible HNSW generations are unavailable for every non-empty partition", nil)
+			} else if len(base.annPartitions) == 0 {
+				executionAccuracy = retrievalmodel.AccuracyExact
+			}
+		}
+	}
 
 	baseIDs := intersectIDs(base.ids, eligibleIDs)
+	flatBaseIDs := intersectIDs(base.flatIDs, eligibleIDs)
 	pendingIDs := differenceIDs(eligibleIDs, base.ids)
 	uncoveredCount := uint64(len(pendingIDs))
 	fallbackByID := make(map[string]retrievalmodel.Fallback, len(eligibleIDs))
@@ -271,7 +330,10 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 			}
 			if fallback == retrievalmodel.FallbackFullExactScan || fallback == retrievalmodel.FallbackAuthorizedExactScan {
 				baseIDs = nil
+				flatBaseIDs = nil
 				pendingIDs = sortedIDKeys(eligibleIDs)
+				executionAccuracy = retrievalmodel.AccuracyExact
+				base.annPartitions = nil
 				for _, handle := range base.handles {
 					_ = handle.Close()
 				}
@@ -287,7 +349,15 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 	for _, id := range pendingIDs {
 		fallbackByID[id] = fallback
 	}
+	retainedEntries := uint64(len(base.ids)) + uint64(len(traversalReferences))
+	if exceedsProduct(retainedEntries, estimatedCandidateWorkingBytes, maximumReadViewWorkingMemoryBytes) {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "open vector read view", "retained index and security population state exceeds the execution memory ceiling", nil)
+	}
 	baseCandidates, err := retrievalmodel.NewCandidateSet(binding, candidateIDs(baseIDs))
+	if err != nil {
+		return nil, err
+	}
+	flatBaseCandidates, err := retrievalmodel.NewCandidateSet(binding, candidateIDs(flatBaseIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -326,23 +396,24 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 		paths = append(paths, retrievalmodel.PathEvidence{PathID: "vector-index-view", IndexID: population.index.ID, IndexVersionID: population.version.ID, Fallback: retrievalmodel.FallbackNone, MissingDerivedData: missing, OutstandingWork: uncoveredCount, Partial: partial})
 	}
 	achieved := policy
+	achieved.Accuracy = executionAccuracy
 	if partial {
 		achieved.Coverage = retrievalmodel.CoverageIndexOnly
 	}
 	view := &VectorReadView{
 		Scope: request.Scope, DataRevision: revision, Index: population.index, Version: population.version, EmbeddingType: population.typeItem,
-		Security: securityBinding, SecurityRevision: securityRevision, References: referenceMap,
-		BaseCandidates: baseCandidates, PendingCandidates: pendingCandidates, CandidateFallback: fallbackByID, CandidateGeneration: generationByID,
-		VectorHandle: vectorHandle, GenerationHandles: base.handles,
+		Security: securityBinding, SecurityRevision: securityRevision, References: referenceMap, TraversalReferences: traversalReferences,
+		BaseCandidates: baseCandidates, FlatBaseCandidates: flatBaseCandidates, PendingCandidates: pendingCandidates, CandidateFallback: fallbackByID, CandidateGeneration: generationByID,
+		VectorHandle: vectorHandle, GenerationHandles: base.handles, annPartitions: base.annPartitions,
 		Evidence: retrievalmodel.ReadEvidence{
 			RequestedRevision: request.DataRevision, ServedRevision: revision, VisibleRevision: revision,
 			AuthorizationRevision: securityBinding.AuthorizationRevision, SecurityPopulationID: securityBinding.SecurityPopulationID,
-			SecurityPopulationVersionID: securityBinding.SecurityPopulationVersionID, RequestedPolicy: policy, AchievedPolicy: achieved,
+			SecurityPopulationVersionID: securityBinding.SecurityPopulationVersionID, RequestedPolicy: requestedPolicy, AchievedPolicy: achieved,
 			AccessPaths: paths, MissingDerivedData: missing, Partial: partial, Truncated: partial,
 		},
 		Statistics: retrievalmodel.ExecutionStatistics{
 			PendingRevisionsProcessed: pendingRevisionSpan(base.searchable, revision, len(pendingIDs) != 0),
-			RetainedMemoryBytes:       uint64(len(baseIDs)+len(pendingIDs)) * estimatedCandidateWorkingBytes,
+			RetainedMemoryBytes:       retainedEntries * estimatedCandidateWorkingBytes,
 		},
 	}
 	closeBaseOnError = false
@@ -436,10 +507,11 @@ func (m *Module) resolvePopulation(ctx context.Context, request ExecuteRequest, 
 func (m *Module) openBase(ctx context.Context, population resolvedPopulation, expectedPartitionKeys []string) (baseSnapshot, error) {
 	manifests, err := m.generations.ActiveManifests(ctx)
 	if err != nil {
-		return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active generation metadata is unavailable", err)
+		return baseSnapshot{}, m.generationOpenError(ctx, "active generation metadata is unavailable", err)
 	}
 	selected := make([]indexstorage.Manifest, 0)
 	selectedPartitions := make(map[indexmodel.IndexPartitionID]struct{})
+	selectedAlgorithms := make(map[indexmodel.IndexPartitionID]indexmodel.Algorithm)
 	for _, manifest := range manifests {
 		header := manifest.Header
 		if header.IndexVersionID != population.version.ID {
@@ -451,8 +523,12 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 			header.SecurityPopulation != population.version.SecurityPopulation {
 			return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexVersionIncompatible, "open vector index base", "active generation contract does not match the logical version", nil)
 		}
+		if !algorithmPermitted(population.version.VectorConfiguration.PermittedAlgorithms, header.Algorithm) {
+			return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexVersionIncompatible, "open vector index base", "active generation algorithm is not permitted by the logical version", nil)
+		}
 		selected = append(selected, manifest)
 		selectedPartitions[header.PartitionID] = struct{}{}
+		selectedAlgorithms[header.PartitionID] = header.Algorithm
 	}
 	for _, partitionKey := range expectedPartitionKeys {
 		partitionID := indexmodel.StablePartitionID(population.version.ID, partitionKey)
@@ -464,14 +540,21 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 			continue
 		}
 		if openErr != nil {
-			return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "required active partition is unavailable", openErr)
+			return baseSnapshot{}, m.generationOpenError(ctx, "required active partition is unavailable", openErr)
 		}
 		selected = append(selected, handle.Manifest())
 		selectedPartitions[partitionID] = struct{}{}
+		selectedAlgorithms[partitionID] = handle.Manifest().Header.Algorithm
 		_ = handle.Close()
 	}
 	sort.Slice(selected, func(i, j int) bool { return selected[i].Header.PartitionID < selected[j].Header.PartitionID })
-	base := baseSnapshot{ids: map[string]indexmodel.IndexGenerationID{}}
+	base := baseSnapshot{ids: map[string]indexmodel.IndexGenerationID{}, flatIDs: map[string]indexmodel.IndexGenerationID{}}
+	for _, partitionKey := range expectedPartitionKeys {
+		partitionID := indexmodel.StablePartitionID(population.version.ID, partitionKey)
+		if selectedAlgorithms[partitionID] != indexmodel.AlgorithmHNSW {
+			base.annUnavailable = true
+		}
+	}
 	closeOnError := true
 	defer func() {
 		if closeOnError {
@@ -483,13 +566,19 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 	for index, manifest := range selected {
 		handle, err := m.generations.OpenActive(ctx, population.version.ID, manifest.Header.PartitionID)
 		if err != nil {
-			return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active generation could not be pinned", err)
+			return baseSnapshot{}, m.generationOpenError(ctx, "active generation could not be pinned", err)
 		}
 		if handle.Manifest().Header.GenerationID != manifest.Header.GenerationID {
 			_ = handle.Close()
 			return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active generation changed while acquiring the read view", nil)
 		}
 		base.handles = append(base.handles, handle)
+		if manifest.Header.Algorithm == indexmodel.AlgorithmHNSW {
+			if handle.HNSWReader() == nil {
+				return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active HNSW generation reader is unavailable", nil)
+			}
+			base.annPartitions = append(base.annPartitions, vectorANNPartition{handle: handle, generationID: manifest.Header.GenerationID, partitionKey: manifest.Header.PartitionKey, vectorCount: manifest.Header.EntryCount})
+		}
 		if index == 0 || manifest.Header.AppliedRevision < base.searchable {
 			base.searchable = manifest.Header.AppliedRevision
 		}
@@ -503,6 +592,9 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 				return retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "embedding identity occurs in multiple active partitions", nil)
 			}
 			base.ids[id] = manifest.Header.GenerationID
+			if manifest.Header.Algorithm == indexmodel.AlgorithmFlat {
+				base.flatIDs[id] = manifest.Header.GenerationID
+			}
 			return nil
 		})
 		if err != nil {
@@ -513,13 +605,20 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 	return base, nil
 }
 
-func (m *Module) waitForCompleteBase(ctx context.Context, population resolvedPopulation, expectedPartitionKeys []string, eligible map[string]struct{}, base baseSnapshot, maximumWait time.Duration) (baseSnapshot, error) {
+func (m *Module) generationOpenError(ctx context.Context, message string, cause error) error {
+	if errors.Is(cause, indexstorage.ErrCorruptArtifact) {
+		cause = errors.Join(cause, m.generations.FenceCorruptActive(ctx))
+	}
+	return retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", message, cause)
+}
+
+func (m *Module) waitForCompleteBase(ctx context.Context, population resolvedPopulation, expectedPartitionKeys []string, eligible map[string]struct{}, base baseSnapshot, maximumWait time.Duration, requireANN bool) (baseSnapshot, error) {
 	deadline := time.Now().Add(maximumWait)
 	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
 		deadline = contextDeadline
 	}
 	for {
-		if containsAll(base.ids, eligible) {
+		if containsAll(base.ids, eligible) && (!requireANN || !base.annUnavailable) {
 			return base, nil
 		}
 		for _, handle := range base.handles {
@@ -663,6 +762,15 @@ func intersectStrings(available, requested []string) ([]string, error) {
 		return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "resolve vector population", "embedding definition membership is empty", nil)
 	}
 	return out, nil
+}
+
+func algorithmPermitted(values []indexmodel.Algorithm, target indexmodel.Algorithm) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func populationPartitions(references []retrievalmodel.EmbeddingReference) []string {

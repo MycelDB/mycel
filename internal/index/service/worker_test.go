@@ -280,6 +280,41 @@ func TestBuildWorkerBuildsHNSWFromAuthoritativeSnapshot(t *testing.T) {
 	}
 }
 
+func TestBuildWorkerPromotedReplicaRebuildsHNSWWithNewFence(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = 4
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}}
+	source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: ids}}, changeTarget: 5}
+	store, scheduler := openWorkerDependencies(t)
+	first := NewBuildWorker(BuildWorkerConfig{Enabled: true}, manager, source, newFakeProjectionControl(1), fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	if err := first.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partitionID := indexmodel.StablePartitionID(version.ID, indexmodel.SinglePartitionKey)
+	oldGeneration, _ := store.ActiveGenerationID(version.ID, partitionID)
+	source.currentIndex = 0
+	promoted := NewBuildWorker(BuildWorkerConfig{Enabled: true}, manager, source, newFakeProjectionControl(2), fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	if err := promoted.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.OpenActive(ctx, version.ID, partitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if handle.Manifest().Header.GenerationID == oldGeneration || handle.Manifest().Header.Algorithm != indexmodel.AlgorithmHNSW || handle.HNSWReader() == nil {
+		t.Fatalf("promoted HNSW manifest = %+v", handle.Manifest())
+	}
+}
+
 func TestBuildWorkerAdaptivelyReplacesFlatAndHNSWWithHysteresis(t *testing.T) {
 	ctx := context.Background()
 	version := projectionVersion(t)

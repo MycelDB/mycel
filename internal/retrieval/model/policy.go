@@ -157,10 +157,7 @@ func (p RetrievalPolicy) Resolve(serverCeiling *CoverageBudget) (RetrievalPolicy
 		return RetrievalPolicy{}, CoverageBudget{}, NewError(ReasonInvalidArgument, "resolve retrieval policy", "coverage policy is unsupported", nil)
 	}
 	switch p.Accuracy {
-	case AccuracyExact, AccuracyAuto:
-		p.Accuracy = AccuracyExact
-	case AccuracyApproximate:
-		return RetrievalPolicy{}, CoverageBudget{}, NewError(ReasonRetrievalAccuracyUnsupported, "resolve retrieval policy", "approximate retrieval is not implemented", nil)
+	case AccuracyExact, AccuracyApproximate, AccuracyAuto:
 	default:
 		return RetrievalPolicy{}, CoverageBudget{}, NewError(ReasonInvalidArgument, "resolve retrieval policy", "accuracy policy is unsupported", nil)
 	}

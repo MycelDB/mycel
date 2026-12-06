@@ -22,6 +22,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestRetrievalPolicyAccuracyRoundTripsApproximateAndAuto(t *testing.T) {
+	for _, accuracy := range []retrievalmodel.AccuracyPolicy{retrievalmodel.AccuracyApproximate, retrievalmodel.AccuracyAuto} {
+		mapped := retrievalPolicyToProto(retrievalmodel.RetrievalPolicy{Accuracy: accuracy})
+		parsed, err := retrievalPolicyFromProto(mapped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parsed.Accuracy != accuracy {
+			t.Fatalf("accuracy round trip = %s, want %s", parsed.Accuracy, accuracy)
+		}
+	}
+}
+
 type retrievalAPITestExecutor struct{ calls int }
 
 func (f *retrievalAPITestExecutor) CaptureSecurityBinding(context.Context, retrievalservice.ExecuteRequest) (uint64, retrievalmodel.SecurityBinding, error) {

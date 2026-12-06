@@ -30,11 +30,19 @@ func newExecutionTracker(limits retrievalmodel.ExecutionBudget) (*executionTrack
 }
 
 func (t *executionTracker) examineCandidate() error {
-	if t.stats.CandidatesExamined >= t.limits.MaximumCandidatesExamined {
+	return t.examineCandidates(1)
+}
+
+func (t *executionTracker) examineCandidates(count uint64) error {
+	if count > t.limits.MaximumCandidatesExamined-t.stats.CandidatesExamined {
 		return retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "examine retrieval candidate", "candidate examination limit exceeded", nil)
 	}
-	t.stats.CandidatesExamined++
+	t.stats.CandidatesExamined += count
 	return nil
+}
+
+func (t *executionTracker) remainingCandidates() uint64 {
+	return t.limits.MaximumCandidatesExamined - t.stats.CandidatesExamined
 }
 
 func (t *executionTracker) scoreVector(bytes uint64) error {
@@ -133,6 +141,14 @@ func VectorDeltaSearch(ctx context.Context, candidates retrievalmodel.CandidateS
 // VectorRerank recomputes candidate scores from authoritative vectors rather
 // than trusting index-local or previous approximate scores.
 func VectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, error) {
+	return vectorRerank(ctx, candidates, references, vectors, embeddingType, query, minimumScore, evidence, tracker, true)
+}
+
+func vectorRerankDiscovered(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, error) {
+	return vectorRerank(ctx, candidates, references, vectors, embeddingType, query, minimumScore, evidence, tracker, false)
+}
+
+func vectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker, countCandidates bool) ([]retrievalmodel.ScoredCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -159,8 +175,10 @@ func VectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandida
 			return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthoritativeStorageCorrupt, "rerank vectors", "authoritative vector is unavailable", err)
 		}
 		if tracker != nil {
-			if err := tracker.examineCandidate(); err != nil {
-				return nil, err
+			if countCandidates {
+				if err := tracker.examineCandidate(); err != nil {
+					return nil, err
+				}
 			}
 			if err := tracker.scoreVector(uint64(len(vector))); err != nil {
 				return nil, err
