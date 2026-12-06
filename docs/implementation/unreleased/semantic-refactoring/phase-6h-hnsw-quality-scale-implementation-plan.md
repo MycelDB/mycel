@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranche 6H.1 benchmark contract and ground truth implemented; clean-source qualification pending
+Status: In progress — Tranche 6H.1 complete; Tranche 6H.2 next
 
 Prepared: 2026-12-06
 
@@ -354,7 +354,8 @@ No adaptive default is enabled until:
 
 ### 6H.1 Benchmark contract and ground truth
 
-Implementation state: complete; clean-source Lab qualification pending.
+Implementation state: complete. Clean-source ARM64 evidence is recorded in
+[`baselines/phase6h1-tuning-development-arm64.json`](baselines/phase6h1-tuning-development-arm64.json).
 
 - Versioned random-inner-product stress, normalized-manifold representative and
   clustered-semantic representative manifests are frozen at tuning and release
