@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "phase": "6H.2",
+  "classification": "controlled-clean-source-format-qualification",
+  "qualification_status": "passed",
+  "source_revisions": {
+    "mycel": "296a5e1b911e33cc66986d67a3d0e607ff0f50cb",
+    "mycel_api": "f9035ae924cec86e833bd22ab4ed446a316b33d3",
+    "mycel_lab": "0f09b190531d3d245310cbdcc963613dbc4952a6"
+  },
+  "source_trees_clean": true,
+  "contract_sha256": "sha256:cbdacdc217fba3407f2685edb0fee41613b34686892e32ea786f023505cdc504",
+  "report_sha256": "sha256:4ae812fe0810fc0664d5bd14af4a552b0fdd4e24673b655a1c871e8e0130db1a",
+  "format": {
+    "family": "MYCLHNW1",
+    "current_version": 2,
+    "legacy_version": 1,
+    "legacy_readable": true,
+    "maximum_base_connections_multiplier": 2,
+    "navigation_mode": "DIRECT_METRIC",
+    "segment_identity_checksummed": true,
+    "unknown_versions_fail_closed": true,
+    "prefix_header_version_mismatch_fails_closed": true
+  },
+  "validation": {
+    "level_zero_uses_derived_m0_bound": true,
+    "upper_levels_use_m_bound": true,
+    "stable_segment_ordinal_and_count_binding": true,
+    "legacy_file_backed_search_matches_memory": true,
+    "legacy_storage_manifest_reopens": true,
+    "corruption_and_invalid_topology_fail_closed": true,
+    "controlled_small_scale_benchmark_passed": true,
+    "redaction_passed": true
+  },
+  "decision": {
+    "tranche_6h2_complete": true,
+    "authoritative_migration_required": false,
+    "production_adaptive_defaults_enabled": false,
+    "next_tranche": "6H.3 standardized HNSW construction"
+  }
+}

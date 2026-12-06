@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranche 6H.1 complete; Tranche 6H.2 next
+Status: In progress — Tranches 6H.1 and 6H.2 complete; Tranche 6H.3 next
 
 Prepared: 2026-12-06
 
@@ -375,10 +375,18 @@ Exit: manifests and exact ground truth are independently reproducible, and the
 
 ### 6H.2 Physical format and topology rules
 
-- Define the next HNSW physical format version with `M0`, navigation mode and
-  segment identity.
-- Preserve version-1 reopen and fail-closed unknown-version behavior.
-- Implement level-specific validation, checksums and architecture fences.
+Implementation state: complete. Clean-source evidence is recorded in
+[`baselines/phase6h2-format-v2-validation.json`](baselines/phase6h2-format-v2-validation.json).
+
+- `MYCLHNW1` format version 2 persists derived `M0 = 2 × M`, direct-metric
+  navigation mode and deterministic segment identity/ordinal/count binding.
+- Level zero validates against `M0`; upper levels continue to validate against
+  `M`. Prefix/header version mismatches, unsupported navigation modes, malformed
+  segment identities and unknown versions fail closed.
+- Format version 1 remains readable for file-backed search and storage-manifest
+  restart compatibility. New writes use version 2.
+- Header, identity, vector and graph sections remain independently checksummed;
+  the existing HNSW authority import fence remains intact.
 
 Exit: round-trip, corruption, unknown-version, legacy-reopen and deterministic
 format tests pass.
