@@ -375,14 +375,22 @@ func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
 	if err := candidate.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if candidate.MinimumSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 {
+	if candidate.MinimumSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 {
 		t.Fatalf("candidate ANN runtime policy = %+v", candidate)
+	}
+	if _, err := NewWithANNRuntimePolicy(fixture.module.catalog, fixture.module.generations, fixture.module.population, fixture.module.types, fixture.module.security, nil, nil, &candidate); err == nil {
+		t.Fatal("candidate ANN runtime policy accepted the default 50000-candidate execution budget")
+	}
+	hard := retrievalmodel.HardExecutionBudget()
+	if _, err := NewWithANNRuntimePolicy(fixture.module.catalog, fixture.module.generations, fixture.module.population, fixture.module.types, fixture.module.security, nil, &hard, &candidate); err != nil {
+		t.Fatalf("candidate ANN runtime policy with hard bounded budget: %v", err)
 	}
 	for _, invalid := range []ANNRuntimePolicy{
 		{MinimumSearchEffort: 199, MaximumSearchEffort: 4_096},
 		{MinimumSearchEffort: 1_600, MaximumSearchEffort: 800},
 		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_097},
 		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_096, ExactFilteredCandidateThreshold: 10_001},
+		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_096, MinimumCandidateBudget: 500_001},
 	} {
 		if err := invalid.Validate(); err == nil {
 			t.Fatalf("Validate() accepted %+v", invalid)
@@ -395,6 +403,7 @@ func TestBenchmarkCandidateANNRuntimePolicyUsesCurrentSafeExactFilteredEnumerati
 	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
 	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: vectorBytes(t, 100, 0), idB: vectorBytes(t, -100, 0)})
 	fixture.module.annRuntime = BenchmarkCandidateANNRuntimePolicy()
+	fixture.module.executionBudget = retrievalmodel.HardExecutionBudget()
 	request := fixture.request()
 	request.Limit = 1
 	request.EligibleEntities = []retrievalmodel.EntityRef{fixture.entityB}

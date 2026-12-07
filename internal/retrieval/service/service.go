@@ -22,6 +22,7 @@ type ANNRuntimePolicy struct {
 	MinimumSearchEffort             int
 	MaximumSearchEffort             int
 	ExactFilteredCandidateThreshold uint64
+	MinimumCandidateBudget          uint64
 }
 
 func (policy ANNRuntimePolicy) normalized() ANNRuntimePolicy {
@@ -42,6 +43,9 @@ func (policy ANNRuntimePolicy) Validate() error {
 	if policy.ExactFilteredCandidateThreshold > 10_000 {
 		return errors.New("retrieval service: ANN exact-filtered threshold exceeds 10000 candidates")
 	}
+	if policy.MinimumCandidateBudget > retrievalmodel.HardExecutionBudget().MaximumCandidatesExamined {
+		return errors.New("retrieval service: ANN minimum candidate budget exceeds the hard ceiling")
+	}
 	return nil
 }
 
@@ -49,7 +53,10 @@ func (policy ANNRuntimePolicy) Validate() error {
 // representative, stress, release-scale, recovery and cross-architecture gates
 // pass. New() deliberately continues to install the conservative legacy policy.
 func BenchmarkCandidateANNRuntimePolicy() ANNRuntimePolicy {
-	return ANNRuntimePolicy{MinimumSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort, ExactFilteredCandidateThreshold: 2_048}
+	return ANNRuntimePolicy{
+		MinimumSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort,
+		ExactFilteredCandidateThreshold: 2_048, MinimumCandidateBudget: 500_000,
+	}
 }
 
 type Module struct {
@@ -87,6 +94,9 @@ func NewWithANNRuntimePolicy(catalog Catalog, generations GenerationStore, popul
 	}
 	if err := policy.Validate(); err != nil {
 		return nil, err
+	}
+	if budget.MaximumCandidatesExamined < policy.MinimumCandidateBudget {
+		return nil, errors.New("retrieval service: execution candidate budget is below the ANN runtime policy minimum")
 	}
 	var immutableCoverageCeiling *retrievalmodel.CoverageBudget
 	if coverageCeiling != nil {
