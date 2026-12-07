@@ -422,7 +422,8 @@ score or exact behavior changes.
 
 ### 6H.4 Segmented generation storage and build
 
-Implementation state: complete. Clean-source ARM64 evidence publication is pending the final controlled rerun.
+Implementation state: complete. Clean-source ARM64 evidence is recorded in
+[`baselines/phase6h4-segmented-storage-development-arm64.json`](baselines/phase6h4-segmented-storage-development-arm64.json).
 
 - Segmented manifest version 2 binds deterministic segment filenames, ordinals,
   identity ranges, per-section checksums, common construction/security/revision
@@ -443,9 +444,9 @@ Implementation state: complete. Clean-source ARM64 evidence publication is pendi
   deliberately unavailable and fails closed until Phase 6H.5; `AUTO` may retain
   existing exact behavior.
 - The clean 25,000 × 768 inner-product construction gate measured peak heap
-  `163,435,792` bytes and peak Go system memory `182,204,728` bytes, below the
-  512 MiB ceiling. Build time was `6m21.147s`; cumulative allocation remained
-  `7,044,553,120` bytes and is recorded rather than mislabeled as peak memory.
+  `162,820,600` bytes and peak Go system memory `182,221,112` bytes, below the
+  512 MiB ceiling. Build time was `6m35.669s`; cumulative allocation remained
+  `7,044,598,256` bytes and is recorded rather than mislabeled as peak memory.
 
 Exit: cancellation, crash, restart, predecessor, corruption and leadership tests
 prove no partial serving and no leaked pins or temporary artifacts.
