@@ -42,13 +42,14 @@ const (
 )
 
 type Configuration struct {
-	Dimensions            uint32
-	Metric                indexmodel.Metric
-	MaximumConnections    uint32
-	ConstructionEffort    uint32
-	NeighborSelectionMode NeighborSelectionMode
-	CandidateExtension    bool
-	NavigationMode        NavigationMode
+	Dimensions             uint32
+	Metric                 indexmodel.Metric
+	MaximumConnections     uint32
+	maximumBaseConnections uint32
+	ConstructionEffort     uint32
+	NeighborSelectionMode  NeighborSelectionMode
+	CandidateExtension     bool
+	NavigationMode         NavigationMode
 }
 
 type Entry struct {
@@ -118,7 +119,17 @@ func (configuration Configuration) Normalized() Configuration {
 
 func (configuration Configuration) MaximumBaseConnections() uint32 {
 	configuration = configuration.Normalized()
+	if configuration.maximumBaseConnections != 0 {
+		return configuration.maximumBaseConnections
+	}
 	return configuration.MaximumConnections * 2
+}
+
+// WithMaximumBaseConnections exists for controlled physical-parameter tuning.
+// Production construction continues to use the derived default M0 = 2 × M.
+func (configuration Configuration) WithMaximumBaseConnections(value uint32) Configuration {
+	configuration.maximumBaseConnections = value
+	return configuration
 }
 
 func (configuration Configuration) Validate() error {
@@ -136,6 +147,10 @@ func (configuration Configuration) Validate() error {
 	}
 	if configuration.ConstructionEffort < MinimumConstructionEffort || configuration.ConstructionEffort > MaximumConstructionEffort || configuration.ConstructionEffort < configuration.MaximumConnections {
 		return fmt.Errorf("%w: construction effort must be between %d and %d and at least maximum connections", ErrInvalidConfiguration, MinimumConstructionEffort, MaximumConstructionEffort)
+	}
+	maximumBaseConnections := configuration.MaximumBaseConnections()
+	if maximumBaseConnections < configuration.MaximumConnections || maximumBaseConnections > configuration.MaximumConnections*2 {
+		return fmt.Errorf("%w: maximum base connections must be between M and 2M", ErrInvalidConfiguration)
 	}
 	switch configuration.NeighborSelectionMode {
 	case NeighborSelectionNearest, NeighborSelectionDiversified:

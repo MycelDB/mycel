@@ -387,11 +387,15 @@ func (r *Reader) Close() error {
 }
 
 func (header Header) Configuration() Configuration {
-	return Configuration{
+	configuration := Configuration{
 		Dimensions: header.Dimensions, Metric: header.Metric,
 		MaximumConnections: header.MaximumConnections, ConstructionEffort: header.ConstructionEffort,
 		NeighborSelectionMode: header.NeighborSelectionMode, CandidateExtension: header.CandidateExtension, NavigationMode: header.NavigationMode,
 	}
+	if header.Version >= TopologyFormatVersion {
+		configuration = configuration.WithMaximumBaseConnections(header.MaximumBaseConnections)
+	}
+	return configuration
 }
 
 func (header Header) degreeLimit(level int) uint32 {

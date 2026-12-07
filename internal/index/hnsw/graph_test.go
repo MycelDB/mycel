@@ -26,11 +26,27 @@ func TestConfigurationDefaultsAndBounds(t *testing.T) {
 		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 3, ConstructionEffort: 200},
 		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, ConstructionEffort: 15},
 		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, ConstructionEffort: 200, NeighborSelectionMode: "INVALID"},
+		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, maximumBaseConnections: 15, ConstructionEffort: 200},
+		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, maximumBaseConnections: 33, ConstructionEffort: 200},
 		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, ConstructionEffort: 200, NavigationMode: "INVALID"},
 	} {
 		if err := invalid.Validate(); err == nil {
 			t.Fatalf("Validate() accepted %+v", invalid)
 		}
+	}
+}
+
+func TestMaximumBaseConnectionsSupportsControlledMAnd2MTuning(t *testing.T) {
+	configuration := DefaultConfiguration(8, indexmodel.MetricInnerProduct)
+	if got := configuration.MaximumBaseConnections(); got != 2*configuration.MaximumConnections {
+		t.Fatalf("default M0 = %d, want %d", got, 2*configuration.MaximumConnections)
+	}
+	configuration = configuration.WithMaximumBaseConnections(configuration.MaximumConnections)
+	if err := configuration.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := configuration.MaximumBaseConnections(); got != configuration.MaximumConnections {
+		t.Fatalf("controlled M0 = %d, want M=%d", got, configuration.MaximumConnections)
 	}
 }
 

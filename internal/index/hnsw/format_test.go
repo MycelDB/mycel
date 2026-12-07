@@ -91,6 +91,30 @@ func TestFormatCurrentPersistsSegmentIdentity(t *testing.T) {
 	}
 }
 
+func TestFormatCurrentPersistsControlledBaseConnectionCapacity(t *testing.T) {
+	configuration := DefaultConfiguration(8, indexmodel.MetricInnerProduct)
+	configuration = configuration.WithMaximumBaseConnections(configuration.MaximumConnections)
+	graph, err := Build(testEntries(128, 8, 73), configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "controlled-m0.mycelhnsw")
+	if _, err := WriteFile(context.Background(), path, validFormatHeader(), graph); err != nil {
+		t.Fatal(err)
+	}
+	reader, _, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if got := reader.Header().MaximumBaseConnections; got != configuration.MaximumConnections {
+		t.Fatalf("persisted M0 = %d, want M=%d", got, configuration.MaximumConnections)
+	}
+	if got := reader.Header().Configuration().MaximumBaseConnections(); got != configuration.MaximumConnections {
+		t.Fatalf("reopened M0 = %d, want M=%d", got, configuration.MaximumConnections)
+	}
+}
+
 func TestFormatCurrentPersistsMetricAwareConstruction(t *testing.T) {
 	configuration := DefaultConfiguration(16, indexmodel.MetricInnerProduct)
 	configuration.NavigationMode = NavigationModeMIPSAugmentedL2
@@ -264,7 +288,7 @@ func TestFormatCurrentRejectsInvalidNavigationAndSegmentIdentity(t *testing.T) {
 		t.Fatalf("Validate(segment) error = %v, want ErrInvalidFormat", err)
 	}
 	invalidBase := header
-	invalidBase.MaximumBaseConnections--
+	invalidBase.MaximumBaseConnections = invalidBase.MaximumConnections - 1
 	if err := invalidBase.Validate(); !errors.Is(err, ErrInvalidFormat) {
 		t.Fatalf("Validate(M0) error = %v, want ErrInvalidFormat", err)
 	}
