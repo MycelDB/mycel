@@ -134,75 +134,80 @@ func TestStorePublishesAndReopensHNSWGeneration(t *testing.T) {
 	}
 	defer reopened.Close()
 	header := reopened.Manifest().Header
-	if header.Version != indexhnsw.FormatVersion || header.Algorithm != indexmodel.AlgorithmHNSW || header.MaximumBaseConnections != header.MaximumConnections*2 || header.NavigationMode != indexhnsw.NavigationModeDirectMetric || header.SegmentCount != 1 || header.SegmentID != indexhnsw.StableSegmentID(header.GenerationID, 0, 1) || reopened.Manifest().IDsSHA256 == "" || reopened.Manifest().VectorsSHA256 == "" || reopened.Manifest().GraphSHA256 == "" {
+	if header.Version != indexhnsw.FormatVersion || header.Algorithm != indexmodel.AlgorithmHNSW || header.MaximumBaseConnections != header.MaximumConnections*2 || header.NavigationMode != indexhnsw.NavigationModeDirectMetric || header.NavigationNormalization != 0 || header.NeighborSelectionMode != indexhnsw.NeighborSelectionDiversified || header.CandidateExtension || header.SegmentCount != 1 || header.SegmentID != indexhnsw.StableSegmentID(header.GenerationID, 0, 1) || reopened.Manifest().IDsSHA256 == "" || reopened.Manifest().VectorsSHA256 == "" || reopened.Manifest().GraphSHA256 == "" {
 		t.Fatalf("reopened HNSW manifest = %+v", reopened.Manifest())
 	}
 }
 
-func TestStoreReopensLegacyHNSWV1Generation(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	store, err := Open(ctx, root)
-	if err != nil {
-		t.Fatal(err)
+func TestStoreReopensPriorHNSWGenerationVersions(t *testing.T) {
+	writers := []struct {
+		name    string
+		version uint32
+		write   func(context.Context, string, indexhnsw.Header, *indexhnsw.Graph) (indexhnsw.Metadata, error)
+	}{
+		{name: "v1", version: indexhnsw.LegacyFormatVersion, write: indexhnsw.WriteLegacyFileV1},
+		{name: "v2", version: indexhnsw.TopologyFormatVersion, write: indexhnsw.WriteLegacyFileV2},
 	}
-	request, query := hnswBuildRequest(t, 1, "")
-	publication, err := store.BeginBuild(ctx, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := publication.Activate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	directory := filepath.Join(root, "generations", string(request.Header.GenerationID))
-	artifactPath := filepath.Join(directory, hnswFileName)
-	if err := os.Remove(artifactPath); err != nil {
-		t.Fatal(err)
-	}
-	legacyHeader := publication.manifest.Header
-	legacyHeader.Version = indexhnsw.LegacyFormatVersion
-	legacyHeader.MaximumBaseConnections = 0
-	legacyHeader.NavigationMode = ""
-	legacyHeader.SegmentID = ""
-	legacyHeader.SegmentOrdinal = 0
-	legacyHeader.SegmentCount = 0
-	metadata, err := indexhnsw.WriteLegacyFileV1(ctx, artifactPath, legacyHeader.hnsw(), request.HNSWGraph)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, _, err := indexhnsw.Open(ctx, artifactPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyHeader = generationHeaderFromHNSW(reader.Header())
-	_ = reader.Close()
-	manifest := publication.manifest
-	manifest.Header = legacyHeader
-	manifest.FileBytes, manifest.FileSHA256 = metadata.Bytes, metadata.SHA256
-	manifest.HeaderSHA256, manifest.IDsSHA256 = metadata.HeaderSHA256, metadata.IDsSHA256
-	manifest.VectorsSHA256, manifest.GraphSHA256 = metadata.VectorsSHA256, metadata.GraphSHA256
-	manifest.ManifestDigest, err = manifestDigest(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeJSONAtomic(directory, manifestName, manifest); err != nil {
-		t.Fatal(err)
-	}
-	restarted, err := Open(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := restarted.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.Close()
-	if handle.Manifest().Header.Version != indexhnsw.LegacyFormatVersion {
-		t.Fatalf("legacy HNSW version = %d", handle.Manifest().Header.Version)
-	}
-	result, err := handle.HNSWReader().Search(query, indexhnsw.SearchOptions{Limit: 2, Effort: 4, MaximumCandidates: 64})
-	if err != nil || len(result.Candidates) != 2 {
-		t.Fatalf("legacy Search() result=%+v error=%v", result, err)
+	for _, item := range writers {
+		t.Run(item.name, func(t *testing.T) {
+			ctx := context.Background()
+			root := t.TempDir()
+			store, err := Open(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, query := hnswBuildRequest(t, 1, "")
+			publication, err := store.BeginBuild(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := publication.Activate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			directory := filepath.Join(root, "generations", string(request.Header.GenerationID))
+			artifactPath := filepath.Join(directory, hnswFileName)
+			if err := os.Remove(artifactPath); err != nil {
+				t.Fatal(err)
+			}
+			metadata, err := item.write(ctx, artifactPath, publication.manifest.Header.hnsw(), request.HNSWGraph)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, _, err := indexhnsw.Open(ctx, artifactPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			priorHeader := generationHeaderFromHNSW(reader.Header())
+			_ = reader.Close()
+			manifest := publication.manifest
+			manifest.Header = priorHeader
+			manifest.FileBytes, manifest.FileSHA256 = metadata.Bytes, metadata.SHA256
+			manifest.HeaderSHA256, manifest.IDsSHA256 = metadata.HeaderSHA256, metadata.IDsSHA256
+			manifest.VectorsSHA256, manifest.GraphSHA256 = metadata.VectorsSHA256, metadata.GraphSHA256
+			manifest.ManifestDigest, err = manifestDigest(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSONAtomic(directory, manifestName, manifest); err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := Open(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err := restarted.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer handle.Close()
+			if handle.Manifest().Header.Version != item.version {
+				t.Fatalf("prior HNSW version = %d, want %d", handle.Manifest().Header.Version, item.version)
+			}
+			result, err := handle.HNSWReader().Search(query, indexhnsw.SearchOptions{Limit: 2, Effort: 4, MaximumCandidates: 64})
+			if err != nil || len(result.Candidates) != 2 {
+				t.Fatalf("prior Search() result=%+v error=%v", result, err)
+			}
+		})
 	}
 }
 

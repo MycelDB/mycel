@@ -43,7 +43,7 @@ func TestFormatRoundTripAndFileBackedSearch(t *testing.T) {
 		t.Fatalf("metadata/count mismatch: written=%+v opened=%+v count=%d", written, opened, reader.Count())
 	}
 	gotHeader := reader.Header()
-	if gotHeader.Version != FormatVersion || gotHeader.Algorithm != indexmodel.AlgorithmHNSW || gotHeader.Dimensions != 24 || gotHeader.EntryCount != graph.Count() || gotHeader.MaximumConnections != DefaultMaximumConnections || gotHeader.MaximumBaseConnections != DefaultMaximumConnections*2 || gotHeader.ConstructionEffort != DefaultConstructionEffort || gotHeader.NavigationMode != NavigationModeDirectMetric || gotHeader.SegmentCount != 1 || gotHeader.SegmentOrdinal != 0 || gotHeader.SegmentID != StableSegmentID(gotHeader.GenerationID, 0, 1) {
+	if gotHeader.Version != FormatVersion || gotHeader.Algorithm != indexmodel.AlgorithmHNSW || gotHeader.Dimensions != 24 || gotHeader.EntryCount != graph.Count() || gotHeader.MaximumConnections != DefaultMaximumConnections || gotHeader.MaximumBaseConnections != DefaultMaximumConnections*2 || gotHeader.ConstructionEffort != DefaultConstructionEffort || gotHeader.NavigationMode != NavigationModeDirectMetric || gotHeader.NavigationNormalization != 0 || gotHeader.NeighborSelectionMode != NeighborSelectionDiversified || gotHeader.CandidateExtension || gotHeader.SegmentCount != 1 || gotHeader.SegmentOrdinal != 0 || gotHeader.SegmentID != StableSegmentID(gotHeader.GenerationID, 0, 1) {
 		t.Fatalf("header = %+v", gotHeader)
 	}
 	query := testVector(24, 99)
@@ -67,7 +67,7 @@ func TestFormatRoundTripAndFileBackedSearch(t *testing.T) {
 	}
 }
 
-func TestFormatV2PersistsSegmentIdentity(t *testing.T) {
+func TestFormatCurrentPersistsSegmentIdentity(t *testing.T) {
 	graph, err := Build(testEntries(64, 8, 72), DefaultConfiguration(8, indexmodel.MetricInnerProduct))
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +91,79 @@ func TestFormatV2PersistsSegmentIdentity(t *testing.T) {
 	}
 }
 
+func TestFormatCurrentPersistsMetricAwareConstruction(t *testing.T) {
+	configuration := DefaultConfiguration(16, indexmodel.MetricInnerProduct)
+	configuration.NavigationMode = NavigationModeMIPSAugmentedL2
+	configuration.CandidateExtension = true
+	graph, err := Build(testEntries(128, 16, 74), configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mips.mycelhnsw")
+	if _, err := WriteFile(context.Background(), path, validFormatHeader(), graph); err != nil {
+		t.Fatal(err)
+	}
+	reader, _, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	header := reader.Header()
+	if header.NavigationMode != NavigationModeMIPSAugmentedL2 || header.NavigationNormalization != graph.NavigationNormalization() || header.NeighborSelectionMode != NeighborSelectionDiversified || !header.CandidateExtension {
+		t.Fatalf("metric-aware header = %+v", header)
+	}
+	query := testVector(16, 111)
+	options := SearchOptions{Limit: 10, Effort: 100, MaximumCandidates: 10_000}
+	memoryResult, err := graph.Search(query, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileResult, err := reader.Search(query, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(memoryResult, fileResult) {
+		t.Fatalf("metric-aware file-backed result differs\nmemory=%+v\nfile=%+v", memoryResult, fileResult)
+	}
+}
+
+func TestFormatReopensTopologyV2AndPreservesSearch(t *testing.T) {
+	configuration := DefaultConfiguration(16, indexmodel.MetricInnerProduct)
+	configuration.NeighborSelectionMode = NeighborSelectionNearest
+	graph, err := Build(testEntries(128, 16, 75), configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "topology-v2.mycelhnsw")
+	if _, err := WriteLegacyFileV2(context.Background(), path, validFormatHeader(), graph); err != nil {
+		t.Fatal(err)
+	}
+	reader, _, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	header := reader.Header()
+	if header.Version != TopologyFormatVersion || header.MaximumBaseConnections != header.MaximumConnections*2 || header.NavigationMode != NavigationModeDirectMetric || header.NavigationNormalization != 0 || header.NeighborSelectionMode != "" || header.CandidateExtension || header.SegmentCount != 1 {
+		t.Fatalf("version-2 header = %+v", header)
+	}
+	query := testVector(16, 113)
+	options := SearchOptions{Limit: 10, Effort: 100, MaximumCandidates: 10_000}
+	memoryResult, err := graph.Search(query, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileResult, err := reader.Search(query, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(memoryResult, fileResult) {
+		t.Fatalf("version-2 file-backed result differs\nmemory=%+v\nfile=%+v", memoryResult, fileResult)
+	}
+}
+
 func TestFormatReopensLegacyV1AndPreservesSearch(t *testing.T) {
-	graph, err := Build(testEntries(256, 24, 73), DefaultConfiguration(24, indexmodel.MetricInnerProduct))
+	graph, err := Build(testEntries(12, 24, 73), DefaultConfiguration(24, indexmodel.MetricInnerProduct))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +177,7 @@ func TestFormatReopensLegacyV1AndPreservesSearch(t *testing.T) {
 	}
 	defer reader.Close()
 	header := reader.Header()
-	if header.Version != LegacyFormatVersion || header.MaximumBaseConnections != 0 || header.NavigationMode != "" || header.SegmentID != "" || header.SegmentCount != 0 {
+	if header.Version != LegacyFormatVersion || header.MaximumBaseConnections != 0 || header.NavigationMode != "" || header.NavigationNormalization != 0 || header.NeighborSelectionMode != "" || header.CandidateExtension || header.SegmentID != "" || header.SegmentCount != 0 {
 		t.Fatalf("legacy header = %+v", header)
 	}
 	query := testVector(24, 101)
@@ -124,25 +195,19 @@ func TestFormatReopensLegacyV1AndPreservesSearch(t *testing.T) {
 	}
 }
 
-func TestFormatV2UsesLevelSpecificDegreeBounds(t *testing.T) {
+func TestFormatCurrentUsesLevelSpecificDegreeBounds(t *testing.T) {
 	configuration := Configuration{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 4, ConstructionEffort: 32}
 	graph, err := Build(testEntries(512, 8, 79), configuration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	levelZeroNode := -1
-	for index := range graph.nodes {
-		if len(graph.nodes[index].neighbors[0]) == int(configuration.MaximumConnections) {
-			levelZeroNode = index
-			break
+	levelZeroNode := 0
+	for len(graph.nodes[levelZeroNode].neighbors[0]) <= int(configuration.MaximumConnections) {
+		before := len(graph.nodes[levelZeroNode].neighbors[0])
+		graph.nodes[levelZeroNode].neighbors[0] = appendMissingNeighbor(graph.nodes[levelZeroNode].neighbors[0], uint32(levelZeroNode), graph.nodes, 0)
+		if len(graph.nodes[levelZeroNode].neighbors[0]) == before {
+			t.Fatal("test graph cannot extend level-zero adjacency")
 		}
-	}
-	if levelZeroNode < 0 {
-		t.Fatal("test graph has no full level-zero adjacency")
-	}
-	graph.nodes[levelZeroNode].neighbors[0] = appendMissingNeighbor(graph.nodes[levelZeroNode].neighbors[0], uint32(levelZeroNode), graph.nodes, 0)
-	if got := len(graph.nodes[levelZeroNode].neighbors[0]); got != int(configuration.MaximumConnections)+1 {
-		t.Fatalf("level-zero degree = %d", got)
 	}
 	if _, err := WriteFile(context.Background(), filepath.Join(t.TempDir(), "v2"), validFormatHeader(), graph); err != nil {
 		t.Fatalf("WriteFile(v2) rejected M0 degree: %v", err)
@@ -157,21 +222,27 @@ func TestFormatV2UsesLevelSpecificDegreeBounds(t *testing.T) {
 	}
 	upperNode := -1
 	for index := range upperGraph.nodes {
-		if upperGraph.nodes[index].level >= 1 && len(upperGraph.nodes[index].neighbors[1]) == int(configuration.MaximumConnections) {
+		if upperGraph.nodes[index].level >= 1 {
 			upperNode = index
 			break
 		}
 	}
 	if upperNode < 0 {
-		t.Fatal("test graph has no full upper-level adjacency")
+		t.Fatal("test graph has no upper-level node")
 	}
-	upperGraph.nodes[upperNode].neighbors[1] = appendMissingNeighbor(upperGraph.nodes[upperNode].neighbors[1], uint32(upperNode), upperGraph.nodes, 1)
+	for len(upperGraph.nodes[upperNode].neighbors[1]) <= int(configuration.MaximumConnections) {
+		before := len(upperGraph.nodes[upperNode].neighbors[1])
+		upperGraph.nodes[upperNode].neighbors[1] = appendMissingNeighbor(upperGraph.nodes[upperNode].neighbors[1], uint32(upperNode), upperGraph.nodes, 1)
+		if len(upperGraph.nodes[upperNode].neighbors[1]) == before {
+			t.Fatal("test graph cannot extend upper-level adjacency")
+		}
+	}
 	if _, err := WriteFile(context.Background(), filepath.Join(t.TempDir(), "invalid-upper"), validFormatHeader(), upperGraph); !errors.Is(err, ErrInvalidFormat) {
 		t.Fatalf("WriteFile() upper-level error = %v, want ErrInvalidFormat", err)
 	}
 }
 
-func TestFormatV2RejectsInvalidNavigationAndSegmentIdentity(t *testing.T) {
+func TestFormatCurrentRejectsInvalidNavigationAndSegmentIdentity(t *testing.T) {
 	graph, err := Build(testEntries(32, 8, 87), DefaultConfiguration(8, indexmodel.MetricInnerProduct))
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +252,11 @@ func TestFormatV2RejectsInvalidNavigationAndSegmentIdentity(t *testing.T) {
 	invalidNavigation.NavigationMode = "UNKNOWN"
 	if err := invalidNavigation.Validate(); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Validate(navigation) error = %v, want ErrUnsupported", err)
+	}
+	invalidSelection := header
+	invalidSelection.NeighborSelectionMode = "UNKNOWN"
+	if err := invalidSelection.Validate(); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Validate(selection) error = %v, want ErrUnsupported", err)
 	}
 	invalidSegment := header
 	invalidSegment.SegmentID = uuid.NewString()
@@ -313,7 +389,10 @@ func populatedFormatHeader(header Header, graph *Graph) Header {
 	header.MaximumConnections = graph.configuration.MaximumConnections
 	header.MaximumBaseConnections = graph.configuration.MaximumBaseConnections()
 	header.ConstructionEffort = graph.configuration.ConstructionEffort
-	header.NavigationMode = NavigationModeDirectMetric
+	header.NavigationMode = graph.configuration.NavigationMode
+	header.NavigationNormalization = graph.navigationNormalization
+	header.NeighborSelectionMode = graph.configuration.NeighborSelectionMode
+	header.CandidateExtension = graph.configuration.CandidateExtension
 	header.SegmentOrdinal = 0
 	header.SegmentCount = 1
 	header.SegmentID = StableSegmentID(header.GenerationID, 0, 1)

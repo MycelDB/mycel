@@ -3,6 +3,7 @@ package hnsw
 import (
 	"bytes"
 	"container/heap"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -33,11 +34,21 @@ var (
 	ErrCandidateLimit       = errors.New("hnsw: candidate limit exceeded")
 )
 
+type NeighborSelectionMode string
+
+const (
+	NeighborSelectionNearest     NeighborSelectionMode = "NEAREST"
+	NeighborSelectionDiversified NeighborSelectionMode = "DIVERSIFIED"
+)
+
 type Configuration struct {
-	Dimensions         uint32
-	Metric             indexmodel.Metric
-	MaximumConnections uint32
-	ConstructionEffort uint32
+	Dimensions            uint32
+	Metric                indexmodel.Metric
+	MaximumConnections    uint32
+	ConstructionEffort    uint32
+	NeighborSelectionMode NeighborSelectionMode
+	CandidateExtension    bool
+	NavigationMode        NavigationMode
 }
 
 type Entry struct {
@@ -65,17 +76,19 @@ type SearchResult struct {
 }
 
 type Graph struct {
-	configuration Configuration
-	nodes         []node
-	entryPoint    uint32
-	maximumLevel  uint8
+	configuration           Configuration
+	navigationNormalization float64
+	nodes                   []node
+	entryPoint              uint32
+	maximumLevel            uint8
 }
 
 type node struct {
-	id        uuid.UUID
-	vector    []float32
-	level     uint8
-	neighbors [][]uint32
+	id            uuid.UUID
+	vector        []float32
+	navigationAux float64
+	level         uint8
+	neighbors     [][]uint32
 }
 
 func DefaultConfiguration(dimensions uint32, metric indexmodel.Metric) Configuration {
@@ -93,6 +106,12 @@ func (configuration Configuration) Normalized() Configuration {
 	}
 	if configuration.ConstructionEffort == 0 {
 		configuration.ConstructionEffort = DefaultConstructionEffort
+	}
+	if configuration.NeighborSelectionMode == "" {
+		configuration.NeighborSelectionMode = NeighborSelectionDiversified
+	}
+	if configuration.NavigationMode == "" {
+		configuration.NavigationMode = NavigationModeDirectMetric
 	}
 	return configuration
 }
@@ -118,15 +137,43 @@ func (configuration Configuration) Validate() error {
 	if configuration.ConstructionEffort < MinimumConstructionEffort || configuration.ConstructionEffort > MaximumConstructionEffort || configuration.ConstructionEffort < configuration.MaximumConnections {
 		return fmt.Errorf("%w: construction effort must be between %d and %d and at least maximum connections", ErrInvalidConfiguration, MinimumConstructionEffort, MaximumConstructionEffort)
 	}
+	switch configuration.NeighborSelectionMode {
+	case NeighborSelectionNearest, NeighborSelectionDiversified:
+	default:
+		return fmt.Errorf("%w: unsupported neighbor selection mode %q", ErrInvalidConfiguration, configuration.NeighborSelectionMode)
+	}
+	if configuration.CandidateExtension && configuration.NeighborSelectionMode != NeighborSelectionDiversified {
+		return fmt.Errorf("%w: candidate extension requires diversified neighbor selection", ErrInvalidConfiguration)
+	}
+	switch configuration.NavigationMode {
+	case NavigationModeDirectMetric:
+	case NavigationModeNormalizedCosine:
+		if configuration.Metric != indexmodel.MetricCosine {
+			return fmt.Errorf("%w: normalized-cosine navigation requires cosine metric", ErrInvalidConfiguration)
+		}
+	case NavigationModeMIPSAugmentedL2:
+		if configuration.Metric != indexmodel.MetricInnerProduct {
+			return fmt.Errorf("%w: MIPS navigation requires inner-product metric", ErrInvalidConfiguration)
+		}
+	default:
+		return fmt.Errorf("%w: unsupported navigation mode %q", ErrInvalidConfiguration, configuration.NavigationMode)
+	}
 	return nil
 }
 
 func Build(entries []Entry, configuration Configuration) (*Graph, error) {
+	return BuildContext(context.Background(), entries, configuration)
+}
+
+func BuildContext(ctx context.Context, entries []Entry, configuration Configuration) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	configuration = configuration.Normalized()
 	if err := configuration.Validate(); err != nil {
 		return nil, err
 	}
-	canonical, err := canonicalEntries(entries, configuration)
+	canonical, err := canonicalEntries(ctx, entries, configuration)
 	if err != nil {
 		return nil, err
 	}
@@ -134,13 +181,19 @@ func Build(entries []Entry, configuration Configuration) (*Graph, error) {
 	if len(canonical) == 0 {
 		return graph, nil
 	}
+	graph.navigationNormalization = navigationNormalization(canonical, configuration)
 	graph.nodes = make([]node, 0, len(canonical))
 	for _, entry := range canonical {
-		if err := graph.insert(entry); err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := graph.insert(ctx, entry); err != nil {
 			return nil, err
 		}
 	}
-	graph.ensureLevelZeroReachability()
+	if err := graph.repairLevelZeroReachability(ctx); err != nil {
+		return nil, err
+	}
 	return graph, nil
 }
 
@@ -172,6 +225,13 @@ func (g *Graph) MaximumLevel() uint8 {
 	return g.maximumLevel
 }
 
+func (g *Graph) NavigationNormalization() float64 {
+	if g == nil {
+		return 0
+	}
+	return g.navigationNormalization
+}
+
 func (g *Graph) Search(query []float32, options SearchOptions) (SearchResult, error) {
 	if g == nil {
 		return SearchResult{}, errors.New("hnsw: graph is nil")
@@ -179,13 +239,13 @@ func (g *Graph) Search(query []float32, options SearchOptions) (SearchResult, er
 	return search(g, query, options)
 }
 
-func (g *Graph) insert(entry canonicalEntry) error {
+func (g *Graph) insert(ctx context.Context, entry canonicalEntry) error {
 	level := deterministicLevel(entry.id, g.configuration)
 	newIndex := uint32(len(g.nodes))
 	// canonicalEntries already copied and validated the vector. Transfer that
 	// private copy into the node instead of retaining a second full-dimensional
 	// copy during large generation builds.
-	newNode := node{id: entry.id, vector: entry.vector, level: level, neighbors: make([][]uint32, int(level)+1)}
+	newNode := node{id: entry.id, vector: entry.vector, navigationAux: g.navigationAux(entry.vector), level: level, neighbors: make([][]uint32, int(level)+1)}
 	if len(g.nodes) == 0 {
 		g.nodes = append(g.nodes, newNode)
 		g.entryPoint = 0
@@ -194,11 +254,15 @@ func (g *Graph) insert(entry canonicalEntry) error {
 	}
 
 	query := newNode.vector
+	source := constructionSearchSource{graph: g, queryAux: newNode.navigationAux}
 	current := g.entryPoint
-	currentScore := vectorScore(g.configuration.Metric, query, g.nodes[current].vector)
+	currentScore := source.score(query, current)
 	for layer := int(g.maximumLevel); layer > int(level); layer-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var err error
-		current, currentScore, err = greedyAtLevel(g, query, current, currentScore, layer, nil, nil)
+		current, currentScore, err = greedyAtLevel(source, query, current, currentScore, layer, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -206,17 +270,20 @@ func (g *Graph) insert(entry canonicalEntry) error {
 	g.nodes = append(g.nodes, newNode)
 	upper := minInt(int(level), int(g.maximumLevel))
 	for layer := upper; layer >= 0; layer-- {
-		candidates, _, err := searchLayer(g, query, []scoredNode{{index: current, score: currentScore}}, int(g.configuration.ConstructionEffort), layer, nil, nil)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		candidates, _, err := searchLayer(source, query, []scoredNode{{index: current, score: currentScore}}, int(g.configuration.ConstructionEffort), layer, nil, nil)
 		if err != nil {
 			return err
 		}
-		selected := candidates
-		if len(selected) > int(g.configuration.MaximumConnections) {
-			selected = selected[:g.configuration.MaximumConnections]
+		if g.configuration.NeighborSelectionMode == NeighborSelectionDiversified && g.configuration.CandidateExtension {
+			candidates = g.extendCandidates(query, newNode.navigationAux, candidates, layer, int(g.configuration.ConstructionEffort), newIndex)
 		}
+		selected := g.selectNeighbors(query, newNode.navigationAux, candidates, layer, g.connectionLimit(layer), newIndex)
 		for _, candidate := range selected {
-			if candidate.index == newIndex {
-				continue
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			g.nodes[newIndex].neighbors[layer] = append(g.nodes[newIndex].neighbors[layer], candidate.index)
 			g.connectAndPrune(candidate.index, newIndex, layer)
@@ -236,77 +303,311 @@ func (g *Graph) insert(entry canonicalEntry) error {
 	return nil
 }
 
-func (g *Graph) ensureLevelZeroReachability() {
-	if len(g.nodes) < 2 {
-		return
+func (g *Graph) connectionLimit(level int) int {
+	if level == 0 {
+		return int(g.configuration.MaximumBaseConnections())
 	}
-	order := make([]uint32, 0, len(g.nodes))
-	order = append(order, g.entryPoint)
-	for index := range g.nodes {
-		candidate := uint32(index)
-		if candidate != g.entryPoint {
-			order = append(order, candidate)
-		}
-	}
-	for index := 0; index+1 < len(order); index++ {
-		g.connectRequired(order[index], order[index+1], 0)
-	}
+	return int(g.configuration.MaximumConnections)
 }
 
-func (g *Graph) connectRequired(nodeIndex, requiredNeighbor uint32, level int) {
-	neighbors := g.nodes[nodeIndex].neighbors[level]
-	for _, candidate := range neighbors {
-		if candidate == requiredNeighbor {
+func (g *Graph) extendCandidates(query []float32, queryAux float64, candidates []scoredNode, level, maximum int, excluded uint32) []scoredNode {
+	seen := make(map[uint32]struct{}, maximum)
+	extended := make([]scoredNode, 0, maximum)
+	add := func(candidate uint32, score float64) {
+		if len(extended) >= maximum*2 || candidate == excluded || int(candidate) >= len(g.nodes) {
 			return
 		}
+		if _, ok := seen[candidate]; ok {
+			return
+		}
+		seen[candidate] = struct{}{}
+		extended = append(extended, scoredNode{index: candidate, score: score})
 	}
-	scores := make([]scoredNode, 0, len(neighbors))
-	for _, candidate := range neighbors {
-		if candidate == nodeIndex || candidate == requiredNeighbor {
+	for _, candidate := range candidates {
+		add(candidate.index, candidate.score)
+	}
+	for _, candidate := range candidates {
+		if level > int(g.nodes[candidate.index].level) {
 			continue
 		}
-		scores = append(scores, scoredNode{index: candidate, score: vectorScore(g.configuration.Metric, g.nodes[nodeIndex].vector, g.nodes[candidate].vector)})
+		for _, neighbor := range g.nodes[candidate.index].neighbors[level] {
+			add(neighbor, g.navigationQueryScore(query, queryAux, g.nodes[neighbor]))
+		}
 	}
-	sortScoredNodes(scores)
-	keep := int(g.configuration.MaximumConnections) - 1
-	if len(scores) > keep {
-		scores = scores[:keep]
+	sortScoredNodes(extended)
+	if len(extended) > maximum {
+		extended = extended[:maximum]
 	}
-	g.nodes[nodeIndex].neighbors[level] = g.nodes[nodeIndex].neighbors[level][:0]
-	for _, candidate := range scores {
-		g.nodes[nodeIndex].neighbors[level] = append(g.nodes[nodeIndex].neighbors[level], candidate.index)
+	return extended
+}
+
+func (g *Graph) selectNeighbors(query []float32, queryAux float64, candidates []scoredNode, level, limit int, excluded uint32) []scoredNode {
+	seen := make(map[uint32]struct{}, len(candidates))
+	ordered := make([]scoredNode, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.index == excluded || int(candidate.index) >= len(g.nodes) || int(g.nodes[candidate.index].level) < level {
+			continue
+		}
+		if _, ok := seen[candidate.index]; ok {
+			continue
+		}
+		seen[candidate.index] = struct{}{}
+		ordered = append(ordered, candidate)
 	}
-	g.nodes[nodeIndex].neighbors[level] = append(g.nodes[nodeIndex].neighbors[level], requiredNeighbor)
-	sort.Slice(g.nodes[nodeIndex].neighbors[level], func(left, right int) bool {
-		return g.nodes[nodeIndex].neighbors[level][left] < g.nodes[nodeIndex].neighbors[level][right]
-	})
+	sortScoredNodes(ordered)
+	if g.configuration.NeighborSelectionMode == NeighborSelectionNearest {
+		if len(ordered) > limit {
+			ordered = ordered[:limit]
+		}
+		return ordered
+	}
+	selected := make([]scoredNode, 0, minInt(limit, len(ordered)))
+	pruned := make([]scoredNode, 0, len(ordered))
+	for _, candidate := range ordered {
+		candidateToQuery := g.diversificationScore(query, queryAux, g.nodes[candidate.index])
+		occluded := false
+		for _, existing := range selected {
+			if g.diversificationNodeScore(g.nodes[candidate.index], g.nodes[existing.index]) > candidateToQuery {
+				occluded = true
+				break
+			}
+		}
+		if occluded {
+			pruned = append(pruned, candidate)
+			continue
+		}
+		selected = append(selected, candidate)
+		if len(selected) == limit {
+			return selected
+		}
+	}
+	// Retain deterministically ordered pruned candidates when diversification
+	// alone does not fill the bounded adjacency. This preserves capacity without
+	// allowing a dense direction to displace every diverse candidate.
+	for _, candidate := range pruned {
+		selected = append(selected, candidate)
+		if len(selected) == limit {
+			break
+		}
+	}
+	return selected
 }
 
 func (g *Graph) connectAndPrune(nodeIndex, neighborIndex uint32, level int) {
-	neighbors := append(g.nodes[nodeIndex].neighbors[level], neighborIndex)
-	seen := make(map[uint32]struct{}, len(neighbors))
-	scores := make([]scoredNode, 0, len(neighbors))
+	neighbors := g.nodes[nodeIndex].neighbors[level]
+	position := sort.Search(len(neighbors), func(index int) bool { return neighbors[index] >= neighborIndex })
+	if position < len(neighbors) && neighbors[position] == neighborIndex {
+		return
+	}
+	limit := g.connectionLimit(level)
+	if len(neighbors) < limit {
+		neighbors = append(neighbors, 0)
+		copy(neighbors[position+1:], neighbors[position:])
+		neighbors[position] = neighborIndex
+		g.nodes[nodeIndex].neighbors[level] = neighbors
+		return
+	}
+	candidates := make([]scoredNode, 0, len(neighbors)+1)
 	for _, candidate := range neighbors {
-		if candidate == nodeIndex {
+		candidates = append(candidates, scoredNode{index: candidate, score: g.navigationNodeScore(g.nodes[nodeIndex], g.nodes[candidate])})
+	}
+	candidates = append(candidates, scoredNode{index: neighborIndex, score: g.navigationNodeScore(g.nodes[nodeIndex], g.nodes[neighborIndex])})
+	sortScoredNodes(candidates)
+	selected := g.selectUniqueNeighbors(g.nodes[nodeIndex].vector, g.nodes[nodeIndex].navigationAux, candidates, limit)
+	neighbors = neighbors[:0]
+	for _, candidate := range selected {
+		neighbors = append(neighbors, candidate.index)
+	}
+	sort.Slice(neighbors, func(left, right int) bool { return neighbors[left] < neighbors[right] })
+	g.nodes[nodeIndex].neighbors[level] = neighbors
+}
+
+func (g *Graph) selectUniqueNeighbors(query []float32, queryAux float64, ordered []scoredNode, limit int) []scoredNode {
+	if g.configuration.NeighborSelectionMode == NeighborSelectionNearest {
+		if len(ordered) > limit {
+			return ordered[:limit]
+		}
+		return ordered
+	}
+	selected := make([]scoredNode, 0, minInt(limit, len(ordered)))
+	pruned := make([]scoredNode, 0, len(ordered))
+	for _, candidate := range ordered {
+		candidateToQuery := g.diversificationScore(query, queryAux, g.nodes[candidate.index])
+		occluded := false
+		for _, existing := range selected {
+			if g.diversificationNodeScore(g.nodes[candidate.index], g.nodes[existing.index]) > candidateToQuery {
+				occluded = true
+				break
+			}
+		}
+		if occluded {
+			pruned = append(pruned, candidate)
+		} else {
+			selected = append(selected, candidate)
+			if len(selected) == limit {
+				return selected
+			}
+		}
+	}
+	for _, candidate := range pruned {
+		selected = append(selected, candidate)
+		if len(selected) == limit {
+			break
+		}
+	}
+	return selected
+}
+
+func (g *Graph) repairLevelZeroReachability(ctx context.Context) error {
+	if len(g.nodes) < 2 {
+		return nil
+	}
+	protected := make([]map[uint32]struct{}, len(g.nodes))
+	for repairs := 0; repairs < len(g.nodes); repairs++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reachable := g.levelZeroReachable()
+		if len(reachable) == len(g.nodes) {
+			return nil
+		}
+		target := firstUnreachable(reachable, len(g.nodes))
+		source, ok := g.repairSource(target, reachable, protected)
+		if !ok {
+			return fmt.Errorf("%w: no connectivity repair source", ErrInvalidEntry)
+		}
+		if protected[source] == nil {
+			protected[source] = make(map[uint32]struct{})
+		}
+		if protected[target] == nil {
+			protected[target] = make(map[uint32]struct{})
+		}
+		protected[source][target] = struct{}{}
+		protected[target][source] = struct{}{}
+		if err := g.connectRequired(source, target, protected[source]); err != nil {
+			return err
+		}
+		if err := g.connectRequired(target, source, protected[target]); err != nil {
+			return err
+		}
+		if len(g.levelZeroReachable()) <= len(reachable) {
+			return fmt.Errorf("%w: connectivity repair made no progress", ErrInvalidEntry)
+		}
+	}
+	return fmt.Errorf("%w: connectivity repair exceeded graph size", ErrInvalidEntry)
+}
+
+func (g *Graph) levelZeroReachable() map[uint32]struct{} {
+	reachable := make(map[uint32]struct{}, len(g.nodes))
+	queue := []uint32{g.entryPoint}
+	reachable[g.entryPoint] = struct{}{}
+	for len(queue) != 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, neighbor := range g.nodes[current].neighbors[0] {
+			if _, ok := reachable[neighbor]; ok {
+				continue
+			}
+			reachable[neighbor] = struct{}{}
+			queue = append(queue, neighbor)
+		}
+	}
+	return reachable
+}
+
+func firstUnreachable(reachable map[uint32]struct{}, count int) uint32 {
+	for index := 0; index < count; index++ {
+		candidate := uint32(index)
+		if _, ok := reachable[candidate]; !ok {
+			return candidate
+		}
+	}
+	return 0
+}
+
+func (g *Graph) repairSource(target uint32, reachable map[uint32]struct{}, protected []map[uint32]struct{}) (uint32, bool) {
+	limit := g.connectionLimit(0)
+	best, found, bestHasCapacity := uint32(0), false, false
+	bestScore := 0.0
+	for candidate := range reachable {
+		hasCapacity := len(g.nodes[candidate].neighbors[0]) < limit && len(protected[candidate]) < limit
+		score := g.navigationNodeScore(g.nodes[target], g.nodes[candidate])
+		if !found || hasCapacity && !bestHasCapacity || hasCapacity == bestHasCapacity && betterNode(score, candidate, bestScore, best) {
+			best, found, bestHasCapacity, bestScore = candidate, true, hasCapacity, score
+		}
+	}
+	return best, found
+}
+
+func (g *Graph) connectRequired(nodeIndex, requiredNeighbor uint32, protected map[uint32]struct{}) error {
+	limit := g.connectionLimit(0)
+	if len(protected) > limit {
+		return fmt.Errorf("%w: protected connectivity exceeds level-zero degree", ErrInvalidEntry)
+	}
+	seen := make(map[uint32]struct{}, len(g.nodes[nodeIndex].neighbors[0])+1)
+	candidates := make([]scoredNode, 0, len(g.nodes[nodeIndex].neighbors[0]))
+	for _, candidate := range g.nodes[nodeIndex].neighbors[0] {
+		if candidate == nodeIndex || candidate == requiredNeighbor {
+			continue
+		}
+		if _, ok := protected[candidate]; ok {
 			continue
 		}
 		if _, ok := seen[candidate]; ok {
 			continue
 		}
 		seen[candidate] = struct{}{}
-		scores = append(scores, scoredNode{index: candidate, score: vectorScore(g.configuration.Metric, g.nodes[nodeIndex].vector, g.nodes[candidate].vector)})
+		candidates = append(candidates, scoredNode{index: candidate, score: g.navigationNodeScore(g.nodes[nodeIndex], g.nodes[candidate])})
 	}
-	sortScoredNodes(scores)
-	if len(scores) > int(g.configuration.MaximumConnections) {
-		scores = scores[:g.configuration.MaximumConnections]
+	selected := g.selectNeighbors(g.nodes[nodeIndex].vector, g.nodes[nodeIndex].navigationAux, candidates, 0, limit-len(protected), nodeIndex)
+	neighbors := make([]uint32, 0, len(selected)+len(protected))
+	for _, candidate := range selected {
+		neighbors = append(neighbors, candidate.index)
 	}
-	g.nodes[nodeIndex].neighbors[level] = g.nodes[nodeIndex].neighbors[level][:0]
-	for _, candidate := range scores {
-		g.nodes[nodeIndex].neighbors[level] = append(g.nodes[nodeIndex].neighbors[level], candidate.index)
+	for candidate := range protected {
+		neighbors = append(neighbors, candidate)
 	}
-	sort.Slice(g.nodes[nodeIndex].neighbors[level], func(left, right int) bool {
-		return g.nodes[nodeIndex].neighbors[level][left] < g.nodes[nodeIndex].neighbors[level][right]
-	})
+	sort.Slice(neighbors, func(left, right int) bool { return neighbors[left] < neighbors[right] })
+	g.nodes[nodeIndex].neighbors[0] = neighbors
+	return nil
+}
+
+type constructionSearchSource struct {
+	graph    *Graph
+	queryAux float64
+}
+
+func (source constructionSearchSource) score(query []float32, index uint32) float64 {
+	return source.graph.navigationQueryScore(query, source.queryAux, source.graph.nodes[index])
+}
+
+func (source constructionSearchSource) searchConfiguration() Configuration {
+	return source.graph.searchConfiguration()
+}
+func (source constructionSearchSource) searchCount() int { return source.graph.searchCount() }
+func (source constructionSearchSource) searchEntryPoint() uint32 {
+	return source.graph.searchEntryPoint()
+}
+func (source constructionSearchSource) searchMaximumLevel() uint8 {
+	return source.graph.searchMaximumLevel()
+}
+func (source constructionSearchSource) searchID(index uint32) string {
+	return source.graph.searchID(index)
+}
+func (source constructionSearchSource) searchLevel(index uint32) uint8 {
+	return source.graph.searchLevel(index)
+}
+func (source constructionSearchSource) searchNeighbors(index uint32, level int) []uint32 {
+	return source.graph.searchNeighbors(index, level)
+}
+func (source constructionSearchSource) searchScore(query []float32, index uint32, budget *searchBudget) (float64, error) {
+	if budget != nil {
+		if budget.examined >= budget.maximum {
+			return 0, ErrCandidateLimit
+		}
+		budget.examined++
+	}
+	return source.score(query, index), nil
 }
 
 type searchSource interface {
@@ -335,7 +636,7 @@ func search(source searchSource, query []float32, options SearchOptions) (Search
 		return SearchResult{}, fmt.Errorf("%w: search effort must be between 1 and %d", ErrInvalidConfiguration, MaximumConstructionEffort)
 	}
 	if options.MaximumCandidates == 0 {
-		options.MaximumCandidates = uint64(options.Effort) * uint64(configuration.MaximumConnections+1)
+		options.MaximumCandidates = uint64(options.Effort) * uint64(configuration.MaximumBaseConnections()+1)
 	}
 	if source.searchCount() == 0 {
 		return SearchResult{Candidates: []Candidate{}}, nil
@@ -509,9 +810,12 @@ type canonicalEntry struct {
 	vector []float32
 }
 
-func canonicalEntries(entries []Entry, configuration Configuration) ([]canonicalEntry, error) {
+func canonicalEntries(ctx context.Context, entries []Entry, configuration Configuration) ([]canonicalEntry, error) {
 	out := make([]canonicalEntry, 0, len(entries))
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		id, err := uuid.Parse(strings.TrimSpace(entry.ID))
 		if err != nil || id == uuid.Nil {
 			return nil, fmt.Errorf("%w: identity must be a non-nil UUID", ErrInvalidEntry)
@@ -547,6 +851,120 @@ func validateVector(vector []float32, configuration Configuration) error {
 	return nil
 }
 
+func navigationNormalization(entries []canonicalEntry, configuration Configuration) float64 {
+	if configuration.NavigationMode != NavigationModeMIPSAugmentedL2 {
+		return 0
+	}
+	maximumSquaredNorm := 0.0
+	for _, entry := range entries {
+		if squaredNorm := vectorSquaredNorm(entry.vector); squaredNorm > maximumSquaredNorm {
+			maximumSquaredNorm = squaredNorm
+		}
+	}
+	if maximumSquaredNorm == 0 {
+		return 1
+	}
+	return math.Sqrt(maximumSquaredNorm)
+}
+
+func (g *Graph) navigationAux(vector []float32) float64 {
+	if g.configuration.NavigationMode == NavigationModeNormalizedCosine {
+		norm := vectorSquaredNorm(vector)
+		if norm == 0 {
+			return 0
+		}
+		return 1 / math.Sqrt(norm)
+	}
+	if g.configuration.NavigationMode != NavigationModeMIPSAugmentedL2 {
+		return 0
+	}
+	normalizationSquared := g.navigationNormalization * g.navigationNormalization
+	if normalizationSquared == 0 {
+		return 0
+	}
+	remaining := 1 - vectorSquaredNorm(vector)/normalizationSquared
+	if remaining < 0 && remaining > -1e-12 {
+		remaining = 0
+	}
+	if remaining <= 0 {
+		return 0
+	}
+	return math.Sqrt(remaining)
+}
+
+func (g *Graph) navigationQueryScore(query []float32, queryAux float64, candidate node) float64 {
+	switch g.configuration.NavigationMode {
+	case NavigationModeMIPSAugmentedL2:
+		return mipsDataScore(query, queryAux, candidate.vector, candidate.navigationAux, g.navigationNormalization)
+	case NavigationModeNormalizedCosine:
+		return dotProduct(query, candidate.vector) * queryAux * candidate.navigationAux
+	default:
+		return vectorScore(g.configuration.Metric, query, candidate.vector)
+	}
+}
+
+func (g *Graph) navigationNodeScore(left, right node) float64 {
+	return g.navigationQueryScore(left.vector, left.navigationAux, right)
+}
+
+func (g *Graph) diversificationScore(query []float32, queryAux float64, candidate node) float64 {
+	if g.configuration.NavigationMode == NavigationModeDirectMetric && g.configuration.Metric == indexmodel.MetricInnerProduct {
+		return cosineScore(query, candidate.vector)
+	}
+	return g.navigationQueryScore(query, queryAux, candidate)
+}
+
+func (g *Graph) diversificationNodeScore(left, right node) float64 {
+	if g.configuration.NavigationMode == NavigationModeDirectMetric && g.configuration.Metric == indexmodel.MetricInnerProduct {
+		return cosineScore(left.vector, right.vector)
+	}
+	return g.navigationNodeScore(left, right)
+}
+
+func mipsDataScore(left []float32, leftAux float64, right []float32, rightAux, normalization float64) float64 {
+	if normalization <= 0 {
+		return vectorScore(indexmodel.MetricInnerProduct, left, right)
+	}
+	inverse := 1 / normalization
+	distance := 0.0
+	for index := range left {
+		difference := (float64(left[index]) - float64(right[index])) * inverse
+		distance = math.FMA(difference, difference, distance)
+	}
+	auxiliaryDifference := leftAux - rightAux
+	return -math.FMA(auxiliaryDifference, auxiliaryDifference, distance)
+}
+
+func dotProduct(left, right []float32) float64 {
+	dot := 0.0
+	for index := range left {
+		dot = math.FMA(float64(left[index]), float64(right[index]), dot)
+	}
+	return dot
+}
+
+func cosineScore(left, right []float32) float64 {
+	dot, leftNorm, rightNorm := 0.0, 0.0, 0.0
+	for index := range left {
+		leftValue, rightValue := float64(left[index]), float64(right[index])
+		dot = math.FMA(leftValue, rightValue, dot)
+		leftNorm = math.FMA(leftValue, leftValue, leftNorm)
+		rightNorm = math.FMA(rightValue, rightValue, rightNorm)
+	}
+	if leftNorm == 0 || rightNorm == 0 {
+		return 0
+	}
+	return dot / math.Sqrt(leftNorm*rightNorm)
+}
+
+func vectorSquaredNorm(vector []float32) float64 {
+	norm := 0.0
+	for _, component := range vector {
+		norm = math.FMA(float64(component), float64(component), norm)
+	}
+	return norm
+}
+
 func vectorScore(metric indexmodel.Metric, left, right []float32) float64 {
 	switch metric {
 	case indexmodel.MetricInnerProduct:
@@ -563,14 +981,7 @@ func vectorScore(metric indexmodel.Metric, left, right []float32) float64 {
 		}
 		return -total
 	case indexmodel.MetricCosine:
-		dot, leftNorm, rightNorm := 0.0, 0.0, 0.0
-		for index := range left {
-			leftValue, rightValue := float64(left[index]), float64(right[index])
-			dot = math.FMA(leftValue, rightValue, dot)
-			leftNorm = math.FMA(leftValue, leftValue, leftNorm)
-			rightNorm = math.FMA(rightValue, rightValue, rightNorm)
-		}
-		return dot / math.Sqrt(leftNorm*rightNorm)
+		return cosineScore(left, right)
 	default:
 		panic("hnsw: unsupported metric")
 	}

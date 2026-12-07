@@ -1,6 +1,7 @@
 package hnsw
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -12,7 +13,7 @@ import (
 
 func TestConfigurationDefaultsAndBounds(t *testing.T) {
 	configuration := (Configuration{Dimensions: 8, Metric: indexmodel.MetricInnerProduct}).Normalized()
-	if configuration.MaximumConnections != DefaultMaximumConnections || configuration.ConstructionEffort != DefaultConstructionEffort {
+	if configuration.MaximumConnections != DefaultMaximumConnections || configuration.ConstructionEffort != DefaultConstructionEffort || configuration.NeighborSelectionMode != NeighborSelectionDiversified || configuration.NavigationMode != NavigationModeDirectMetric || configuration.CandidateExtension {
 		t.Fatalf("defaults = %+v", configuration)
 	}
 	if err := configuration.Validate(); err != nil {
@@ -23,6 +24,8 @@ func TestConfigurationDefaultsAndBounds(t *testing.T) {
 		{Dimensions: 8, Metric: "INVALID", MaximumConnections: 16, ConstructionEffort: 200},
 		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 3, ConstructionEffort: 200},
 		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, ConstructionEffort: 15},
+		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, ConstructionEffort: 200, NeighborSelectionMode: "INVALID"},
+		{Dimensions: 8, Metric: indexmodel.MetricInnerProduct, MaximumConnections: 16, ConstructionEffort: 200, NavigationMode: "INVALID"},
 	} {
 		if err := invalid.Validate(); err == nil {
 			t.Fatalf("Validate() accepted %+v", invalid)
@@ -107,6 +110,188 @@ func TestSearchSupportsMetricsEligibilityAndSecurityExclusion(t *testing.T) {
 				t.Fatalf("filtered Search(%s) returned excluded candidate %+v", metric, candidate)
 			}
 		}
+	}
+}
+
+func TestDiversifiedNeighborSelectionPrefersDistinctDirections(t *testing.T) {
+	configuration := DefaultConfiguration(2, indexmodel.MetricCosine)
+	configuration.MaximumConnections = 4
+	configuration.ConstructionEffort = 16
+	graph := &Graph{configuration: configuration.Normalized()}
+	angles := []float64{10, 11, -20}
+	for index, angle := range angles {
+		radians := angle * math.Pi / 180
+		graph.nodes = append(graph.nodes, node{
+			id:     uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("selection-%d", index))),
+			vector: []float32{float32(math.Cos(radians)), float32(math.Sin(radians))},
+			level:  0, neighbors: [][]uint32{{}},
+		})
+	}
+	query := []float32{1, 0}
+	candidates := make([]scoredNode, len(graph.nodes))
+	for index := range graph.nodes {
+		candidates[index] = scoredNode{index: uint32(index), score: vectorScore(indexmodel.MetricCosine, query, graph.nodes[index].vector)}
+	}
+	selected := graph.selectNeighbors(query, 0, candidates, 0, 2, uint32(len(graph.nodes)))
+	if len(selected) != 2 || selected[0].index != 0 || selected[1].index != 2 {
+		t.Fatalf("diversified selection = %+v, want directions 0 and 2", selected)
+	}
+	selected = graph.selectNeighbors(query, 0, candidates, 0, 3, uint32(len(graph.nodes)))
+	if len(selected) != 3 || selected[2].index != 1 {
+		t.Fatalf("retained-pruned selection = %+v, want pruned candidate 1 last", selected)
+	}
+	graph.nodes[0].neighbors[0] = []uint32{2}
+	extended := graph.extendCandidates(query, 0, candidates[:2], 0, 3, uint32(len(graph.nodes)))
+	foundExtended := false
+	for _, candidate := range extended {
+		foundExtended = foundExtended || candidate.index == 2
+	}
+	if !foundExtended || len(extended) > 3 {
+		t.Fatalf("extended candidates = %+v, want bounded neighbor 2", extended)
+	}
+
+	nearest := graph.configuration
+	nearest.NeighborSelectionMode = NeighborSelectionNearest
+	graph.configuration = nearest
+	selected = graph.selectNeighbors(query, 0, candidates, 0, 2, uint32(len(graph.nodes)))
+	if len(selected) != 2 || selected[0].index != 0 || selected[1].index != 1 {
+		t.Fatalf("nearest selection = %+v, want candidates 0 and 1", selected)
+	}
+}
+
+func TestConstructionUsesLevelSpecificBoundsAndReciprocalLinks(t *testing.T) {
+	configuration := Configuration{
+		Dimensions: 8, Metric: indexmodel.MetricInnerProduct,
+		MaximumConnections: 4, ConstructionEffort: 32,
+	}
+	graph, err := Build(testEntries(512, 8, 35), configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedBaseExpansion := false
+	for index, value := range graph.nodes {
+		for level, neighbors := range value.neighbors {
+			limit := int(configuration.MaximumConnections)
+			if level == 0 {
+				limit = int(configuration.MaximumBaseConnections())
+				if len(neighbors) > int(configuration.MaximumConnections) {
+					observedBaseExpansion = true
+				}
+			}
+			if len(neighbors) > limit {
+				t.Fatalf("node %d level %d degree = %d, want <= %d", index, level, len(neighbors), limit)
+			}
+			for _, neighbor := range neighbors {
+				if neighbor == uint32(index) {
+					t.Fatalf("node %d has a self-link", index)
+				}
+			}
+		}
+	}
+	if !observedBaseExpansion {
+		t.Fatal("construction never used capacity above upper-level M")
+	}
+	if got := len(graph.levelZeroReachable()); got != len(graph.nodes) {
+		t.Fatalf("level-zero reachable = %d, want %d", got, len(graph.nodes))
+	}
+}
+
+func TestTargetedConnectivityRepairTouchesOnlyConnectorNodes(t *testing.T) {
+	configuration := Configuration{
+		Dimensions: 2, Metric: indexmodel.MetricSquaredL2,
+		MaximumConnections: 4, ConstructionEffort: 16,
+	}.Normalized()
+	graph := &Graph{configuration: configuration, entryPoint: 0}
+	vectors := [][]float32{{0, 0}, {0, 1}, {0, 2}, {10, 0}, {10, 1}, {10, 2}}
+	neighbors := [][]uint32{{1}, {0, 2}, {1}, {4}, {3, 5}, {4}}
+	for index := range vectors {
+		graph.nodes = append(graph.nodes, node{
+			id:     uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("repair-%d", index))),
+			vector: vectors[index], level: 0, neighbors: [][]uint32{append([]uint32(nil), neighbors[index]...)},
+		})
+	}
+	before := make([]string, len(graph.nodes))
+	for index := range graph.nodes {
+		before[index] = fmt.Sprint(graph.nodes[index].neighbors[0])
+	}
+	if err := graph.repairLevelZeroReachability(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(graph.levelZeroReachable()); got != len(graph.nodes) {
+		t.Fatalf("reachable = %d, want %d", got, len(graph.nodes))
+	}
+	changed := 0
+	for index := range graph.nodes {
+		if before[index] != fmt.Sprint(graph.nodes[index].neighbors[0]) {
+			changed++
+		}
+		if len(graph.nodes[index].neighbors[0]) > int(configuration.MaximumBaseConnections()) {
+			t.Fatalf("node %d exceeds M0", index)
+		}
+	}
+	if changed != 2 {
+		t.Fatalf("repair changed %d nodes, want exactly two connector nodes", changed)
+	}
+}
+
+func TestMetricAwareNavigationModesAreBoundedAndDeterministic(t *testing.T) {
+	entries := testEntries(128, 8, 37)
+	mips := DefaultConfiguration(8, indexmodel.MetricInnerProduct)
+	mips.NavigationMode = NavigationModeMIPSAugmentedL2
+	left, err := Build(entries, mips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := Build(append([]Entry(nil), entries...), mips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graphSignature(left) != graphSignature(right) {
+		t.Fatal("MIPS topology is not deterministic")
+	}
+	maximumNorm := 0.0
+	for _, entry := range entries {
+		maximumNorm = math.Max(maximumNorm, math.Sqrt(vectorSquaredNorm(entry.Vector)))
+	}
+	if math.Abs(left.navigationNormalization-maximumNorm) > 1e-12 {
+		t.Fatalf("navigation normalization = %g, want %g", left.navigationNormalization, maximumNorm)
+	}
+	for _, value := range left.nodes {
+		if math.IsNaN(value.navigationAux) || value.navigationAux < 0 || value.navigationAux > 1 {
+			t.Fatalf("navigation auxiliary value = %g", value.navigationAux)
+		}
+	}
+	query := testVector(8, 41)
+	result, err := left.Search(query, SearchOptions{Limit: 10, Effort: 128, MaximumCandidates: 10_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vectors := make(map[string][]float32, len(entries))
+	for _, entry := range entries {
+		vectors[entry.ID] = entry.Vector
+	}
+	for _, candidate := range result.Candidates {
+		if want := vectorScore(indexmodel.MetricInnerProduct, query, vectors[candidate.ID]); candidate.Score != want {
+			t.Fatalf("candidate score = %g, want authoritative inner product %g", candidate.Score, want)
+		}
+	}
+	cosine := DefaultConfiguration(8, indexmodel.MetricCosine)
+	cosine.NavigationMode = NavigationModeNormalizedCosine
+	if _, err := Build(entries, cosine); err != nil {
+		t.Fatalf("normalized cosine Build() error = %v", err)
+	}
+	invalid := DefaultConfiguration(8, indexmodel.MetricSquaredL2)
+	invalid.NavigationMode = NavigationModeMIPSAugmentedL2
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted MIPS navigation for squared L2")
+	}
+}
+
+func TestBuildContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := BuildContext(ctx, testEntries(32, 8, 39), DefaultConfiguration(8, indexmodel.MetricInnerProduct)); err != context.Canceled {
+		t.Fatalf("BuildContext() error = %v, want context.Canceled", err)
 	}
 }
 

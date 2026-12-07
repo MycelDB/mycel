@@ -67,6 +67,9 @@ type GenerationHeader struct {
 	MaximumBaseConnections   uint32                               `json:"maximum_base_connections,omitempty"`
 	ConstructionEffort       uint32                               `json:"construction_effort,omitempty"`
 	NavigationMode           indexhnsw.NavigationMode             `json:"navigation_mode,omitempty"`
+	NavigationNormalization  float64                              `json:"navigation_normalization,omitempty"`
+	NeighborSelectionMode    indexhnsw.NeighborSelectionMode      `json:"neighbor_selection_mode,omitempty"`
+	CandidateExtension       bool                                 `json:"candidate_extension,omitempty"`
 	SegmentID                string                               `json:"segment_id,omitempty"`
 	SegmentOrdinal           uint32                               `json:"segment_ordinal,omitempty"`
 	SegmentCount             uint32                               `json:"segment_count,omitempty"`
@@ -154,7 +157,7 @@ type Handle struct {
 func (header GenerationHeader) Validate() error {
 	switch header.Algorithm {
 	case indexmodel.AlgorithmFlat:
-		if header.Dimensions != 0 || header.Metric != "" || header.MaximumConnections != 0 || header.MaximumBaseConnections != 0 || header.ConstructionEffort != 0 || header.NavigationMode != "" || header.SegmentID != "" || header.SegmentOrdinal != 0 || header.SegmentCount != 0 || header.EntryPoint != 0 || header.MaximumLevel != 0 {
+		if header.Dimensions != 0 || header.Metric != "" || header.MaximumConnections != 0 || header.MaximumBaseConnections != 0 || header.ConstructionEffort != 0 || header.NavigationMode != "" || header.NavigationNormalization != 0 || header.NeighborSelectionMode != "" || header.CandidateExtension || header.SegmentID != "" || header.SegmentOrdinal != 0 || header.SegmentCount != 0 || header.EntryPoint != 0 || header.MaximumLevel != 0 {
 			return errors.New("index storage: Flat header contains HNSW configuration")
 		}
 		return header.flat().Validate()
@@ -193,7 +196,8 @@ func (header GenerationHeader) hnsw() indexhnsw.Header {
 		EmbeddingTypeID: header.EmbeddingTypeID, EmbeddingTypeFingerprint: header.EmbeddingTypeFingerprint, ConfigurationFingerprint: header.ConfigurationFingerprint,
 		SecurityPopulation: header.SecurityPopulation, Dimensions: header.Dimensions, Metric: header.Metric,
 		MaximumConnections: header.MaximumConnections, MaximumBaseConnections: header.MaximumBaseConnections, ConstructionEffort: header.ConstructionEffort,
-		NavigationMode: header.NavigationMode, SegmentID: header.SegmentID, SegmentOrdinal: header.SegmentOrdinal, SegmentCount: header.SegmentCount,
+		NavigationMode: header.NavigationMode, NavigationNormalization: header.NavigationNormalization, NeighborSelectionMode: header.NeighborSelectionMode, CandidateExtension: header.CandidateExtension,
+		SegmentID: header.SegmentID, SegmentOrdinal: header.SegmentOrdinal, SegmentCount: header.SegmentCount,
 		EntryPoint: header.EntryPoint, MaximumLevel: header.MaximumLevel, EntryCount: header.EntryCount, CreateTime: header.CreateTime,
 	}
 }
@@ -206,7 +210,8 @@ func generationHeaderFromHNSW(header indexhnsw.Header) GenerationHeader {
 		EmbeddingTypeID: header.EmbeddingTypeID, EmbeddingTypeFingerprint: header.EmbeddingTypeFingerprint, ConfigurationFingerprint: header.ConfigurationFingerprint,
 		SecurityPopulation: header.SecurityPopulation, Dimensions: header.Dimensions, Metric: header.Metric,
 		MaximumConnections: header.MaximumConnections, MaximumBaseConnections: header.MaximumBaseConnections, ConstructionEffort: header.ConstructionEffort,
-		NavigationMode: header.NavigationMode, SegmentID: header.SegmentID, SegmentOrdinal: header.SegmentOrdinal, SegmentCount: header.SegmentCount,
+		NavigationMode: header.NavigationMode, NavigationNormalization: header.NavigationNormalization, NeighborSelectionMode: header.NeighborSelectionMode, CandidateExtension: header.CandidateExtension,
+		SegmentID: header.SegmentID, SegmentOrdinal: header.SegmentOrdinal, SegmentCount: header.SegmentCount,
 		EntryPoint: header.EntryPoint, MaximumLevel: header.MaximumLevel, EntryCount: header.EntryCount, CreateTime: header.CreateTime,
 	}
 }
@@ -262,7 +267,10 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 		request.Header.MaximumConnections = configuration.MaximumConnections
 		request.Header.MaximumBaseConnections = configuration.MaximumBaseConnections()
 		request.Header.ConstructionEffort = configuration.ConstructionEffort
-		request.Header.NavigationMode = indexhnsw.NavigationModeDirectMetric
+		request.Header.NavigationMode = configuration.NavigationMode
+		request.Header.NavigationNormalization = request.HNSWGraph.NavigationNormalization()
+		request.Header.NeighborSelectionMode = configuration.NeighborSelectionMode
+		request.Header.CandidateExtension = configuration.CandidateExtension
 		request.Header.SegmentOrdinal = 0
 		request.Header.SegmentCount = 1
 		request.Header.SegmentID = indexhnsw.StableSegmentID(request.Header.GenerationID, 0, 1)

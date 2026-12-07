@@ -448,7 +448,7 @@ func (w *BuildWorker) ensurePartition(ctx context.Context, version indexmodel.Ve
 			return decodeErr
 		}
 		configuration := indexhnsw.Configuration{Dimensions: version.VectorConfiguration.Dimensions, Metric: version.VectorConfiguration.Metric, MaximumConnections: version.VectorConfiguration.HNSW.MaximumConnections, ConstructionEffort: version.VectorConfiguration.HNSW.ConstructionEffort}
-		graph, buildErr := indexhnsw.Build(entries, configuration)
+		graph, buildErr := indexhnsw.BuildContext(ctx, entries, configuration)
 		if buildErr != nil {
 			return buildErr
 		}

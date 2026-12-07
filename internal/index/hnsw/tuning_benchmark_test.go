@@ -20,12 +20,15 @@ import (
 )
 
 const (
-	annTuningBenchmarkEnv   = "MYCEL_ANN_TUNING_BENCHMARK"
-	annTuningDatasetEnv     = "MYCEL_ANN_TUNING_DATASET"
-	annAllowDirtySourceEnv  = "MYCEL_ANN_ALLOW_DIRTY_SOURCE"
-	annTuningMinimumMemory  = uint64(16 << 30)
-	annTuningMinimumDisk    = uint64(5 << 30)
-	annTuningMinimumTimeout = 20 * time.Minute
+	annTuningBenchmarkEnv          = "MYCEL_ANN_TUNING_BENCHMARK"
+	annTuningDatasetEnv            = "MYCEL_ANN_TUNING_DATASET"
+	annTuningSelectionModeEnv      = "MYCEL_ANN_TUNING_SELECTION_MODE"
+	annTuningNavigationModeEnv     = "MYCEL_ANN_TUNING_NAVIGATION_MODE"
+	annTuningCandidateExtensionEnv = "MYCEL_ANN_TUNING_CANDIDATE_EXTENSION"
+	annAllowDirtySourceEnv         = "MYCEL_ANN_ALLOW_DIRTY_SOURCE"
+	annTuningMinimumMemory         = uint64(16 << 30)
+	annTuningMinimumDisk           = uint64(5 << 30)
+	annTuningMinimumTimeout        = 20 * time.Minute
 )
 
 type tuningEvidence struct {
@@ -47,7 +50,12 @@ type tuningEvidence struct {
 	Dimensions               int                       `json:"dimensions"`
 	Metric                   string                    `json:"metric"`
 	MaximumConnections       uint32                    `json:"maximum_connections"`
+	MaximumBaseConnections   uint32                    `json:"maximum_base_connections"`
 	ConstructionEffort       uint32                    `json:"construction_effort"`
+	NeighborSelectionMode    string                    `json:"neighbor_selection_mode"`
+	CandidateExtension       bool                      `json:"candidate_extension"`
+	NavigationMode           string                    `json:"navigation_mode"`
+	NavigationNormalization  float64                   `json:"navigation_normalization"`
 	BuildNanoseconds         int64                     `json:"build_nanoseconds"`
 	WriteNanoseconds         int64                     `json:"write_nanoseconds"`
 	BuildTotalAllocatedBytes uint64                    `json:"build_total_allocated_bytes"`
@@ -141,7 +149,7 @@ func TestControlledANNTuningEvidence(t *testing.T) {
 		t.Fatalf("dataset digest = %s; want %s", dataset.SHA256, spec.DatasetSHA256)
 	}
 	entries, indexByID := qualificationEntries(dataset.Population)
-	configuration := DefaultConfiguration(uint32(spec.Dimensions), qualificationMetric(t, spec.Metric))
+	configuration := qualificationConfiguration(t, spec)
 	runtime.ReadMemStats(&beforeBuild)
 	buildStarted := time.Now()
 	graph, err := Build(entries, configuration)
@@ -173,7 +181,9 @@ func TestControlledANNTuningEvidence(t *testing.T) {
 		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), CPU: preflight.cpu,
 		LogicalCPUs: runtime.NumCPU(), TotalMemoryBytes: preflight.memory, AvailableDiskBytes: preflight.disk,
 		Population: spec.Population, Dimensions: spec.Dimensions, Metric: spec.Metric,
-		MaximumConnections: configuration.MaximumConnections, ConstructionEffort: configuration.ConstructionEffort,
+		MaximumConnections: configuration.MaximumConnections, MaximumBaseConnections: configuration.MaximumBaseConnections(), ConstructionEffort: configuration.ConstructionEffort,
+		NeighborSelectionMode: string(configuration.NeighborSelectionMode), CandidateExtension: configuration.CandidateExtension,
+		NavigationMode: string(configuration.NavigationMode), NavigationNormalization: graph.NavigationNormalization(),
 		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(),
 		BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc),
 		PeakHeapAllocatedBytes:   peaks.heap, PeakSystemMemoryBytes: peaks.sys,
@@ -243,6 +253,29 @@ func qualificationEntries(vectors [][]float32) ([]Entry, map[string]uint32) {
 		indexes[id] = uint32(index)
 	}
 	return entries, indexes
+}
+
+func qualificationConfiguration(t *testing.T, spec annqual.DatasetSpec) Configuration {
+	t.Helper()
+	configuration := DefaultConfiguration(uint32(spec.Dimensions), qualificationMetric(t, spec.Metric))
+	if value := strings.TrimSpace(os.Getenv(annTuningSelectionModeEnv)); value != "" {
+		configuration.NeighborSelectionMode = NeighborSelectionMode(value)
+	}
+	if value := strings.TrimSpace(os.Getenv(annTuningNavigationModeEnv)); value != "" {
+		configuration.NavigationMode = NavigationMode(value)
+	}
+	if value := strings.TrimSpace(os.Getenv(annTuningCandidateExtensionEnv)); value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			t.Fatalf("%s must be a boolean: %v", annTuningCandidateExtensionEnv, err)
+		}
+		configuration.CandidateExtension = parsed
+	}
+	configuration = configuration.Normalized()
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("ANN tuning construction configuration: %v", err)
+	}
+	return configuration
 }
 
 func qualificationMetric(t *testing.T, metric string) indexmodel.Metric {

@@ -21,21 +21,24 @@ import (
 )
 
 const (
-	LegacyFormatVersion = uint32(1)
-	FormatVersion       = uint32(2)
-	FormatName          = "MYCLHNW1"
-	fixedHeaderLength   = 176
-	identityLength      = 16
-	MaximumHeaderBytes  = 64 << 10
-	MaximumEntries      = 16_000_000
-	MaximumSegments     = 1_000_000
-	MaximumFileBytes    = uint64(8 << 30)
+	LegacyFormatVersion   = uint32(1)
+	TopologyFormatVersion = uint32(2)
+	FormatVersion         = uint32(3)
+	FormatName            = "MYCLHNW1"
+	fixedHeaderLength     = 176
+	identityLength        = 16
+	MaximumHeaderBytes    = 64 << 10
+	MaximumEntries        = 16_000_000
+	MaximumSegments       = 1_000_000
+	MaximumFileBytes      = uint64(8 << 30)
 )
 
 type NavigationMode string
 
 const (
-	NavigationModeDirectMetric NavigationMode = "DIRECT_METRIC"
+	NavigationModeDirectMetric     NavigationMode = "DIRECT_METRIC"
+	NavigationModeNormalizedCosine NavigationMode = "NORMALIZED_COSINE"
+	NavigationModeMIPSAugmentedL2  NavigationMode = "MIPS_AUGMENTED_L2"
 )
 
 var (
@@ -67,6 +70,9 @@ type Header struct {
 	MaximumBaseConnections   uint32                               `json:"maximum_base_connections,omitempty"`
 	ConstructionEffort       uint32                               `json:"construction_effort"`
 	NavigationMode           NavigationMode                       `json:"navigation_mode,omitempty"`
+	NavigationNormalization  float64                              `json:"navigation_normalization,omitempty"`
+	NeighborSelectionMode    NeighborSelectionMode                `json:"neighbor_selection_mode,omitempty"`
+	CandidateExtension       bool                                 `json:"candidate_extension,omitempty"`
 	SegmentID                string                               `json:"segment_id,omitempty"`
 	SegmentOrdinal           uint32                               `json:"segment_ordinal,omitempty"`
 	SegmentCount             uint32                               `json:"segment_count,omitempty"`
@@ -130,6 +136,13 @@ func WriteLegacyFileV1(ctx context.Context, path string, header Header, graph *G
 	return writeFileVersion(ctx, path, header, graph, LegacyFormatVersion, WriteOptions{})
 }
 
+// WriteLegacyFileV2 preserves the Phase 6H.2 topology-header contract for
+// compatibility fixtures. Version 2 supports M0, direct navigation and segment
+// identity but predates persisted standardized-construction metadata.
+func WriteLegacyFileV2(ctx context.Context, path string, header Header, graph *Graph) (Metadata, error) {
+	return writeFileVersion(ctx, path, header, graph, TopologyFormatVersion, WriteOptions{})
+}
+
 func writeFileVersion(ctx context.Context, path string, header Header, graph *Graph, version uint32, options WriteOptions) (Metadata, error) {
 	if err := ctx.Err(); err != nil {
 		return Metadata{}, err
@@ -150,18 +163,42 @@ func writeFileVersion(ctx context.Context, path string, header Header, graph *Gr
 	case LegacyFormatVersion:
 		header.MaximumBaseConnections = 0
 		header.NavigationMode = ""
+		header.NavigationNormalization = 0
+		header.NeighborSelectionMode = ""
+		header.CandidateExtension = false
 		header.SegmentID = ""
 		header.SegmentOrdinal = 0
 		header.SegmentCount = 0
+	case TopologyFormatVersion:
+		if graph.configuration.NavigationMode != NavigationModeDirectMetric {
+			return Metadata{}, fmt.Errorf("%w: version 2 supports direct navigation only", ErrInvalidFormat)
+		}
+		if options.SegmentCount == 0 {
+			options.SegmentCount = 1
+		}
+		header.MaximumBaseConnections = graph.configuration.MaximumBaseConnections()
+		header.NavigationMode = NavigationModeDirectMetric
+		header.NavigationNormalization = 0
+		header.NeighborSelectionMode = ""
+		header.CandidateExtension = false
+		header.SegmentOrdinal = options.SegmentOrdinal
+		header.SegmentCount = options.SegmentCount
+		header.SegmentID = StableSegmentID(header.GenerationID, options.SegmentOrdinal, options.SegmentCount)
 	case FormatVersion:
 		if options.NavigationMode == "" {
-			options.NavigationMode = NavigationModeDirectMetric
+			options.NavigationMode = graph.configuration.NavigationMode
+		}
+		if options.NavigationMode != graph.configuration.NavigationMode {
+			return Metadata{}, fmt.Errorf("%w: navigation mode does not match constructed graph", ErrInvalidFormat)
 		}
 		if options.SegmentCount == 0 {
 			options.SegmentCount = 1
 		}
 		header.MaximumBaseConnections = graph.configuration.MaximumBaseConnections()
 		header.NavigationMode = options.NavigationMode
+		header.NavigationNormalization = graph.navigationNormalization
+		header.NeighborSelectionMode = graph.configuration.NeighborSelectionMode
+		header.CandidateExtension = graph.configuration.CandidateExtension
 		header.SegmentOrdinal = options.SegmentOrdinal
 		header.SegmentCount = options.SegmentCount
 		header.SegmentID = StableSegmentID(header.GenerationID, options.SegmentOrdinal, options.SegmentCount)
@@ -346,18 +383,22 @@ func (r *Reader) Close() error {
 }
 
 func (header Header) Configuration() Configuration {
-	return Configuration{Dimensions: header.Dimensions, Metric: header.Metric, MaximumConnections: header.MaximumConnections, ConstructionEffort: header.ConstructionEffort}
+	return Configuration{
+		Dimensions: header.Dimensions, Metric: header.Metric,
+		MaximumConnections: header.MaximumConnections, ConstructionEffort: header.ConstructionEffort,
+		NeighborSelectionMode: header.NeighborSelectionMode, CandidateExtension: header.CandidateExtension, NavigationMode: header.NavigationMode,
+	}
 }
 
 func (header Header) degreeLimit(level int) uint32 {
-	if level == 0 && header.Version >= FormatVersion {
+	if level == 0 && header.Version >= TopologyFormatVersion {
 		return header.MaximumBaseConnections
 	}
 	return header.MaximumConnections
 }
 
 func (header Header) Validate() error {
-	if header.Version != LegacyFormatVersion && header.Version != FormatVersion {
+	if header.Version != LegacyFormatVersion && header.Version != TopologyFormatVersion && header.Version != FormatVersion {
 		return fmt.Errorf("%w: version %d", ErrUnsupported, header.Version)
 	}
 	if _, err := uuid.Parse(string(header.GenerationID)); err != nil {
@@ -385,24 +426,48 @@ func (header Header) Validate() error {
 	if _, err := uuid.Parse(string(header.SecurityPopulation.SecurityPopulationVersionID)); err != nil || !formatDigest(header.SecurityPopulation.MembershipPolicyFingerprint) {
 		return fmt.Errorf("%w: security population version", ErrInvalidFormat)
 	}
-	if err := header.Configuration().Validate(); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidFormat, err)
-	}
 	switch header.Version {
 	case LegacyFormatVersion:
-		if header.MaximumBaseConnections != 0 || header.NavigationMode != "" || header.SegmentID != "" || header.SegmentOrdinal != 0 || header.SegmentCount != 0 {
+		if header.MaximumBaseConnections != 0 || header.NavigationMode != "" || header.NavigationNormalization != 0 || header.NeighborSelectionMode != "" || header.CandidateExtension || header.SegmentID != "" || header.SegmentOrdinal != 0 || header.SegmentCount != 0 {
 			return fmt.Errorf("%w: legacy header contains version-2 topology", ErrInvalidFormat)
+		}
+	case TopologyFormatVersion:
+		if header.MaximumBaseConnections != header.Configuration().MaximumBaseConnections() {
+			return fmt.Errorf("%w: level-zero connection bound", ErrInvalidFormat)
+		}
+		if header.NavigationMode != NavigationModeDirectMetric || header.NavigationNormalization != 0 || header.NeighborSelectionMode != "" || header.CandidateExtension {
+			return fmt.Errorf("%w: version-2 construction metadata", ErrInvalidFormat)
+		}
+		if header.SegmentCount == 0 || header.SegmentCount > MaximumSegments || header.SegmentOrdinal >= header.SegmentCount || header.SegmentID != StableSegmentID(header.GenerationID, header.SegmentOrdinal, header.SegmentCount) {
+			return fmt.Errorf("%w: segment identity", ErrInvalidFormat)
 		}
 	case FormatVersion:
 		if header.MaximumBaseConnections != header.Configuration().MaximumBaseConnections() {
 			return fmt.Errorf("%w: level-zero connection bound", ErrInvalidFormat)
 		}
-		if header.NavigationMode != NavigationModeDirectMetric {
+		switch header.NavigationMode {
+		case NavigationModeDirectMetric, NavigationModeNormalizedCosine:
+			if header.NavigationNormalization != 0 {
+				return fmt.Errorf("%w: unexpected navigation normalization", ErrInvalidFormat)
+			}
+		case NavigationModeMIPSAugmentedL2:
+			if math.IsNaN(header.NavigationNormalization) || math.IsInf(header.NavigationNormalization, 0) || header.NavigationNormalization <= 0 {
+				return fmt.Errorf("%w: navigation normalization", ErrInvalidFormat)
+			}
+		default:
 			return fmt.Errorf("%w: navigation mode %q", ErrUnsupported, header.NavigationMode)
+		}
+		switch header.NeighborSelectionMode {
+		case NeighborSelectionNearest, NeighborSelectionDiversified:
+		default:
+			return fmt.Errorf("%w: neighbor selection mode %q", ErrUnsupported, header.NeighborSelectionMode)
 		}
 		if header.SegmentCount == 0 || header.SegmentCount > MaximumSegments || header.SegmentOrdinal >= header.SegmentCount || header.SegmentID != StableSegmentID(header.GenerationID, header.SegmentOrdinal, header.SegmentCount) {
 			return fmt.Errorf("%w: segment identity", ErrInvalidFormat)
 		}
+	}
+	if err := header.Configuration().Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidFormat, err)
 	}
 	if header.EntryCount > MaximumEntries || header.MaximumLevel > maximumLevel || header.CreateTime.IsZero() {
 		return fmt.Errorf("%w: entry count, level or create time", ErrInvalidFormat)
@@ -433,7 +498,7 @@ func validateOpenFile(ctx context.Context, file *os.File) (*Reader, Metadata, er
 		return nil, Metadata{}, fmt.Errorf("%w: magic", ErrInvalidFormat)
 	}
 	version := binary.LittleEndian.Uint32(prefix[8:12])
-	if version != LegacyFormatVersion && version != FormatVersion {
+	if version != LegacyFormatVersion && version != TopologyFormatVersion && version != FormatVersion {
 		return nil, Metadata{}, fmt.Errorf("%w: version %d", ErrUnsupported, version)
 	}
 	headerLength := uint64(binary.LittleEndian.Uint32(prefix[12:16]))
@@ -698,6 +763,9 @@ func readGraph(ctx context.Context, reader io.Reader, ids []uuid.UUID, header He
 }
 
 func validateGraphForWrite(graph *Graph, header Header) error {
+	if header.Version >= FormatVersion && (header.NavigationMode != graph.configuration.NavigationMode || header.NavigationNormalization != graph.navigationNormalization || header.NeighborSelectionMode != graph.configuration.NeighborSelectionMode || header.CandidateExtension != graph.configuration.CandidateExtension) {
+		return fmt.Errorf("%w: graph construction metadata mismatch", ErrInvalidFormat)
+	}
 	if len(graph.nodes) > MaximumEntries {
 		return fmt.Errorf("%w: entry count exceeds %d", ErrInvalidFormat, MaximumEntries)
 	}
