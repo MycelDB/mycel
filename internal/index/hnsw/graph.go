@@ -509,19 +509,36 @@ func (g *Graph) repairLevelZeroReachability(ctx context.Context) error {
 		if protected[source] == nil {
 			protected[source] = make(map[uint32]struct{})
 		}
-		if protected[target] == nil {
-			protected[target] = make(map[uint32]struct{})
-		}
 		protected[source][target] = struct{}{}
-		protected[target][source] = struct{}{}
 		if err := g.connectRequired(source, target, protected[source]); err != nil {
 			return err
 		}
-		if err := g.connectRequired(target, source, protected[target]); err != nil {
-			return err
-		}
-		if len(g.levelZeroReachable()) <= len(reachable) {
+		forwardReachable := g.levelZeroReachable()
+		if len(forwardReachable) <= len(reachable) {
 			return fmt.Errorf("%w: connectivity repair made no progress", ErrInvalidEntry)
+		}
+
+		// Reciprocal repair must not prune the only outgoing connector of the
+		// newly reached component. Ordinary HNSW reciprocal insertion is already
+		// best-effort after bounded pruning, so retain it only when reachability
+		// does not regress.
+		previousTargetNeighbors := append([]uint32(nil), g.nodes[target].neighbors[0]...)
+		if len(previousTargetNeighbors) < g.connectionLimit(0) {
+			if protected[target] == nil {
+				protected[target] = make(map[uint32]struct{})
+			}
+			protected[target][source] = struct{}{}
+			if err := g.connectRequired(target, source, protected[target]); err != nil {
+				return err
+			}
+		} else {
+			g.connectAndPrune(target, source, 0)
+		}
+		if len(g.levelZeroReachable()) < len(forwardReachable) {
+			g.nodes[target].neighbors[0] = previousTargetNeighbors
+			if protected[target] != nil {
+				delete(protected[target], source)
+			}
 		}
 	}
 	return fmt.Errorf("%w: connectivity repair exceeded graph size", ErrInvalidEntry)

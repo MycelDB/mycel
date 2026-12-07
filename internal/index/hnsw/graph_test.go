@@ -276,6 +276,32 @@ func TestTargetedConnectivityRepairTouchesOnlyConnectorNodes(t *testing.T) {
 	}
 }
 
+func TestConnectivityRepairDoesNotPruneNewlyReachedComponent(t *testing.T) {
+	configuration := (Configuration{
+		Dimensions: 2, Metric: indexmodel.MetricSquaredL2,
+		MaximumConnections: 4, ConstructionEffort: 16,
+	}).Normalized().WithMaximumBaseConnections(4)
+	graph := &Graph{configuration: configuration, entryPoint: 0}
+	vectors := [][]float32{{0, 0}, {0, 1}, {10, 0}, {10, 1}, {11, 0}, {11, 1}, {12, 0}}
+	neighbors := [][]uint32{{1}, {0}, {3, 4, 5, 6}, {2}, {2}, {2}, {2}}
+	for index := range vectors {
+		graph.nodes = append(graph.nodes, node{
+			id:     uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("bounded-repair-%d", index))),
+			vector: vectors[index], level: 0, neighbors: [][]uint32{append([]uint32(nil), neighbors[index]...)},
+		})
+	}
+	beforeTarget := fmt.Sprint(graph.nodes[2].neighbors[0])
+	if err := graph.repairLevelZeroReachability(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(graph.levelZeroReachable()); got != len(graph.nodes) {
+		t.Fatalf("reachable = %d, want %d", got, len(graph.nodes))
+	}
+	if got := fmt.Sprint(graph.nodes[2].neighbors[0]); got != beforeTarget {
+		t.Fatalf("full target adjacency changed from %s to %s", beforeTarget, got)
+	}
+}
+
 func TestMetricAwareNavigationModesAreBoundedAndDeterministic(t *testing.T) {
 	entries := testEntries(128, 8, 37)
 	mips := DefaultConfiguration(8, indexmodel.MetricInnerProduct)
