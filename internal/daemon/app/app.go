@@ -375,7 +375,8 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			},
 		},
 	})
-	semanticService.WithAuthorizationRevisionSink(automationService)
+	semanticService.WithAuthorizationRevisionSink(automationService).WithUsageSpaceCatalog(spaceService)
+	usageService.WithSemanticUsageReader(semanticService)
 	if cfg.Cluster.RaftRuntimeConfigured() {
 		rt.ProjectionRegistries = projection.NewRegistryManager(uint32(cfg.Cluster.RaftPartitionCount))
 		semanticService.WithProjectionRegistryManager(rt.ProjectionRegistries)

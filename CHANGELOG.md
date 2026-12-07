@@ -10,6 +10,7 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 - Added `graph.logical_bytes` usage accounting for committed node payload content bytes. It sums UTF-8 bytes of scalar values in node payloads, excluding keys, labels, properties, metadata, edge payloads, and physical storage overhead. It is quota-safe but not hard-limit eligible (#394).
 - Added operator-triggered backfill through `mycel admin usage health --include-reconciliation`. For upgraded data, the new metric remains unavailable rather than reporting a partial total if writes resume before backfill. Existing counters keep tracking writes; backfill reports scan evidence and does not repair ordinary drift (#410).
+- Added opt-in `semantic.live_vector_record_count` snapshots and scoped health checks. Counts are quota-safe only after the complete retained semantic projection is verified; the metric is not hard-limit eligible (#443).
 
 ### Changed
 
