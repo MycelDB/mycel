@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.3 complete; Tranche 6H.4 next
+Status: In progress — Tranches 6H.1 through 6H.4 complete; Tranche 6H.5 next
 
 Prepared: 2026-12-06
 
@@ -422,10 +422,30 @@ score or exact behavior changes.
 
 ### 6H.4 Segmented generation storage and build
 
-- Extend manifests and storage to an atomic multi-segment aggregate.
-- Stream snapshot vectors into bounded segment builders.
-- Retain crash-safe private build directories and predecessor pinning.
-- Fence any incomplete or corrupt aggregate.
+Implementation state: complete. Clean-source ARM64 evidence publication is pending the final controlled rerun.
+
+- Segmented manifest version 2 binds deterministic segment filenames, ordinals,
+  identity ranges, per-section checksums, common construction/security/revision
+  contracts and aggregate checksums. Every segment validates before the private
+  directory can be atomically activated.
+- The worker deterministically sorts identities and captures authoritative vector
+  bytes for one segment at a time at the same committed revision. The default
+  construction unit is 25,000 entries; internal configuration is bounded at
+  100,000 and remains subject to the unchanged 512 MiB admission ceiling.
+- Segment construction uses an ownership-transferring vector path to avoid a
+  duplicate full-dimensional canonical copy. An oversized segment is rejected
+  before authoritative vector materialization.
+- Cancellation, leadership change, mixed construction configuration, missing or
+  corrupt segments and aggregate mismatch publish no partial generation. Failed
+  replacement leaves the predecessor serving, and restart fences a corrupt
+  aggregate rather than skipping one segment.
+- Exact identity enumeration spans every segment. Segmented ANN search remains
+  deliberately unavailable and fails closed until Phase 6H.5; `AUTO` may retain
+  existing exact behavior.
+- The clean 25,000 × 768 inner-product construction gate measured peak heap
+  `163,435,792` bytes and peak Go system memory `182,204,728` bytes, below the
+  512 MiB ceiling. Build time was `6m21.147s`; cumulative allocation remained
+  `7,044,553,120` bytes and is recorded rather than mislabeled as peak memory.
 
 Exit: cancellation, crash, restart, predecessor, corruption and leadership tests
 prove no partial serving and no leaked pins or temporary artifacts.
