@@ -32,6 +32,7 @@ const (
 	annMatrixCandidateExtensionEnv         = "MYCEL_ANN_MATRIX_CANDIDATE_EXTENSION"
 	annMatrixNavigationModeEnv             = "MYCEL_ANN_MATRIX_NAVIGATION_MODE"
 	annMatrixCandidateBudgetEnv            = "MYCEL_ANN_MATRIX_CANDIDATE_BUDGET"
+	annMatrixExactFilteredThresholdEnv     = "MYCEL_ANN_MATRIX_EXACT_FILTERED_THRESHOLD"
 	maximumConcurrentMatrixSegmentSearches = 8
 )
 
@@ -63,6 +64,8 @@ type parameterMatrixEvidence struct {
 	SegmentEntries           int                       `json:"segment_entries"`
 	SegmentCount             int                       `json:"segment_count"`
 	CandidateBudget          uint64                    `json:"candidate_budget"`
+	ExactFilteredThreshold   int                       `json:"exact_filtered_candidate_threshold"`
+	ExactFallbackFilters     []uint32                  `json:"exact_fallback_selectivity_basis_points"`
 	BuildNanoseconds         int64                     `json:"build_nanoseconds"`
 	WriteNanoseconds         int64                     `json:"write_nanoseconds"`
 	OpenNanoseconds          int64                     `json:"open_nanoseconds"`
@@ -82,9 +85,10 @@ type parameterMatrixEvidence struct {
 }
 
 type parameterMatrixConfiguration struct {
-	configuration   Configuration
-	segmentEntries  int
-	candidateBudget uint64
+	configuration          Configuration
+	segmentEntries         int
+	candidateBudget        uint64
+	exactFilteredThreshold int
 }
 
 type parameterMatrixIndex struct {
@@ -155,7 +159,7 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 	peaks := stopMemory()
 
 	efforts := []int{200, 400, 800, 1_600, 3_200, 4_096}
-	recall, latency, candidates := evaluateParameterMatrixSearch(t, index, matrix.candidateBudget, spec, dataset, truth, indexByID, efforts)
+	recall, latency, candidates := evaluateParameterMatrixSearch(t, index, matrix.candidateBudget, matrix.exactFilteredThreshold, spec, dataset, truth, indexByID, efforts)
 	qualifiedEfforts := qualifiedMatrixEfforts(recall, latency, candidates, contract.MinimumRecallAt10, 50*time.Millisecond)
 	evidence := parameterMatrixEvidence{
 		SchemaVersion: 1, ConfigurationID: parameterMatrixConfigurationID(matrix), DatasetID: spec.ID, DatasetClass: spec.Class,
@@ -166,6 +170,7 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 		ConstructionEffort: matrix.configuration.ConstructionEffort, NeighborSelectionMode: string(matrix.configuration.NeighborSelectionMode),
 		CandidateExtension: matrix.configuration.CandidateExtension, NavigationMode: string(matrix.configuration.NavigationMode),
 		SegmentEntries: matrix.segmentEntries, SegmentCount: len(index.readers), CandidateBudget: matrix.candidateBudget,
+		ExactFilteredThreshold: matrix.exactFilteredThreshold, ExactFallbackFilters: exactFallbackSelectivities(spec, matrix.exactFilteredThreshold),
 		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(),
 		BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc), PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys,
 		ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, NavigationMinimum: index.normMin, NavigationMaximum: index.normMax,
@@ -201,6 +206,10 @@ func resolveParameterMatrixConfiguration(t *testing.T, spec annqual.DatasetSpec)
 	if candidateBudget != 50_000 && candidateBudget != 500_000 {
 		t.Fatalf("%s must be 50000 or 500000", annMatrixCandidateBudgetEnv)
 	}
+	exactFilteredThreshold := matrixNonNegativeIntEnv(t, annMatrixExactFilteredThresholdEnv, 0)
+	if exactFilteredThreshold > 10_000 {
+		t.Fatalf("%s must not exceed 10000", annMatrixExactFilteredThresholdEnv)
+	}
 	configuration := DefaultConfiguration(uint32(spec.Dimensions), qualificationMetric(t, spec.Metric))
 	configuration.MaximumConnections = uint32(maximumConnections)
 	configuration.ConstructionEffort = uint32(constructionEffort)
@@ -222,7 +231,20 @@ func resolveParameterMatrixConfiguration(t *testing.T, spec annqual.DatasetSpec)
 	if err := configuration.Validate(); err != nil {
 		t.Fatalf("ANN parameter-matrix construction configuration: %v", err)
 	}
-	return parameterMatrixConfiguration{configuration: configuration, segmentEntries: segmentEntries, candidateBudget: candidateBudget}
+	return parameterMatrixConfiguration{configuration: configuration, segmentEntries: segmentEntries, candidateBudget: candidateBudget, exactFilteredThreshold: exactFilteredThreshold}
+}
+
+func matrixNonNegativeIntEnv(t *testing.T, name string, fallback int) int {
+	t.Helper()
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		t.Fatalf("%s must be a non-negative integer", name)
+	}
+	return value
 }
 
 func matrixIntEnv(t *testing.T, name string, fallback int) int {
@@ -241,7 +263,7 @@ func matrixIntEnv(t *testing.T, name string, fallback int) int {
 func parameterMatrixConfigurationID(matrix parameterMatrixConfiguration) string {
 	selection := strings.ToLower(string(matrix.configuration.NeighborSelectionMode))
 	navigation := strings.ToLower(string(matrix.configuration.NavigationMode))
-	return fmt.Sprintf("m%d-m0%d-efc%d-seg%d-%s-ext%t-%s-cb%d", matrix.configuration.MaximumConnections, matrix.configuration.MaximumBaseConnections(), matrix.configuration.ConstructionEffort, matrix.segmentEntries, selection, matrix.configuration.CandidateExtension, navigation, matrix.candidateBudget)
+	return fmt.Sprintf("m%d-m0%d-efc%d-seg%d-%s-ext%t-%s-cb%d-xf%d", matrix.configuration.MaximumConnections, matrix.configuration.MaximumBaseConnections(), matrix.configuration.ConstructionEffort, matrix.segmentEntries, selection, matrix.configuration.CandidateExtension, navigation, matrix.candidateBudget, matrix.exactFilteredThreshold)
 }
 
 func buildParameterMatrixIndex(ctx context.Context, directory string, entries []Entry, matrix parameterMatrixConfiguration) (*parameterMatrixIndex, time.Duration, time.Duration, time.Duration, error) {
@@ -321,7 +343,7 @@ func (index *parameterMatrixIndex) Close() error {
 	return joined
 }
 
-func evaluateParameterMatrixSearch(t *testing.T, index *parameterMatrixIndex, candidateBudget uint64, spec annqual.DatasetSpec, dataset annqual.Dataset, truth annqual.GroundTruth, indexByID map[string]uint32, efforts []int) ([]tuningRecallEvidence, []tuningLatencyEvidence, []tuningCandidateEvidence) {
+func evaluateParameterMatrixSearch(t *testing.T, index *parameterMatrixIndex, candidateBudget uint64, exactFilteredThreshold int, spec annqual.DatasetSpec, dataset annqual.Dataset, truth annqual.GroundTruth, indexByID map[string]uint32, efforts []int) ([]tuningRecallEvidence, []tuningLatencyEvidence, []tuningCandidateEvidence) {
 	t.Helper()
 	type key struct {
 		query       int
@@ -346,18 +368,32 @@ func evaluateParameterMatrixSearch(t *testing.T, index *parameterMatrixIndex, ca
 	if err != nil {
 		t.Fatal(err)
 	}
+	idByIndex := make([]string, len(dataset.Population))
+	for id, index := range indexByID {
+		idByIndex[index] = id
+	}
+	eligibleIndexes := parameterMatrixEligibleIndexes(spec, seed)
 	for queryIndex, query := range dataset.Queries {
 		for _, selectivity := range spec.FilterSelectivityBasisPoints {
 			want := expected[key{query: queryIndex, selectivity: selectivity}]
 			for _, effort := range efforts {
 				started := time.Now()
-				result, searchErr := searchParameterMatrixSegments(context.Background(), index.readers, candidateBudget, query, effort, func(id string) bool {
-					return annqual.Eligible(seed, int(indexByID[id]), selectivity)
-				})
-				if searchErr != nil {
-					t.Fatal(searchErr)
+				var result SearchResult
+				var reranked []Candidate
+				eligible := eligibleIndexes[selectivity]
+				if exactFilteredThreshold != 0 && len(eligible) <= exactFilteredThreshold {
+					reranked = exactParameterMatrixCandidates(query, spec.Metric, dataset.Population, eligible, idByIndex, 10)
+					result.Examined = uint64(len(eligible))
+				} else {
+					var searchErr error
+					result, searchErr = searchParameterMatrixSegments(context.Background(), index.readers, candidateBudget, query, effort, func(id string) bool {
+						return annqual.Eligible(seed, int(indexByID[id]), selectivity)
+					})
+					if searchErr != nil {
+						t.Fatal(searchErr)
+					}
+					reranked = rerankParameterMatrixCandidates(result.Candidates, query, spec.Metric, dataset.Population, indexByID, 10)
 				}
-				reranked := rerankParameterMatrixCandidates(result.Candidates, query, spec.Metric, dataset.Population, indexByID, 10)
 				valueKey := [2]uint64{uint64(effort), uint64(selectivity)}
 				value := aggregates[valueKey]
 				if value == nil {
@@ -396,6 +432,60 @@ func evaluateParameterMatrixSearch(t *testing.T, index *parameterMatrixIndex, ca
 		candidates = append(candidates, tuningCandidateEvidence{Effort: effort, Examined: examined, TruncatedSearches: truncated})
 	}
 	return recall, latency, candidates
+}
+
+func parameterMatrixEligibleIndexes(spec annqual.DatasetSpec, seed uint64) map[uint32][]uint32 {
+	out := make(map[uint32][]uint32, len(spec.FilterSelectivityBasisPoints))
+	for _, selectivity := range spec.FilterSelectivityBasisPoints {
+		values := make([]uint32, 0)
+		for index := 0; index < spec.Population; index++ {
+			if annqual.Eligible(seed, index, selectivity) {
+				values = append(values, uint32(index))
+			}
+		}
+		out[selectivity] = values
+	}
+	return out
+}
+
+func exactFallbackSelectivities(spec annqual.DatasetSpec, threshold int) []uint32 {
+	if threshold == 0 {
+		return []uint32{}
+	}
+	seed, err := annqual.ParseSeed(spec.Seed)
+	if err != nil {
+		return []uint32{}
+	}
+	eligible := parameterMatrixEligibleIndexes(spec, seed)
+	out := make([]uint32, 0)
+	for _, selectivity := range spec.FilterSelectivityBasisPoints {
+		if len(eligible[selectivity]) <= threshold {
+			out = append(out, selectivity)
+		}
+	}
+	return out
+}
+
+func exactParameterMatrixCandidates(query []float32, metric string, population [][]float32, eligible []uint32, idByIndex []string, limit int) []Candidate {
+	type scored struct {
+		index uint32
+		score float64
+	}
+	values := make([]scored, 0, len(eligible))
+	for _, index := range eligible {
+		values = append(values, scored{index: index, score: annqual.Score(metric, query, population[index])})
+	}
+	sort.Slice(values, func(left, right int) bool {
+		return values[left].score > values[right].score || values[left].score == values[right].score && values[left].index < values[right].index
+	})
+	if len(values) > limit {
+		values = values[:limit]
+	}
+	out := make([]Candidate, len(values))
+	for index, value := range values {
+		out[index] = Candidate{ID: idByIndex[value.index], Score: value.score}
+	}
+	return out
 }
 
 type parameterSegmentOutcome struct {

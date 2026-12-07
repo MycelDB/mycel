@@ -366,6 +366,75 @@ func TestExactRetrievalUsesHNSWIdentitySectionButAuthoritativeScores(t *testing.
 	}
 }
 
+func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	if fixture.module.annRuntime != (ANNRuntimePolicy{MinimumSearchEffort: minimumANNSearchEffort, MaximumSearchEffort: maximumANNSearchEffort}) {
+		t.Fatalf("default ANN runtime policy = %+v", fixture.module.annRuntime)
+	}
+	candidate := BenchmarkCandidateANNRuntimePolicy()
+	if err := candidate.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if candidate.MinimumSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 {
+		t.Fatalf("candidate ANN runtime policy = %+v", candidate)
+	}
+	for _, invalid := range []ANNRuntimePolicy{
+		{MinimumSearchEffort: 199, MaximumSearchEffort: 4_096},
+		{MinimumSearchEffort: 1_600, MaximumSearchEffort: 800},
+		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_097},
+		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_096, ExactFilteredCandidateThreshold: 10_001},
+	} {
+		if err := invalid.Validate(); err == nil {
+			t.Fatalf("Validate() accepted %+v", invalid)
+		}
+	}
+}
+
+func TestBenchmarkCandidateANNRuntimePolicyUsesCurrentSafeExactFilteredEnumeration(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: vectorBytes(t, 100, 0), idB: vectorBytes(t, -100, 0)})
+	fixture.module.annRuntime = BenchmarkCandidateANNRuntimePolicy()
+	request := fixture.request()
+	request.Limit = 1
+	request.EligibleEntities = []retrievalmodel.EntityRef{fixture.entityB}
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityB.ID || result.Results[0].Score != 2 {
+		t.Fatalf("exact-filtered candidate result = %+v", result.Results)
+	}
+	if result.Evidence.RequestedPolicy.Accuracy != retrievalmodel.AccuracyApproximate || result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyExact {
+		t.Fatalf("exact-filtered accuracy evidence = %+v", result.Evidence)
+	}
+	if result.Statistics.CandidatesExamined != 1 || result.Statistics.VectorsScored != 1 {
+		t.Fatalf("exact-filtered statistics = %+v", result.Statistics)
+	}
+	for _, id := range fixture.population.readIDs() {
+		if id == idA {
+			t.Fatalf("non-eligible embedding %s was scored", idA)
+		}
+	}
+
+	fixture.population.resetReads()
+	fixture.population.visible = map[string]bool{fixture.entityA.Key(): false, fixture.entityB.Key(): true}
+	request.EligibleEntities = nil
+	result, err = fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityB.ID {
+		t.Fatalf("current-safe exact-filtered result = %+v", result.Results)
+	}
+	for _, id := range fixture.population.readIDs() {
+		if id == idA {
+			t.Fatalf("currently erased embedding %s was scored", idA)
+		}
+	}
+}
+
 func TestSegmentedHNSWPreservesExactCoverageAndSupportsApproximateExecution(t *testing.T) {
 	fixture := newIndexedFixture(t)
 	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
@@ -1019,6 +1088,12 @@ func (f *fakePopulationSource) readIDs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.reads...)
+}
+
+func (f *fakePopulationSource) resetReads() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = nil
 }
 
 type fakeVectorHandle struct {

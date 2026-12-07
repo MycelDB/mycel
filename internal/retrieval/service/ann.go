@@ -8,6 +8,7 @@ import (
 
 	"github.com/myceldb/mycel/internal/embedding/numerical"
 	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 )
 
@@ -43,6 +44,16 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	if len(view.annSegments) == 0 {
 		return nil, false, nil
 	}
+	if m.annRuntime.ExactFilteredCandidateThreshold != 0 {
+		candidates, selected, err := m.exactFilteredANNCandidates(ctx, view, tracker)
+		if err != nil {
+			return nil, false, err
+		}
+		if selected {
+			view.Evidence.AchievedPolicy.Accuracy = retrievalmodel.AccuracyExact
+			return candidates, false, nil
+		}
+	}
 	target := uint64(resultLimit) * annResultOverfetch
 	if target < minimumANNResultTarget {
 		target = minimumANNResultTarget
@@ -65,12 +76,12 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	if target == 0 && totalVectors != 0 {
 		return nil, true, nil
 	}
-	effort := uint64(minimumANNSearchEffort)
+	effort := uint64(m.annRuntime.MinimumSearchEffort)
 	if target > effort {
 		effort = target
 	}
-	if effort > maximumANNSearchEffort {
-		effort = maximumANNSearchEffort
+	if effort > uint64(m.annRuntime.MaximumSearchEffort) {
+		effort = uint64(m.annRuntime.MaximumSearchEffort)
 	}
 
 	reservedExactCandidates := exactCandidateReservation(view)
@@ -145,15 +156,15 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 				view.CandidateGeneration[candidate.ID] = jobs[jobIndex].segment.generationID
 			}
 		}
-		if truncated || (!forceMaximumEffort && annEntityCount(candidates, view) >= int(resultLimit)) || effort >= maximumANNSearchEffort || target >= totalVectors {
+		if truncated || (!forceMaximumEffort && annEntityCount(candidates, view) >= int(resultLimit)) || effort >= uint64(m.annRuntime.MaximumSearchEffort) || target >= totalVectors {
 			break
 		}
 		if len(candidates) == previousCount && effort >= totalVectors {
 			break
 		}
 		effort *= 2
-		if effort > maximumANNSearchEffort {
-			effort = maximumANNSearchEffort
+		if effort > uint64(m.annRuntime.MaximumSearchEffort) {
+			effort = uint64(m.annRuntime.MaximumSearchEffort)
 		}
 		if target > totalVectors/2 {
 			target = totalVectors
@@ -167,6 +178,54 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].EmbeddingID < out[j].EmbeddingID })
 	return out, truncated, nil
+}
+
+func (m *Module) exactFilteredANNCandidates(ctx context.Context, view *VectorReadView, tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, bool, error) {
+	threshold := m.annRuntime.ExactFilteredCandidateThreshold
+	if threshold == 0 || uint64(len(view.References)) > threshold {
+		return nil, false, nil
+	}
+	annGenerations := make(map[indexmodel.IndexGenerationID]struct{}, len(view.annSegments))
+	for _, segment := range view.annSegments {
+		annGenerations[segment.generationID] = struct{}{}
+	}
+	ids := make([]string, 0, len(view.References))
+	for id := range view.References {
+		if _, ok := annGenerations[view.CandidateGeneration[id]]; ok {
+			ids = append(ids, id)
+		}
+	}
+	if uint64(len(ids)) > threshold {
+		return nil, false, nil
+	}
+	reserved := exactCandidateReservation(view)
+	remaining := tracker.remainingCandidates()
+	if remaining <= reserved || uint64(len(ids)) > remaining-reserved {
+		return nil, false, nil
+	}
+	if err := m.recheckBeforeANNTraversal(ctx, view); err != nil {
+		return nil, false, err
+	}
+	sort.Strings(ids)
+	out := make([]retrievalmodel.ScoredCandidate, 0, len(ids))
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		reference := view.References[id]
+		visible, err := m.population.EntitySecurityVisible(ctx, view.Scope, reference.Entity)
+		if err != nil {
+			return nil, false, err
+		}
+		if !visible {
+			continue
+		}
+		out = append(out, retrievalmodel.ScoredCandidate{EmbeddingID: id})
+	}
+	if err := tracker.examineCandidates(uint64(len(out))); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func exactCandidateReservation(view *VectorReadView) uint64 {

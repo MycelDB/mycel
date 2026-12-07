@@ -18,6 +18,40 @@ import (
 	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
 )
 
+type ANNRuntimePolicy struct {
+	MinimumSearchEffort             int
+	MaximumSearchEffort             int
+	ExactFilteredCandidateThreshold uint64
+}
+
+func (policy ANNRuntimePolicy) normalized() ANNRuntimePolicy {
+	if policy.MinimumSearchEffort == 0 {
+		policy.MinimumSearchEffort = minimumANNSearchEffort
+	}
+	if policy.MaximumSearchEffort == 0 {
+		policy.MaximumSearchEffort = maximumANNSearchEffort
+	}
+	return policy
+}
+
+func (policy ANNRuntimePolicy) Validate() error {
+	policy = policy.normalized()
+	if policy.MinimumSearchEffort < minimumANNSearchEffort || policy.MinimumSearchEffort > policy.MaximumSearchEffort || policy.MaximumSearchEffort > maximumANNSearchEffort {
+		return errors.New("retrieval service: ANN search effort policy is outside accepted bounds")
+	}
+	if policy.ExactFilteredCandidateThreshold > 10_000 {
+		return errors.New("retrieval service: ANN exact-filtered threshold exceeds 10000 candidates")
+	}
+	return nil
+}
+
+// BenchmarkCandidateANNRuntimePolicy is qualification-only until the Phase 6
+// representative, stress, release-scale, recovery and cross-architecture gates
+// pass. New() deliberately continues to install the conservative legacy policy.
+func BenchmarkCandidateANNRuntimePolicy() ANNRuntimePolicy {
+	return ANNRuntimePolicy{MinimumSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort, ExactFilteredCandidateThreshold: 2_048}
+}
+
 type Module struct {
 	catalog         Catalog
 	generations     GenerationStore
@@ -26,9 +60,14 @@ type Module struct {
 	security        retrievalsecurity.Controller
 	coverageCeiling *retrievalmodel.CoverageBudget
 	executionBudget retrievalmodel.ExecutionBudget
+	annRuntime      ANNRuntimePolicy
 }
 
 func New(catalog Catalog, generations GenerationStore, population PopulationSource, types EmbeddingTypeReader, security retrievalsecurity.Controller, coverageCeiling *retrievalmodel.CoverageBudget, executionBudget *retrievalmodel.ExecutionBudget) (*Module, error) {
+	return NewWithANNRuntimePolicy(catalog, generations, population, types, security, coverageCeiling, executionBudget, nil)
+}
+
+func NewWithANNRuntimePolicy(catalog Catalog, generations GenerationStore, population PopulationSource, types EmbeddingTypeReader, security retrievalsecurity.Controller, coverageCeiling *retrievalmodel.CoverageBudget, executionBudget *retrievalmodel.ExecutionBudget, annRuntime *ANNRuntimePolicy) (*Module, error) {
 	if catalog == nil || generations == nil || population == nil || types == nil || security == nil {
 		return nil, errors.New("retrieval service: catalog, generation store, population source, embedding types, and security controller are required")
 	}
@@ -42,6 +81,13 @@ func New(catalog Catalog, generations GenerationStore, population PopulationSour
 	if _, err := retrievalmodel.ResolveCoverageBudget(nil, coverageCeiling); err != nil {
 		return nil, err
 	}
+	policy := ANNRuntimePolicy{}.normalized()
+	if annRuntime != nil {
+		policy = annRuntime.normalized()
+	}
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	var immutableCoverageCeiling *retrievalmodel.CoverageBudget
 	if coverageCeiling != nil {
 		copy := *coverageCeiling
@@ -49,7 +95,7 @@ func New(catalog Catalog, generations GenerationStore, population PopulationSour
 	}
 	return &Module{
 		catalog: catalog, generations: generations, population: population, types: types, security: security,
-		coverageCeiling: immutableCoverageCeiling, executionBudget: budget,
+		coverageCeiling: immutableCoverageCeiling, executionBudget: budget, annRuntime: policy,
 	}, nil
 }
 
