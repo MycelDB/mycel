@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.4 complete; Tranche 6H.5 next
+Status: In progress — Tranches 6H.1 through 6H.5 complete; Tranche 6H.6 next
 
 Prepared: 2026-12-06
 
@@ -440,9 +440,9 @@ Implementation state: complete. Clean-source ARM64 evidence is recorded in
   corrupt segments and aggregate mismatch publish no partial generation. Failed
   replacement leaves the predecessor serving, and restart fences a corrupt
   aggregate rather than skipping one segment.
-- Exact identity enumeration spans every segment. Segmented ANN search remains
-  deliberately unavailable and fails closed until Phase 6H.5; `AUTO` may retain
-  existing exact behavior.
+- Exact identity enumeration spans every segment. At the 6H.4 exit, segmented
+  ANN search remained deliberately unavailable and failed closed; Phase 6H.5 now
+  enables bounded aggregate search without changing exact behavior.
 - The clean 25,000 × 768 inner-product construction gate measured peak heap
   `162,820,600` bytes and peak Go system memory `182,221,112` bytes, below the
   512 MiB ceiling. Build time was `6m35.669s`; cumulative allocation remained
@@ -453,14 +453,37 @@ prove no partial serving and no leaked pins or temporary artifacts.
 
 ### 6H.5 Segmented ANN execution
 
-- Search segments with bounded concurrency and execution-wide budgets.
-- Merge identities and authoritatively rerank once.
-- Preserve coverage, filters, aggregation, continuation and current-security
-  finalization.
-- Keep exact and fine-grained authorized-first behavior unchanged.
+Implementation state: complete. Clean-source contract evidence is recorded in
+[`baselines/phase6h5-segmented-ann-execution-validation.json`](baselines/phase6h5-segmented-ann-execution-validation.json).
 
-Exit: segmented results meet the exact candidate/rerank reference on controlled
-fixtures, and budget exhaustion follows existing explicit partial/error policy.
+- Serving segmented generations expose every validated segment as one immutable
+  search unit. Search uses a fixed maximum of eight concurrent workers rather
+  than creating concurrency proportional to segment count.
+- One deterministic execution-wide candidate allowance is divided across all
+  required segments while reserving Flat and pending exact work. A segment that
+  cannot receive any allowance marks the aggregate truncated; it is never
+  silently omitted. Existing partial-result policy either returns explicit
+  partial evidence or fails with the bounded resource error.
+- Graph and file-backed search now accept request context. Cancellation and
+  deadlines are checked during entry-point selection, upper-level navigation,
+  level-zero expansion and result extraction.
+- Segment-local identities are merged deterministically. Every unique identity
+  is read and scored once from authoritative canonical Float32 bytes before
+  thresholding, aggregation, ordering or evidence publication. Segment-local
+  navigation scores remain non-authoritative.
+- Read-view admission includes bounded ANN candidate and concurrent-search state
+  under the unchanged 512 MiB execution-memory ceiling.
+- Coverage combination, eligibility filters, exact identity enumeration,
+  current-erasure exclusion, final security rechecks, continuations and
+  fine-grained authorized-first exact behavior remain unchanged.
+- Controlled eight-segment results match the exact authoritative Top-K reference.
+  Concurrency, deadline cancellation, budget partial/error disposition and
+  segmented erasure tests pass under the race detector.
+
+Exit: achieved. `SR-ANN-EXECUTION-001` passed 17 checks from clean source with
+bounded redacted output; segmented results match the exact candidate/rerank
+reference and budget exhaustion follows the existing explicit partial/error
+policy.
 
 ### 6H.6 Parameter selection and adaptive policy
 

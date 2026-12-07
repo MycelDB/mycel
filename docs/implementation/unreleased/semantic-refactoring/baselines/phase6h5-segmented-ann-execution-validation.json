@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "phase": "6H.5",
+  "classification": "clean-source-segmented-ann-execution-contract-qualification",
+  "qualification_status": "passed",
+  "source_revisions": {
+    "mycel": "abda3fcbc57622b5d7df1d82b970e2a1320ecfec",
+    "mycel_lab": "54716255c7f4a07e33108a4cad2c3fa2d59db8b6"
+  },
+  "source_trees_clean": true,
+  "contract_sha256": "sha256:273a901c98af18dbe304464d75b03cebd0f59eb83895399a855e57961ec1ea87",
+  "report_sha256": "sha256:8a236e23ec29ff7ea1d905a100c068a4ba695da88a61b7da84614a920bf8a3d3",
+  "segmented_ann_execution": {
+    "manifest_version": 2,
+    "current_hnsw_format_version": 3,
+    "all_segments_searched": true,
+    "maximum_concurrent_segment_searches": 8,
+    "execution_deadline_propagated_into_graph_search": true,
+    "execution_wide_candidate_budget": true,
+    "execution_wide_memory_admission": true,
+    "default_candidate_ceiling": 50000,
+    "hard_candidate_ceiling": 500000,
+    "working_memory_ceiling_bytes": 536870912,
+    "zero_budget_segment_skip_is_explicit_truncation": true,
+    "partial_results_follow_requested_policy": true,
+    "candidate_identities_merged_before_rerank": true,
+    "authoritative_rerank_once_per_unique_identity": true,
+    "index_local_scores_public_authority": false,
+    "exact_identity_enumeration_preserved": true,
+    "fine_grained_authorized_first_exact_preserved": true,
+    "current_erasure_excluded_during_segment_traversal": true,
+    "current_security_rechecked_before_publication": true
+  },
+  "controlled_reference": {
+    "segments": 8,
+    "candidates_examined": 8,
+    "authoritative_vectors_scored": 8,
+    "segmented_top_k_matches_exact_reference": true,
+    "requested_accuracy": "APPROXIMATE",
+    "achieved_accuracy": "APPROXIMATE"
+  },
+  "validation": {
+    "scenario": "SR-ANN-EXECUTION-001",
+    "completed_checks": 17,
+    "redaction_passed": true,
+    "bounded_output_passed": true,
+    "full_serial_daemon_tests_passed": true,
+    "focused_race_tests_passed": true,
+    "lab_tests_passed": true,
+    "destructive_compose_or_k3d_run": false
+  },
+  "decision": {
+    "tranche_6h5_complete": true,
+    "production_adaptive_defaults_enabled": false,
+    "million_vector_release_gate_passed": false,
+    "next_tranche": "6H.6 parameter selection and adaptive policy"
+  }
+}

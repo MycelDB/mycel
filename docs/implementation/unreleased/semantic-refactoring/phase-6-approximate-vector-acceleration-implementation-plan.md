@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G complete; Tranche 6H blocked on the large-dataset recall gate
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.5 complete; parameter and release qualification remain blocked on the large-dataset recall gate
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -105,8 +105,12 @@ approval-bound.
   Console operability and four clean-source Mycel Lab scenarios are published.
 - Tranche 6H recorded the required ARM64 1,000,000-vector, 768-dimensional run in
   `baselines/phase6-million-vector-arm64-attempt.json`. Latency passed, but
-  recall@10 was `0/50` at effort 200, so production adaptive defaults and Phase 6
-  exit approval remain disabled pending graph-quality work and a clean rerun.
+  recall@10 was `0/50` at effort 200. Corrective tranches 6H.1 through 6H.5 now
+  provide fixed representative/stress ground truth, standardized diversified
+  construction, bounded atomic segmented generations and bounded concurrent
+  segmented ANN merge with authoritative reranking. Production adaptive defaults
+  and Phase 6 exit approval remain disabled pending the 6H.6 parameter matrix,
+  one-million-vector rerun, AMD64 evidence and 6H.7 recovery qualification.
 
 ## Fixed implementation decisions
 
