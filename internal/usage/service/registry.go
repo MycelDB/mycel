@@ -30,6 +30,7 @@ func DefaultRegistry() Registry {
 		MetricDefinition{Name: MetricBlobObjectActiveCount, Version: 1, Unit: UnitCount, Authority: AuthorityRaftCommittedExact, QuotaSafe: true, HardLimitEligible: true},
 		MetricDefinition{Name: MetricBlobPendingDeleteLogicalBytes, Version: 1, Unit: UnitBytes, Authority: AuthorityRaftCommittedExact, QuotaSafe: true, HardLimitEligible: false},
 		MetricDefinition{Name: MetricBlobPendingDeleteCount, Version: 1, Unit: UnitCount, Authority: AuthorityRaftCommittedExact, QuotaSafe: true, HardLimitEligible: false},
+		MetricDefinition{Name: MetricSemanticLiveVectorRecordCount, Version: 1, Unit: UnitCount, Authority: AuthorityStateMachineExact, QuotaSafe: true, HardLimitEligible: false},
 		MetricDefinition{Name: MetricDiagnosticLocalScopePhysicalBytes, Version: 1, Unit: UnitBytes, Authority: AuthorityObservedApproximate, QuotaSafe: false, HardLimitEligible: false},
 		MetricDefinition{Name: MetricDiagnosticLocalGraphStoreBytes, Version: 1, Unit: UnitBytes, Authority: AuthorityObservedApproximate, QuotaSafe: false, HardLimitEligible: false},
 		MetricDefinition{Name: MetricDiagnosticLocalBlobStoreBytes, Version: 1, Unit: UnitBytes, Authority: AuthorityObservedApproximate, QuotaSafe: false, HardLimitEligible: false},
