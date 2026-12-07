@@ -164,6 +164,36 @@ commit is in flight or accounting changes during the scan, retry when writes
 are idle. For a truncated scan or reported drift, investigate the blockers;
 neither is evidence of a completed backfill.
 
+### Read retained semantic vector usage
+
+```sh
+mycel admin usage get --space-id <space-id> \
+  --metric semantic.live_vector_record_count --require-quota-safe
+```
+
+Add `--domain-id <domain-id>` for a single domain. The metric is opt-in: pass
+`semantic.live_vector_record_count` explicitly to `GetUsage`, `BatchGetUsage`,
+or `ListUsage`. List scope discovery still comes from existing usage counters;
+use an explicit `GetUsage` scope for a space or domain not present in the list.
+
+Version 1 reports a count of live persisted vector records, including records
+retained by disabled rules and bindings. Indexing a source block in two bindings
+counts twice. Tombstones, superseded records, and query-time embeddings do not
+count. It is a capacity signal (`STATE_MACHINE_EXACT` when verified), not bytes,
+pricing, billing, or a daemon write limit. Readiness verifies what is persisted;
+it does not predict pending embeddings or attest that search is caught up with
+all graph edits.
+
+Use the count only when the metric is present and the snapshot is quota-safe
+complete. A missing, rebuilding, stale, unreadable, or inconsistent binding
+blocks the whole requested scope, not just that binding's contribution. Cluster
+reads require the current partition owner's projection; they do not sum replicas
+or fall back to a local counter. A fresh space without retained rules can report
+zero; a configured binding without verified state cannot. Usage health surfaces
+semantic blockers by metric name. Verification does not rebuild an index or
+invoke inference. For a transient publication or leader change, retry after the
+projection is ready. See the [verification limits and contract](../../design/production-readiness/workspace-usage-accounting.md#retained-semantic-vector-usage).
+
 ## Related docs
 
 - [CLI index](README.md)

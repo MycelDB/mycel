@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"testing"
+	"time"
 
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	usageservice "github.com/myceldb/mycel/internal/usage/service"
@@ -34,6 +35,43 @@ func TestAdminUsageGetUsageMapsQuotaSafeMetrics(t *testing.T) {
 	}
 	assertAdminUsageMetric(t, res.GetSnapshot(), usageservice.MetricGraphNodeCount, 2)
 	assertAdminUsageMetric(t, res.GetSnapshot(), usageservice.MetricGraphEdgeCount, 1)
+}
+
+type semanticUsageFixture struct{}
+
+func (semanticUsageFixture) ReadSemanticUsage(_ context.Context, scope usageservice.Scope, _ usageservice.DomainInclusionMode) (usageservice.SemanticUsageReading, error) {
+	if scope.SpaceID == "complete" {
+		return usageservice.SemanticUsageReading{State: usageservice.AccountingStateReady, Value: 4, ObservedAt: time.Now().UTC(), Revision: "test-semantic-revision"}, nil
+	}
+	return usageservice.SemanticUsageReading{Value: 2, State: usageservice.AccountingStateStale}, nil
+}
+
+func TestAdminSemanticUsageBatchDoesNotPublishPartialTotal(t *testing.T) {
+	ctx := authenticatedContext()
+	usage := usageservice.NewModule().WithSemanticUsageReader(semanticUsageFixture{})
+	svc := NewAdminUsageAccountingService(usage, usageCapabilityAuthorizer{usageReadCapability: true})
+	request := func(space string) *adminv1.GetUsageRequest {
+		return &adminv1.GetUsageRequest{Scope: &adminv1.UsageScope{Scope: &adminv1.UsageScope_Space{Space: &adminv1.SpaceUsageScope{SpaceId: space}}}, MetricNames: []string{usageservice.MetricSemanticLiveVectorRecordCount}, RequireQuotaSafe: true}
+	}
+	batch, err := svc.BatchGetUsage(ctx, &adminv1.BatchGetUsageRequest{Requests: []*adminv1.GetUsageRequest{request("complete"), request("partial")}})
+	if err != nil || len(batch.GetResults()) != 2 {
+		t.Fatalf("batch = %v, err = %v", batch, err)
+	}
+	first, second := batch.Results[0], batch.Results[1]
+	exact := first.GetSnapshot().GetMetrics()
+	if !first.GetSnapshot().GetQuotaSafeComplete() || len(exact) != 1 || exact[0].GetValue() != 4 || exact[0].GetAuthority() != adminv1.UsageAuthority_USAGE_AUTHORITY_STATE_MACHINE_EXACT || !exact[0].GetQuotaSafe() || exact[0].GetHardLimitEligible() {
+		t.Fatalf("incorrect complete semantic metric: %v", first)
+	}
+	if second.GetSnapshot() != nil || second.GetStatus().GetMetricName() != usageservice.MetricSemanticLiveVectorRecordCount || second.GetStatus().GetReason() != adminv1.UsageStatusReason_USAGE_STATUS_REASON_COUNTER_STALE {
+		t.Fatalf("partial semantic result should be status-only: %v", second)
+	}
+	if _, err := svc.GetUsage(ctx, request("partial")); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("quota-safe read of partial result: %v", err)
+	}
+	health, err := svc.GetUsageAccountingHealth(ctx, &adminv1.GetUsageAccountingHealthRequest{Scope: request("partial").GetScope()})
+	if err != nil || health.GetHealth().GetQuotaSafeReady() || health.GetHealth().GetStaleScopeCount() != 1 {
+		t.Fatalf("semantic accounting health = %v, err = %v", health, err)
+	}
 }
 
 func TestAdminUsageRequiresQuotaSafeFailsClosedWhileRebuilding(t *testing.T) {

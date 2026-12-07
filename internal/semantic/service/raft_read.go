@@ -31,6 +31,7 @@ type raftSemanticReadRequest struct {
 	Backfill *semanticbackfill.Input        `json:"backfill,omitempty"`
 	Process  *ProcessInput                  `json:"process,omitempty"`
 	Rebuild  *RebuildInput                  `json:"rebuild,omitempty"`
+	Usage    *semanticUsageScope            `json:"usage,omitempty"`
 }
 type raftSemanticRulesResponse struct {
 	Rules []domainsemantic.SemanticGenerationRule `json:"rules"`
@@ -348,6 +349,19 @@ func (m *Module) ExecuteLocalRaftSemanticRead(ctx context.Context, spaceID strin
 		req.SpaceID = domainspace.SpaceID(parsed)
 	}
 	switch req.Op {
+	case "read_vector_usage_v1":
+		if err := m.requireAuthenticatedSemanticMaintenanceRoute(); err != nil {
+			return nil, err
+		}
+		transportSpace, err := uuid.Parse(spaceID)
+		if err != nil || transportSpace != req.SpaceID || req.Usage == nil {
+			return nil, fmt.Errorf("invalid forwarded semantic usage scope")
+		}
+		reading, err := m.readLocalSemanticUsage(ctx, req.SpaceID, *req.Usage)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(reading)
 	case "conditional_rule_mutation_v2":
 		return json.Marshal(raftSemanticCapabilityResponse{ConditionalRuleMutationV2: true})
 	case "list_rules":

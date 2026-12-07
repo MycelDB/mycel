@@ -32,6 +32,7 @@ type Module struct {
 	statePath            string
 	registry             Registry
 	reconcilers          []ReconciliationProvider
+	semanticUsage        SemanticUsageReader
 	diagnosticCollectors []DiagnosticCollector
 	reservationTotals    map[counterKey]uint64
 	state                usageState
@@ -144,6 +145,13 @@ func (m *Module) WithReconciliationProviders(providers ...ReconciliationProvider
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reconcilers = append([]ReconciliationProvider(nil), providers...)
+	return m
+}
+
+func (m *Module) WithSemanticUsageReader(reader SemanticUsageReader) *Module {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.semanticUsage = reader
 	return m
 }
 
@@ -312,6 +320,7 @@ func (m *Module) Snapshot(ctx context.Context, req SnapshotRequest) (Snapshot, e
 	inclusion := normalizeDomainInclusion(scope, req.DomainInclusion)
 	m.mu.RLock()
 	state := m.cloneStateLocked()
+	semanticUsage := m.semanticUsage
 	diagnosticCollectors := append([]DiagnosticCollector(nil), m.diagnosticCollectors...)
 	m.mu.RUnlock()
 	rev := state.revision()
@@ -320,15 +329,11 @@ func (m *Module) Snapshot(ctx context.Context, req SnapshotRequest) (Snapshot, e
 		snapshot.Blockers = append(snapshot.Blockers, rebuildingStatus(scope, state))
 		snapshot.QuotaSafeComplete = false
 	}
-	if req.MaxStaleness > 0 && !state.UpdatedAt.IsZero() && time.Since(state.UpdatedAt) > req.MaxStaleness {
-		snapshot.Blockers = append(snapshot.Blockers, Status{Reason: StatusReasonCounterStale, Severity: StatusSeverityBlocker, Message: "usage counters are stale", Scope: scope, Evidence: map[string]string{"max_staleness": req.MaxStaleness.String()}})
-		snapshot.QuotaSafeComplete = false
-	}
-	if req.MinimumRevision.Token != "" && req.MinimumRevision.Token != rev.Token {
-		snapshot.Blockers = append(snapshot.Blockers, Status{Reason: StatusReasonUnsupportedRevision, Severity: StatusSeverityBlocker, Message: "requested usage revision is not available", Scope: scope, Evidence: map[string]string{"requested_revision": req.MinimumRevision.Token, "available_revision": rev.Token}})
-		snapshot.QuotaSafeComplete = false
-	}
 	metricNames := req.MetricNames
+	semanticOnly := len(metricNames) == 1 && metricNames[0] == MetricSemanticLiveVectorRecordCount
+	if semanticOnly {
+		snapshot.ObservedAt, snapshot.Revision = time.Time{}, Revision{}
+	}
 	if len(metricNames) == 0 {
 		metricNames = metricNamesForScope(state.Counters, scope, inclusion)
 		for key := range state.PendingBackfills {
@@ -343,6 +348,12 @@ func (m *Module) Snapshot(ctx context.Context, req SnapshotRequest) (Snapshot, e
 			status := Status{Reason: StatusReasonMetricUnavailable, Severity: StatusSeverityBlocker, Message: "usage metric is not registered", Scope: scope, Metric: name}
 			snapshot.Blockers = append(snapshot.Blockers, status)
 			snapshot.QuotaSafeComplete = false
+			continue
+		}
+		if name == MetricSemanticLiveVectorRecordCount {
+			if state.AccountingState == AccountingStateReady {
+				m.appendSemanticUsage(ctx, semanticUsage, def, semanticOnly, &snapshot)
+			}
 			continue
 		}
 		if isDiagnosticMetricDefinition(def) {
@@ -374,6 +385,14 @@ func (m *Module) Snapshot(ctx context.Context, req SnapshotRequest) (Snapshot, e
 		}
 		value := state.Counters[key]
 		snapshot.Metrics = append(snapshot.Metrics, metricFromDefinition(def, value, state.UpdatedAt, rev))
+	}
+	if req.MaxStaleness > 0 && !snapshot.ObservedAt.IsZero() && time.Since(snapshot.ObservedAt) > req.MaxStaleness {
+		snapshot.Blockers = append(snapshot.Blockers, Status{Reason: StatusReasonCounterStale, Severity: StatusSeverityBlocker, Message: "usage counters are stale", Scope: scope, Evidence: map[string]string{"max_staleness": req.MaxStaleness.String()}})
+		snapshot.QuotaSafeComplete = false
+	}
+	if req.MinimumRevision.Token != "" && req.MinimumRevision.Token != snapshot.Revision.Token {
+		snapshot.Blockers = append(snapshot.Blockers, Status{Reason: StatusReasonUnsupportedRevision, Severity: StatusSeverityBlocker, Message: "requested usage revision is not available", Scope: scope, Evidence: map[string]string{"requested_revision": req.MinimumRevision.Token, "available_revision": snapshot.Revision.Token}})
+		snapshot.QuotaSafeComplete = false
 	}
 	if req.IncludeDiagnosticPhysical {
 		m.appendDiagnosticSnapshot(ctx, req, diagnosticCollectors, &snapshot)
@@ -440,6 +459,7 @@ func (m *Module) Health(ctx context.Context, req HealthRequest) Health {
 	scope := req.Scope.normalized()
 	m.mu.RLock()
 	reconcilers := append([]ReconciliationProvider(nil), m.reconcilers...)
+	semanticUsage := m.semanticUsage
 	diagnosticCollectors := append([]DiagnosticCollector(nil), m.diagnosticCollectors...)
 	m.mu.RUnlock()
 
@@ -490,6 +510,9 @@ func (m *Module) Health(ctx context.Context, req HealthRequest) Health {
 		}
 	}
 	m.mu.RUnlock()
+	if semanticUsage != nil {
+		m.applySemanticUsageHealth(ctx, semanticUsage, &health)
+	}
 	if req.IncludeDiagnosticCollectors {
 		m.applyDiagnosticHealth(ctx, req, diagnosticCollectors, &health)
 	}
