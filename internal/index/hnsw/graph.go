@@ -502,19 +502,27 @@ func (g *Graph) repairLevelZeroReachability(ctx context.Context) error {
 			return nil
 		}
 		target := firstUnreachable(reachable, len(g.nodes))
-		source, ok := g.repairSource(target, reachable, protected)
-		if !ok {
-			return fmt.Errorf("%w: no connectivity repair source", ErrInvalidEntry)
+		var source uint32
+		var forwardReachable map[uint32]struct{}
+		connected := false
+		for _, candidate := range g.repairSources(target, reachable, protected) {
+			previousNeighbors := append([]uint32(nil), g.nodes[candidate].neighbors[0]...)
+			if protected[candidate] == nil {
+				protected[candidate] = make(map[uint32]struct{})
+			}
+			protected[candidate][target] = struct{}{}
+			if err := g.connectRequired(candidate, target, protected[candidate]); err != nil {
+				return err
+			}
+			candidateReachable := g.levelZeroReachable()
+			if len(candidateReachable) > len(reachable) {
+				source, forwardReachable, connected = candidate, candidateReachable, true
+				break
+			}
+			g.nodes[candidate].neighbors[0] = previousNeighbors
+			delete(protected[candidate], target)
 		}
-		if protected[source] == nil {
-			protected[source] = make(map[uint32]struct{})
-		}
-		protected[source][target] = struct{}{}
-		if err := g.connectRequired(source, target, protected[source]); err != nil {
-			return err
-		}
-		forwardReachable := g.levelZeroReachable()
-		if len(forwardReachable) <= len(reachable) {
+		if !connected {
 			return fmt.Errorf("%w: connectivity repair made no progress", ErrInvalidEntry)
 		}
 
@@ -572,18 +580,34 @@ func firstUnreachable(reachable map[uint32]struct{}, count int) uint32 {
 	return 0
 }
 
-func (g *Graph) repairSource(target uint32, reachable map[uint32]struct{}, protected []map[uint32]struct{}) (uint32, bool) {
-	limit := g.connectionLimit(0)
-	best, found, bestHasCapacity := uint32(0), false, false
-	bestScore := 0.0
-	for candidate := range reachable {
-		hasCapacity := len(g.nodes[candidate].neighbors[0]) < limit && len(protected[candidate]) < limit
-		score := g.navigationNodeScore(g.nodes[target], g.nodes[candidate])
-		if !found || hasCapacity && !bestHasCapacity || hasCapacity == bestHasCapacity && betterNode(score, candidate, bestScore, best) {
-			best, found, bestHasCapacity, bestScore = candidate, true, hasCapacity, score
-		}
+func (g *Graph) repairSources(target uint32, reachable map[uint32]struct{}, protected []map[uint32]struct{}) []uint32 {
+	type repairCandidate struct {
+		index       uint32
+		score       float64
+		hasCapacity bool
 	}
-	return best, found
+	limit := g.connectionLimit(0)
+	candidates := make([]repairCandidate, 0, len(reachable))
+	for candidate := range reachable {
+		if len(protected[candidate]) >= limit {
+			continue
+		}
+		candidates = append(candidates, repairCandidate{
+			index: candidate, score: g.navigationNodeScore(g.nodes[target], g.nodes[candidate]),
+			hasCapacity: len(g.nodes[candidate].neighbors[0]) < limit,
+		})
+	}
+	sort.Slice(candidates, func(left, right int) bool {
+		if candidates[left].hasCapacity != candidates[right].hasCapacity {
+			return candidates[left].hasCapacity
+		}
+		return betterNode(candidates[left].score, candidates[left].index, candidates[right].score, candidates[right].index)
+	})
+	out := make([]uint32, len(candidates))
+	for index := range candidates {
+		out[index] = candidates[index].index
+	}
+	return out
 }
 
 func (g *Graph) connectRequired(nodeIndex, requiredNeighbor uint32, protected map[uint32]struct{}) error {
