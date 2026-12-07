@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 and 6H.2 complete; Tranche 6H.3 next
+Status: In progress — Tranches 6H.1 through 6H.3 complete; Tranche 6H.4 next
 
 Prepared: 2026-12-06
 
@@ -379,7 +379,9 @@ Implementation state: complete. Clean-source evidence is recorded in
 [`baselines/phase6h2-format-v2-validation.json`](baselines/phase6h2-format-v2-validation.json).
 
 - `MYCLHNW1` format version 2 persists derived `M0 = 2 × M`, direct-metric
-  navigation mode and deterministic segment identity/ordinal/count binding.
+  navigation mode and deterministic segment identity/ordinal/count binding. It
+  remains readable after standardized-construction metadata advanced new writes
+  to version 3.
 - Level zero validates against `M0`; upper levels continue to validate against
   `M`. Prefix/header version mismatches, unsupported navigation modes, malformed
   segment identities and unknown versions fail closed.
@@ -393,10 +395,27 @@ format tests pass.
 
 ### 6H.3 Standardized HNSW construction
 
-- Implement diversified selection and bounded reciprocal pruning.
-- Replace universal chain repair with targeted deterministic connectivity repair.
-- Preserve deterministic level distribution and cancellation.
-- Add metric-aware navigation candidates behind internal configuration.
+Implementation state: complete. Clean-source Tier-1 evidence is recorded in
+[`baselines/phase6h3-standardized-construction-validation.json`](baselines/phase6h3-standardized-construction-validation.json).
+
+- Deterministic diversified/occlusion selection is the physical default. It
+  retains pruned candidates only to fill remaining bounded capacity, while the
+  previous nearest-only mode remains available solely for controlled tuning.
+- Level zero now constructs and reciprocally prunes against `M0`; upper levels
+  remain bounded by `M`. Candidate extension is separately selectable and
+  remains disabled by default pending the parameter matrix.
+- The universal post-build chain is removed. Construction performs deterministic
+  targeted repair only for unreachable level-zero components and protects the
+  minimal repair links within `M0`.
+- Internal navigation candidates cover direct metric, normalized cosine and a
+  bounded augmented-L2 MIPS construction representation. Original metric scores
+  remain the search result and authoritative reranking contract.
+- Format version 3 persists selection mode, candidate-extension disposition,
+  navigation mode and MIPS normalization. Versions 1 and 2 remain readable.
+- Construction now accepts context cancellation through the worker path.
+- The committed filtered Tier-1 fixture reached recall@10 `1.0000` (`960/960`),
+  above the `0.95` gate. Determinism, degree, targeted-repair, cancellation,
+  prior-format restart, race and exact/retrieval regressions pass.
 
 Exit: Tier-1 recall remains at least 0.95, topology invariants pass, and no public
 score or exact behavior changes.
