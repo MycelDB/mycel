@@ -50,6 +50,9 @@ func TestHNSWBuildMemoryEstimateFailsClosed(t *testing.T) {
 	if !exceedsHNSWBuildMemory(1_000_000, 768, 16, maximumHNSWBuildWorkingMemoryBytes) {
 		t.Fatal("large HNSW build bypassed the memory estimate")
 	}
+	if exceedsHNSWBuildMemory(uint64(DefaultHNSWSegmentEntries), 768, 16, maximumHNSWBuildWorkingMemoryBytes) {
+		t.Fatal("default 25k segment exceeded the maintenance memory estimate")
+	}
 }
 
 func TestAdaptiveGenerationPolicyHonorsImmutablePermissions(t *testing.T) {

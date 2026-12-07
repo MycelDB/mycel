@@ -166,6 +166,17 @@ func Build(entries []Entry, configuration Configuration) (*Graph, error) {
 }
 
 func BuildContext(ctx context.Context, entries []Entry, configuration Configuration) (*Graph, error) {
+	return buildContext(ctx, entries, configuration, true)
+}
+
+// BuildOwnedContext consumes the vector slices in entries. Callers must not
+// read or reuse entries after the call. Segment builders use this path to avoid
+// retaining a duplicate full-dimensional vector population during construction.
+func BuildOwnedContext(ctx context.Context, entries []Entry, configuration Configuration) (*Graph, error) {
+	return buildContext(ctx, entries, configuration, false)
+}
+
+func buildContext(ctx context.Context, entries []Entry, configuration Configuration, copyVectors bool) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -173,7 +184,7 @@ func BuildContext(ctx context.Context, entries []Entry, configuration Configurat
 	if err := configuration.Validate(); err != nil {
 		return nil, err
 	}
-	canonical, err := canonicalEntries(ctx, entries, configuration)
+	canonical, err := canonicalEntries(ctx, entries, configuration, copyVectors)
 	if err != nil {
 		return nil, err
 	}
@@ -810,9 +821,10 @@ type canonicalEntry struct {
 	vector []float32
 }
 
-func canonicalEntries(ctx context.Context, entries []Entry, configuration Configuration) ([]canonicalEntry, error) {
+func canonicalEntries(ctx context.Context, entries []Entry, configuration Configuration, copyVectors bool) ([]canonicalEntry, error) {
 	out := make([]canonicalEntry, 0, len(entries))
-	for _, entry := range entries {
+	for index := range entries {
+		entry := entries[index]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -823,7 +835,13 @@ func canonicalEntries(ctx context.Context, entries []Entry, configuration Config
 		if err := validateVector(entry.Vector, configuration); err != nil {
 			return nil, fmt.Errorf("%w: %s: %v", ErrInvalidEntry, id, err)
 		}
-		out = append(out, canonicalEntry{id: id, vector: append([]float32(nil), entry.Vector...)})
+		vector := entry.Vector
+		if copyVectors {
+			vector = append([]float32(nil), entry.Vector...)
+		} else {
+			entries[index].Vector = nil
+		}
+		out = append(out, canonicalEntry{id: id, vector: vector})
 	}
 	sort.Slice(out, func(left, right int) bool { return bytes.Compare(out[left].id[:], out[right].id[:]) < 0 })
 	for index := 1; index < len(out); index++ {

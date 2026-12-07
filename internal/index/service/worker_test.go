@@ -6,9 +6,13 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -100,6 +104,8 @@ type fakeBuildSource struct {
 	partitions       map[uint64]map[string][]string
 	changeTarget     uint64
 	changes          []graphstorage.CommittedChangeBatch
+	vectorBatches    [][]string
+	vectorRevisions  []uint64
 }
 
 func (s *fakeBuildSource) IndexBuildCurrentRevision(context.Context, string, string) (uint64, error) {
@@ -128,6 +134,10 @@ func (s *fakeBuildSource) CaptureIndexMembership(_ context.Context, _ indexmodel
 }
 
 func (s *fakeBuildSource) CaptureIndexVectors(_ context.Context, version indexmodel.Version, embeddingIDs []string, revision uint64) (map[string][]byte, uint64, error) {
+	s.mu.Lock()
+	s.vectorBatches = append(s.vectorBatches, append([]string(nil), embeddingIDs...))
+	s.vectorRevisions = append(s.vectorRevisions, revision)
+	s.mu.Unlock()
 	dimensions := int(version.VectorConfiguration.Dimensions)
 	if dimensions == 0 {
 		dimensions = 4
@@ -277,6 +287,124 @@ func TestBuildWorkerBuildsHNSWFromAuthoritativeSnapshot(t *testing.T) {
 	result, err := handle.HNSWReader().Search([]float32{1, 1, 1, 1}, indexhnsw.SearchOptions{Limit: 2, Effort: 4, MaximumCandidates: 64})
 	if err != nil || len(result.Candidates) != 2 {
 		t.Fatalf("HNSW Search() result=%+v error=%v", result, err)
+	}
+}
+
+func TestBuildWorkerStreamsBoundedHNSWSegmentsAtOneRevision(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = 4
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := make([]string, 7)
+	for index := range ids {
+		ids[index] = uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("worker-segment-%d", index))).String()
+	}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}}
+	source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: ids}}, changeTarget: 5}
+	control := newFakeProjectionControl(3)
+	store, scheduler := openWorkerDependencies(t)
+	worker := NewBuildWorker(BuildWorkerConfig{Enabled: true, HNSWSegmentEntries: 3}, manager, source, control, fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	if err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partitionID := indexmodel.StablePartitionID(version.ID, indexmodel.SinglePartitionKey)
+	handle, err := store.OpenActive(ctx, version.ID, partitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if handle.Manifest().Version != indexstorage.SegmentedManifestVersion || len(handle.Manifest().Segments) != 3 || handle.HNSWReader() != nil || len(handle.HNSWReaders()) != 3 {
+		t.Fatalf("segmented HNSW handle = %+v readers=%d", handle.Manifest(), len(handle.HNSWReaders()))
+	}
+	var actual []string
+	if err := handle.Iterate(ctx, func(id string) error {
+		actual = append(actual, id)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(ids)
+	if !reflect.DeepEqual(actual, ids) {
+		t.Fatalf("segmented identities = %v, want %v", actual, ids)
+	}
+	source.mu.Lock()
+	batches := append([][]string(nil), source.vectorBatches...)
+	revisions := append([]uint64(nil), source.vectorRevisions...)
+	source.mu.Unlock()
+	if len(batches) != 3 || len(batches[0]) != 3 || len(batches[1]) != 3 || len(batches[2]) != 1 || !reflect.DeepEqual(revisions, []uint64{5, 5, 5}) {
+		t.Fatalf("vector batches=%v revisions=%v", batches, revisions)
+	}
+	captured := append(append(append([]string(nil), batches[0]...), batches[1]...), batches[2]...)
+	if !reflect.DeepEqual(captured, ids) {
+		t.Fatalf("captured segment order = %v, want %v", captured, ids)
+	}
+}
+
+func TestBuildWorkerRejectsOversizedSegmentBeforeVectorMaterialization(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = indexhnsw.MaximumDimensions
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := make([]string, 6_000)
+	for index := range ids {
+		ids[index] = uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("oversized-segment-%d", index))).String()
+	}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}}
+	source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: ids}}, changeTarget: 5}
+	store, err := indexstorage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduler, err := maintenancescheduler.New(maintenancescheduler.Config{MaximumConcurrent: 1, MaximumPerDomain: 1, MaximumCPUUnits: 2, MaximumMemoryBytes: maximumHNSWBuildWorkingMemoryBytes, MaximumIOBytes: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := NewBuildWorker(BuildWorkerConfig{Enabled: true, HNSWSegmentEntries: 6_000}, manager, source, newFakeProjectionControl(3), fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	err = worker.RunOnce(ctx)
+	if err == nil || !strings.Contains(err.Error(), "HNSW segment working memory ceiling exceeded") {
+		t.Fatalf("RunOnce() error = %v", err)
+	}
+	source.mu.Lock()
+	captureCount := len(source.vectorBatches)
+	source.mu.Unlock()
+	if captureCount != 0 {
+		t.Fatalf("vector captures = %d, want 0 before memory rejection", captureCount)
+	}
+}
+
+func TestBuildWorkerSegmentedLeadershipChangePublishesNoPartialGeneration(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = 4
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}}
+	source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: ids}}, changeTarget: 5}
+	control := newFakeProjectionControl(3)
+	control.setFences([2]uint64{1, 3}, [2]uint64{1, 3}, [2]uint64{1, 3}, [2]uint64{2, 4})
+	store, scheduler := openWorkerDependencies(t)
+	worker := NewBuildWorker(BuildWorkerConfig{Enabled: true, HNSWSegmentEntries: 2}, manager, source, control, fixedBuildScopes{[]Scope{scope}}, store, scheduler)
+	if err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partitionID := indexmodel.StablePartitionID(version.ID, indexmodel.SinglePartitionKey)
+	if _, err := store.OpenActive(ctx, version.ID, partitionID); !errors.Is(err, indexstorage.ErrGenerationNotFound) {
+		t.Fatalf("OpenActive() error = %v, want no partial generation", err)
 	}
 }
 

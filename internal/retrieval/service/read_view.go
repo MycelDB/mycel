@@ -575,9 +575,16 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 		base.handles = append(base.handles, handle)
 		if manifest.Header.Algorithm == indexmodel.AlgorithmHNSW {
 			if handle.HNSWReader() == nil {
-				return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active HNSW generation reader is unavailable", nil)
+				if len(handle.HNSWReaders()) < 2 {
+					return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active HNSW generation reader is unavailable", nil)
+				}
+				// Phase 6H.4 segmented generations provide complete exact identity
+				// coverage but remain ANN-incompatible until execution-wide segmented
+				// search and merge lands in Phase 6H.5.
+				base.annUnavailable = true
+			} else {
+				base.annPartitions = append(base.annPartitions, vectorANNPartition{handle: handle, generationID: manifest.Header.GenerationID, partitionKey: manifest.Header.PartitionKey, vectorCount: manifest.Header.EntryCount})
 			}
-			base.annPartitions = append(base.annPartitions, vectorANNPartition{handle: handle, generationID: manifest.Header.GenerationID, partitionKey: manifest.Header.PartitionKey, vectorCount: manifest.Header.EntryCount})
 		}
 		if index == 0 || manifest.Header.AppliedRevision < base.searchable {
 			base.searchable = manifest.Header.AppliedRevision

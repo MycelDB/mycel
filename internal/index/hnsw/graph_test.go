@@ -287,6 +287,31 @@ func TestMetricAwareNavigationModesAreBoundedAndDeterministic(t *testing.T) {
 	}
 }
 
+func TestBuildOwnedContextConsumesVectorsWithoutChangingTopology(t *testing.T) {
+	entries := testEntries(64, 8, 38)
+	copied := make([]Entry, len(entries))
+	for index := range entries {
+		copied[index] = Entry{ID: entries[index].ID, Vector: append([]float32(nil), entries[index].Vector...)}
+	}
+	configuration := DefaultConfiguration(8, indexmodel.MetricInnerProduct)
+	reference, err := Build(entries, configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, err := BuildOwnedContext(context.Background(), copied, configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graphSignature(reference) != graphSignature(owned) {
+		t.Fatal("owned construction changed deterministic topology")
+	}
+	for index := range copied {
+		if copied[index].Vector != nil {
+			t.Fatalf("owned entry %d retained its vector", index)
+		}
+	}
+}
+
 func TestBuildContextHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

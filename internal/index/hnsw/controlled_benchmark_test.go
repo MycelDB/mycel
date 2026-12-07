@@ -87,6 +87,37 @@ func TestControlledANNBenchmarkGate(t *testing.T) {
 	}
 }
 
+func TestControlledANNSegmentBuildMemoryGate(t *testing.T) {
+	if os.Getenv("MYCEL_ANN_SEGMENT_BUILD_BENCHMARK") != "1" {
+		t.Skip("set MYCEL_ANN_SEGMENT_BUILD_BENCHMARK=1 in the controlled segment-build runner")
+	}
+	const (
+		population = 25_000
+		dimensions = 768
+		memoryGate = uint64(512 << 20)
+	)
+	runtime.GC()
+	stopMemory := startMemorySampler()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	entries := testEntries(population, dimensions, 0x6a09e667f3bcc909)
+	started := time.Now()
+	graph, err := BuildOwnedContext(context.Background(), entries, DefaultConfiguration(dimensions, indexmodel.MetricInnerProduct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started)
+	runtime.ReadMemStats(&after)
+	peaks := stopMemory()
+	if graph.Count() != population {
+		t.Fatalf("segment graph count = %d, want %d", graph.Count(), population)
+	}
+	t.Logf("population=%d dimensions=%d build=%s build_allocated_bytes=%d peak_heap_bytes=%d peak_system_bytes=%d", population, dimensions, elapsed, after.TotalAlloc-before.TotalAlloc, peaks.heap, peaks.sys)
+	if peaks.heap > memoryGate {
+		t.Fatalf("segment peak heap %d exceeds %d-byte maintenance gate", peaks.heap, memoryGate)
+	}
+}
+
 func TestControlledANNMillionVectorBenchmarkGate(t *testing.T) {
 	if os.Getenv("MYCEL_ANN_MILLION_VECTOR_BENCHMARK") != "1" {
 		t.Skip("set MYCEL_ANN_MILLION_VECTOR_BENCHMARK=1 in the controlled large-dataset runner")

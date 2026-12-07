@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,10 +26,13 @@ import (
 
 const (
 	manifestVersion           = uint32(1)
+	SegmentedManifestVersion  = uint32(2)
 	mappingVersion            = uint32(1)
 	manifestName              = "manifest.json"
 	flatFileName              = "generation.mycelflat"
 	hnswFileName              = "generation.mycelhnsw"
+	hnswSegmentFilePrefix     = "segment-"
+	hnswSegmentFileSuffix     = ".mycelhnsw"
 	mappingName               = "active.json"
 	FlatMaterializerVersion   = "mycel-flat-v1"
 	HNSWMaterializerVersion   = "mycel-hnsw-v1"
@@ -77,6 +81,20 @@ type GenerationHeader struct {
 	MaximumLevel             uint8                                `json:"maximum_level,omitempty"`
 }
 
+type HNSWSegmentManifest struct {
+	Ordinal       uint32           `json:"ordinal"`
+	FileName      string           `json:"file_name"`
+	Header        GenerationHeader `json:"header"`
+	FirstID       string           `json:"first_id"`
+	LastID        string           `json:"last_id"`
+	FileBytes     uint64           `json:"file_bytes"`
+	FileSHA256    string           `json:"file_sha256"`
+	HeaderSHA256  string           `json:"header_sha256"`
+	IDsSHA256     string           `json:"ids_sha256"`
+	VectorsSHA256 string           `json:"vectors_sha256"`
+	GraphSHA256   string           `json:"graph_sha256"`
+}
+
 type Manifest struct {
 	Version             uint32                  `json:"version"`
 	Header              GenerationHeader        `json:"header"`
@@ -92,6 +110,7 @@ type Manifest struct {
 	VectorsSHA256       string                  `json:"vectors_sha256,omitempty"`
 	GraphSHA256         string                  `json:"graph_sha256,omitempty"`
 	MaterializerVersion string                  `json:"materializer_version,omitempty"`
+	Segments            []HNSWSegmentManifest   `json:"segments,omitempty"`
 	ManifestDigest      string                  `json:"manifest_digest"`
 	CreateTime          time.Time               `json:"create_time"`
 }
@@ -125,6 +144,8 @@ type BuildRequest struct {
 	Header                     GenerationHeader
 	EmbeddingIDs               []string
 	HNSWGraph                  *indexhnsw.Graph
+	HNSWSegmentCount           uint32
+	BuildHNSWSegment           func(context.Context, uint32) (*indexhnsw.Graph, error)
 	ExpectedActiveGenerationID indexmodel.IndexGenerationID
 	ProjectionID               projection.ProjectionID
 	Scope                      projection.Scope
@@ -146,12 +167,13 @@ type Publication struct {
 }
 
 type Handle struct {
-	mu         sync.Mutex
-	store      *Store
-	manifest   Manifest
-	flatReader *indexflat.Reader
-	hnswReader *indexhnsw.Reader
-	closed     bool
+	mu          sync.Mutex
+	store       *Store
+	manifest    Manifest
+	flatReader  *indexflat.Reader
+	hnswReader  *indexhnsw.Reader
+	hnswReaders []*indexhnsw.Reader
+	closed      bool
 }
 
 func (header GenerationHeader) Validate() error {
@@ -248,6 +270,7 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	segmentedHNSW := request.Header.Algorithm == indexmodel.AlgorithmHNSW && (request.BuildHNSWSegment != nil || request.HNSWSegmentCount != 0)
 	switch request.Header.Algorithm {
 	case indexmodel.AlgorithmFlat:
 		request.Header.Version = indexflat.FormatVersion
@@ -256,30 +279,43 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 			return nil, errors.New("index storage: Flat build cannot contain an HNSW graph")
 		}
 	case indexmodel.AlgorithmHNSW:
-		if request.HNSWGraph == nil || len(request.EmbeddingIDs) != 0 {
-			return nil, errors.New("index storage: HNSW build requires a graph and no Flat identities")
+		if len(request.EmbeddingIDs) != 0 {
+			return nil, errors.New("index storage: HNSW build cannot contain Flat identities")
 		}
-		configuration := request.HNSWGraph.Configuration()
-		request.Header.Version = indexhnsw.FormatVersion
-		request.Header.EntryCount = request.HNSWGraph.Count()
-		request.Header.Dimensions = configuration.Dimensions
-		request.Header.Metric = configuration.Metric
-		request.Header.MaximumConnections = configuration.MaximumConnections
-		request.Header.MaximumBaseConnections = configuration.MaximumBaseConnections()
-		request.Header.ConstructionEffort = configuration.ConstructionEffort
-		request.Header.NavigationMode = configuration.NavigationMode
-		request.Header.NavigationNormalization = request.HNSWGraph.NavigationNormalization()
-		request.Header.NeighborSelectionMode = configuration.NeighborSelectionMode
-		request.Header.CandidateExtension = configuration.CandidateExtension
-		request.Header.SegmentOrdinal = 0
-		request.Header.SegmentCount = 1
-		request.Header.SegmentID = indexhnsw.StableSegmentID(request.Header.GenerationID, 0, 1)
-		request.Header.EntryPoint = request.HNSWGraph.EntryPoint()
-		request.Header.MaximumLevel = request.HNSWGraph.MaximumLevel()
+		if segmentedHNSW {
+			if request.HNSWGraph != nil || request.BuildHNSWSegment == nil || request.HNSWSegmentCount < 2 || request.Header.EntryCount == 0 {
+				return nil, errors.New("index storage: segmented HNSW build requires at least two segments and an aggregate entry count")
+			}
+		} else {
+			if request.HNSWGraph == nil {
+				return nil, errors.New("index storage: HNSW build requires a graph")
+			}
+			configuration := request.HNSWGraph.Configuration()
+			request.Header.Version = indexhnsw.FormatVersion
+			request.Header.EntryCount = request.HNSWGraph.Count()
+			request.Header.Dimensions = configuration.Dimensions
+			request.Header.Metric = configuration.Metric
+			request.Header.MaximumConnections = configuration.MaximumConnections
+			request.Header.MaximumBaseConnections = configuration.MaximumBaseConnections()
+			request.Header.ConstructionEffort = configuration.ConstructionEffort
+			request.Header.NavigationMode = configuration.NavigationMode
+			request.Header.NavigationNormalization = request.HNSWGraph.NavigationNormalization()
+			request.Header.NeighborSelectionMode = configuration.NeighborSelectionMode
+			request.Header.CandidateExtension = configuration.CandidateExtension
+			request.Header.SegmentOrdinal = 0
+			request.Header.SegmentCount = 1
+			request.Header.SegmentID = indexhnsw.StableSegmentID(request.Header.GenerationID, 0, 1)
+			request.Header.EntryPoint = request.HNSWGraph.EntryPoint()
+			request.Header.MaximumLevel = request.HNSWGraph.MaximumLevel()
+		}
 	default:
 		return nil, fmt.Errorf("index storage: unsupported build algorithm %q", request.Header.Algorithm)
 	}
-	if err := request.Header.Validate(); err != nil {
+	if !segmentedHNSW {
+		if err := request.Header.Validate(); err != nil {
+			return nil, err
+		}
+	} else if err := validateSegmentedBuildHeader(request.Header, request.HNSWSegmentCount); err != nil {
 		return nil, err
 	}
 	if request.ProjectionID == "" || request.Scope.SpaceID == "" || request.Scope.DomainID == "" || request.ConfigurationEpoch == 0 || request.FencingEpoch == 0 {
@@ -309,8 +345,12 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 			_ = os.RemoveAll(privateDir)
 		}
 	}()
+	manifestVersionValue := manifestVersion
+	if segmentedHNSW {
+		manifestVersionValue = SegmentedManifestVersion
+	}
 	manifest := Manifest{
-		Version: manifestVersion, Header: request.Header, ProjectionID: request.ProjectionID, Scope: request.Scope,
+		Version: manifestVersionValue, Header: request.Header, ProjectionID: request.ProjectionID, Scope: request.Scope,
 		ConfigurationEpoch: request.ConfigurationEpoch, FencingEpoch: request.FencingEpoch, CreateTime: request.Header.CreateTime.UTC(),
 	}
 	switch request.Header.Algorithm {
@@ -323,13 +363,23 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 		manifest.HeaderSHA256, manifest.EntriesSHA256 = metadata.HeaderSHA256, metadata.EntriesSHA256
 		manifest.MaterializerVersion = VectorMaterializerVersion
 	case indexmodel.AlgorithmHNSW:
-		metadata, writeErr := indexhnsw.WriteFile(ctx, filepath.Join(privateDir, hnswFileName), request.Header.hnsw(), request.HNSWGraph)
-		if writeErr != nil {
-			return nil, writeErr
+		if segmentedHNSW {
+			segments, aggregateHeader, writeErr := writeSegmentedHNSW(ctx, privateDir, request)
+			if writeErr != nil {
+				return nil, writeErr
+			}
+			manifest.Header = aggregateHeader
+			manifest.Segments = segments
+			applySegmentAggregateMetadata(&manifest)
+		} else {
+			metadata, writeErr := indexhnsw.WriteFile(ctx, filepath.Join(privateDir, hnswFileName), request.Header.hnsw(), request.HNSWGraph)
+			if writeErr != nil {
+				return nil, writeErr
+			}
+			manifest.FileBytes, manifest.FileSHA256 = metadata.Bytes, metadata.SHA256
+			manifest.HeaderSHA256, manifest.IDsSHA256 = metadata.HeaderSHA256, metadata.IDsSHA256
+			manifest.VectorsSHA256, manifest.GraphSHA256 = metadata.VectorsSHA256, metadata.GraphSHA256
 		}
-		manifest.FileBytes, manifest.FileSHA256 = metadata.Bytes, metadata.SHA256
-		manifest.HeaderSHA256, manifest.IDsSHA256 = metadata.HeaderSHA256, metadata.IDsSHA256
-		manifest.VectorsSHA256, manifest.GraphSHA256 = metadata.VectorsSHA256, metadata.GraphSHA256
 		manifest.MaterializerVersion = VectorMaterializerVersion
 	}
 	manifest.ManifestDigest, err = manifestDigest(manifest)
@@ -348,6 +398,188 @@ func (s *Store) BeginBuild(ctx context.Context, request BuildRequest) (*Publicat
 	}
 	ok = true
 	return &Publication{store: s, privateDir: privateDir, manifest: manifest, expectedActive: request.ExpectedActiveGenerationID, artifact: artifact}, nil
+}
+
+func validateSegmentedBuildHeader(header GenerationHeader, segmentCount uint32) error {
+	if segmentCount < 2 || segmentCount > indexhnsw.MaximumSegments || header.EntryCount < uint64(segmentCount) {
+		return errors.New("index storage: segmented HNSW aggregate bounds are invalid")
+	}
+	probe := header
+	probe.Version = indexhnsw.FormatVersion
+	probe.Algorithm = indexmodel.AlgorithmHNSW
+	probe.Dimensions = 1
+	probe.Metric = indexmodel.MetricSquaredL2
+	probe.MaximumConnections = indexhnsw.MinimumMaximumConnections
+	probe.MaximumBaseConnections = probe.MaximumConnections * 2
+	probe.ConstructionEffort = indexhnsw.MinimumConstructionEffort
+	probe.NavigationMode = indexhnsw.NavigationModeDirectMetric
+	probe.NavigationNormalization = 0
+	probe.NeighborSelectionMode = indexhnsw.NeighborSelectionDiversified
+	probe.CandidateExtension = false
+	probe.SegmentOrdinal = 0
+	probe.SegmentCount = segmentCount
+	probe.SegmentID = indexhnsw.StableSegmentID(probe.GenerationID, 0, segmentCount)
+	probe.EntryCount = 1
+	probe.EntryPoint = 0
+	probe.MaximumLevel = 0
+	return probe.Validate()
+}
+
+func writeSegmentedHNSW(ctx context.Context, directory string, request BuildRequest) ([]HNSWSegmentManifest, GenerationHeader, error) {
+	segments := make([]HNSWSegmentManifest, 0, request.HNSWSegmentCount)
+	var expectedConfiguration indexhnsw.Configuration
+	var aggregate GenerationHeader
+	var totalEntries uint64
+	previousLast := ""
+	for ordinal := uint32(0); ordinal < request.HNSWSegmentCount; ordinal++ {
+		if err := ctx.Err(); err != nil {
+			return nil, GenerationHeader{}, err
+		}
+		graph, err := request.BuildHNSWSegment(ctx, ordinal)
+		if err != nil {
+			return nil, GenerationHeader{}, err
+		}
+		if graph == nil || graph.Count() == 0 {
+			return nil, GenerationHeader{}, errors.New("index storage: HNSW segment graph is empty")
+		}
+		configuration := graph.Configuration()
+		if ordinal == 0 {
+			expectedConfiguration = configuration
+		} else if configuration != expectedConfiguration {
+			return nil, GenerationHeader{}, errors.New("index storage: HNSW segment construction configuration changed")
+		}
+		header := request.Header
+		header.Version = indexhnsw.FormatVersion
+		header.EntryCount = graph.Count()
+		header.Dimensions = configuration.Dimensions
+		header.Metric = configuration.Metric
+		header.MaximumConnections = configuration.MaximumConnections
+		header.MaximumBaseConnections = configuration.MaximumBaseConnections()
+		header.ConstructionEffort = configuration.ConstructionEffort
+		header.NavigationMode = configuration.NavigationMode
+		header.NavigationNormalization = graph.NavigationNormalization()
+		header.NeighborSelectionMode = configuration.NeighborSelectionMode
+		header.CandidateExtension = configuration.CandidateExtension
+		header.SegmentOrdinal = ordinal
+		header.SegmentCount = request.HNSWSegmentCount
+		header.SegmentID = indexhnsw.StableSegmentID(header.GenerationID, ordinal, request.HNSWSegmentCount)
+		header.EntryPoint = graph.EntryPoint()
+		header.MaximumLevel = graph.MaximumLevel()
+		if generationContractHeader(header) != generationContractHeader(request.Header) {
+			return nil, GenerationHeader{}, errors.New("index storage: HNSW segment generation contract changed")
+		}
+		fileName := hnswSegmentFileName(ordinal)
+		metadata, err := indexhnsw.WriteSegmentFile(ctx, filepath.Join(directory, fileName), header.hnsw(), graph, indexhnsw.WriteOptions{
+			NavigationMode: configuration.NavigationMode, SegmentOrdinal: ordinal, SegmentCount: request.HNSWSegmentCount,
+		})
+		if err != nil {
+			return nil, GenerationHeader{}, err
+		}
+		reader, _, err := indexhnsw.Open(ctx, filepath.Join(directory, fileName))
+		if err != nil {
+			return nil, GenerationHeader{}, err
+		}
+		firstID, lastID, boundsErr := hnswIdentityBounds(ctx, reader)
+		actualHeader := generationHeaderFromHNSW(reader.Header())
+		closeErr := reader.Close()
+		if boundsErr != nil || closeErr != nil {
+			return nil, GenerationHeader{}, errors.Join(boundsErr, closeErr)
+		}
+		if actualHeader != header || firstID == "" || lastID == "" || firstID > lastID || previousLast != "" && previousLast >= firstID {
+			return nil, GenerationHeader{}, errors.New("index storage: HNSW segment identity range is invalid")
+		}
+		previousLast = lastID
+		if totalEntries > ^uint64(0)-actualHeader.EntryCount {
+			return nil, GenerationHeader{}, errors.New("index storage: HNSW aggregate entry count overflow")
+		}
+		totalEntries += actualHeader.EntryCount
+		segments = append(segments, HNSWSegmentManifest{
+			Ordinal: ordinal, FileName: fileName, Header: actualHeader, FirstID: firstID, LastID: lastID,
+			FileBytes: metadata.Bytes, FileSHA256: metadata.SHA256, HeaderSHA256: metadata.HeaderSHA256,
+			IDsSHA256: metadata.IDsSHA256, VectorsSHA256: metadata.VectorsSHA256, GraphSHA256: metadata.GraphSHA256,
+		})
+		if ordinal == 0 {
+			aggregate = actualHeader
+		}
+	}
+	if totalEntries != request.Header.EntryCount {
+		return nil, GenerationHeader{}, errors.New("index storage: HNSW aggregate entry count changed")
+	}
+	aggregate.EntryCount = totalEntries
+	aggregate.NavigationNormalization = 0
+	aggregate.SegmentID = ""
+	aggregate.SegmentOrdinal = 0
+	aggregate.SegmentCount = request.HNSWSegmentCount
+	aggregate.EntryPoint = 0
+	aggregate.MaximumLevel = 0
+	return segments, aggregate, nil
+}
+
+func generationContractHeader(header GenerationHeader) GenerationHeader {
+	header.Version = 0
+	header.EntryCount = 0
+	header.Dimensions = 0
+	header.Metric = ""
+	header.MaximumConnections = 0
+	header.MaximumBaseConnections = 0
+	header.ConstructionEffort = 0
+	header.NavigationMode = ""
+	header.NavigationNormalization = 0
+	header.NeighborSelectionMode = ""
+	header.CandidateExtension = false
+	header.SegmentID = ""
+	header.SegmentOrdinal = 0
+	header.SegmentCount = 0
+	header.EntryPoint = 0
+	header.MaximumLevel = 0
+	return header
+}
+
+func hnswSegmentFileName(ordinal uint32) string {
+	return fmt.Sprintf("%s%06d%s", hnswSegmentFilePrefix, ordinal, hnswSegmentFileSuffix)
+}
+
+func hnswIdentityBounds(ctx context.Context, reader *indexhnsw.Reader) (string, string, error) {
+	first, last := "", ""
+	err := reader.Iterate(ctx, func(id string) error {
+		if first == "" {
+			first = id
+		}
+		last = id
+		return nil
+	})
+	return first, last, err
+}
+
+func applySegmentAggregateMetadata(manifest *Manifest) {
+	manifest.FileBytes = 0
+	fileParts, headerParts := []string{}, []string{}
+	idParts, vectorParts, graphParts := []string{}, []string{}, []string{}
+	for _, segment := range manifest.Segments {
+		manifest.FileBytes += segment.FileBytes
+		fileParts = append(fileParts, segment.FileName, segment.FileSHA256, fmt.Sprint(segment.FileBytes))
+		headerParts = append(headerParts, segment.HeaderSHA256)
+		idParts = append(idParts, segment.IDsSHA256)
+		vectorParts = append(vectorParts, segment.VectorsSHA256)
+		graphParts = append(graphParts, segment.GraphSHA256)
+	}
+	manifest.FileSHA256 = aggregateDigest("hnsw-segment-files", fileParts)
+	manifest.HeaderSHA256 = aggregateDigest("hnsw-segment-headers", headerParts)
+	manifest.IDsSHA256 = aggregateDigest("hnsw-segment-identities", idParts)
+	manifest.VectorsSHA256 = aggregateDigest("hnsw-segment-vectors", vectorParts)
+	manifest.GraphSHA256 = aggregateDigest("hnsw-segment-graphs", graphParts)
+}
+
+func aggregateDigest(label string, parts []string) string {
+	hasher := sha256.New()
+	_, _ = hasher.Write([]byte(label))
+	var length [8]byte
+	for _, part := range parts {
+		binary.LittleEndian.PutUint64(length[:], uint64(len(part)))
+		_, _ = hasher.Write(length[:])
+		_, _ = hasher.Write([]byte(part))
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
 }
 
 func (m Manifest) Generation(state indexmodel.GenerationState) (indexmodel.Generation, error) {
@@ -706,11 +938,25 @@ func (s *Store) openGenerationLocked(ctx context.Context, generationID indexmode
 		}
 		handle.flatReader = reader
 	case indexmodel.AlgorithmHNSW:
-		reader, _, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
-		if openErr != nil {
-			return nil, fmt.Errorf("%w: HNSW generation %s: %v", ErrCorruptArtifact, generationID, openErr)
+		if len(manifest.Segments) == 0 {
+			reader, _, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
+			if openErr != nil {
+				return nil, fmt.Errorf("%w: HNSW generation %s: %v", ErrCorruptArtifact, generationID, openErr)
+			}
+			handle.hnswReader = reader
+			handle.hnswReaders = []*indexhnsw.Reader{reader}
+		} else {
+			for _, segment := range manifest.Segments {
+				reader, _, openErr := indexhnsw.Open(ctx, filepath.Join(directory, segment.FileName))
+				if openErr != nil {
+					for _, opened := range handle.hnswReaders {
+						_ = opened.Close()
+					}
+					return nil, fmt.Errorf("%w: HNSW generation %s segment %d: %v", ErrCorruptArtifact, generationID, segment.Ordinal, openErr)
+				}
+				handle.hnswReaders = append(handle.hnswReaders, reader)
+			}
 		}
-		handle.hnswReader = reader
 	default:
 		return nil, ErrCorruptArtifact
 	}
@@ -721,6 +967,12 @@ func (s *Store) openGenerationLocked(ctx context.Context, generationID indexmode
 func (h *Handle) Manifest() Manifest            { return h.manifest }
 func (h *Handle) Reader() *indexflat.Reader     { return h.flatReader }
 func (h *Handle) HNSWReader() *indexhnsw.Reader { return h.hnswReader }
+func (h *Handle) HNSWReaders() []*indexhnsw.Reader {
+	if h == nil {
+		return nil
+	}
+	return append([]*indexhnsw.Reader(nil), h.hnswReaders...)
+}
 
 func (h *Handle) Iterate(ctx context.Context, visit func(string) error) error {
 	if h == nil {
@@ -729,8 +981,13 @@ func (h *Handle) Iterate(ctx context.Context, visit func(string) error) error {
 	if h.flatReader != nil {
 		return h.flatReader.Iterate(ctx, visit)
 	}
-	if h.hnswReader != nil {
-		return h.hnswReader.Iterate(ctx, visit)
+	if len(h.hnswReaders) != 0 {
+		for _, reader := range h.hnswReaders {
+			if err := reader.Iterate(ctx, visit); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return errors.New("index storage: generation reader is unavailable")
 }
@@ -749,8 +1006,8 @@ func (h *Handle) Close() error {
 	if h.flatReader != nil {
 		err = h.flatReader.Close()
 	}
-	if h.hnswReader != nil {
-		err = errors.Join(err, h.hnswReader.Close())
+	for _, reader := range h.hnswReaders {
+		err = errors.Join(err, reader.Close())
 	}
 	h.store.releasePin(h.manifest.Header.GenerationID)
 	return err
@@ -1030,7 +1287,7 @@ func validateGenerationDirectory(ctx context.Context, directory string, expected
 	if err := decodeStrictJSON(payload, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("%w: decode manifest: %v", ErrCorruptArtifact, err)
 	}
-	if manifest.Version != manifestVersion || manifest.CreateTime.IsZero() || manifest.ConfigurationEpoch == 0 || manifest.FencingEpoch == 0 {
+	if manifest.Version != manifestVersion && manifest.Version != SegmentedManifestVersion || manifest.CreateTime.IsZero() || manifest.ConfigurationEpoch == 0 || manifest.FencingEpoch == 0 {
 		return Manifest{}, fmt.Errorf("%w: unsupported manifest", ErrCorruptArtifact)
 	}
 	if err := manifest.ArtifactManifest().Validate(); err != nil {
@@ -1046,7 +1303,7 @@ func validateGenerationDirectory(ctx context.Context, directory string, expected
 	}
 	switch manifest.Header.Algorithm {
 	case indexmodel.AlgorithmFlat:
-		if manifest.MaterializerVersion != "" && manifest.MaterializerVersion != FlatMaterializerVersion && manifest.MaterializerVersion != VectorMaterializerVersion || manifest.IDsSHA256 != "" || manifest.VectorsSHA256 != "" || manifest.GraphSHA256 != "" {
+		if manifest.Version != manifestVersion || len(manifest.Segments) != 0 || manifest.MaterializerVersion != "" && manifest.MaterializerVersion != FlatMaterializerVersion && manifest.MaterializerVersion != VectorMaterializerVersion || manifest.IDsSHA256 != "" || manifest.VectorsSHA256 != "" || manifest.GraphSHA256 != "" {
 			return Manifest{}, fmt.Errorf("%w: Flat manifest metadata", ErrCorruptArtifact)
 		}
 		reader, metadata, openErr := indexflat.Open(ctx, filepath.Join(directory, flatFileName))
@@ -1062,19 +1319,96 @@ func validateGenerationDirectory(ctx context.Context, directory string, expected
 		if manifest.MaterializerVersion != VectorMaterializerVersion || manifest.EntriesSHA256 != "" {
 			return Manifest{}, fmt.Errorf("%w: HNSW manifest metadata", ErrCorruptArtifact)
 		}
-		reader, metadata, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
-		if openErr != nil {
-			return Manifest{}, fmt.Errorf("%w: %v", ErrCorruptArtifact, openErr)
-		}
-		header := generationHeaderFromHNSW(reader.Header())
-		_ = reader.Close()
-		if header != manifest.Header || metadata.Bytes != manifest.FileBytes || metadata.SHA256 != manifest.FileSHA256 || metadata.HeaderSHA256 != manifest.HeaderSHA256 || metadata.IDsSHA256 != manifest.IDsSHA256 || metadata.VectorsSHA256 != manifest.VectorsSHA256 || metadata.GraphSHA256 != manifest.GraphSHA256 {
-			return Manifest{}, fmt.Errorf("%w: HNSW manifest/file mismatch", ErrCorruptArtifact)
+		if manifest.Version == SegmentedManifestVersion {
+			if err := validateSegmentedHNSWManifest(ctx, directory, &manifest); err != nil {
+				return Manifest{}, err
+			}
+		} else {
+			if len(manifest.Segments) != 0 {
+				return Manifest{}, fmt.Errorf("%w: legacy HNSW manifest contains segments", ErrCorruptArtifact)
+			}
+			reader, metadata, openErr := indexhnsw.Open(ctx, filepath.Join(directory, hnswFileName))
+			if openErr != nil {
+				return Manifest{}, fmt.Errorf("%w: %v", ErrCorruptArtifact, openErr)
+			}
+			header := generationHeaderFromHNSW(reader.Header())
+			_ = reader.Close()
+			if header != manifest.Header || metadata.Bytes != manifest.FileBytes || metadata.SHA256 != manifest.FileSHA256 || metadata.HeaderSHA256 != manifest.HeaderSHA256 || metadata.IDsSHA256 != manifest.IDsSHA256 || metadata.VectorsSHA256 != manifest.VectorsSHA256 || metadata.GraphSHA256 != manifest.GraphSHA256 {
+				return Manifest{}, fmt.Errorf("%w: HNSW manifest/file mismatch", ErrCorruptArtifact)
+			}
 		}
 	default:
 		return Manifest{}, fmt.Errorf("%w: unsupported generation algorithm", ErrCorruptArtifact)
 	}
 	return manifest, nil
+}
+
+func validateSegmentedHNSWManifest(ctx context.Context, directory string, manifest *Manifest) error {
+	if len(manifest.Segments) < 2 || uint32(len(manifest.Segments)) != manifest.Header.SegmentCount || manifest.Header.SegmentID != "" || manifest.Header.SegmentOrdinal != 0 || manifest.Header.NavigationNormalization != 0 || manifest.Header.EntryPoint != 0 || manifest.Header.MaximumLevel != 0 {
+		return fmt.Errorf("%w: segmented HNSW aggregate header", ErrCorruptArtifact)
+	}
+	allowedFiles := map[string]struct{}{manifestName: {}}
+	for _, segment := range manifest.Segments {
+		allowedFiles[segment.FileName] = struct{}{}
+	}
+	directoryEntries, err := os.ReadDir(directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range directoryEntries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: unexpected segmented HNSW directory", ErrCorruptArtifact)
+		}
+		if _, ok := allowedFiles[entry.Name()]; !ok {
+			return fmt.Errorf("%w: unexpected segmented HNSW artifact", ErrCorruptArtifact)
+		}
+	}
+	var totalEntries uint64
+	previousLast := ""
+	for index, segment := range manifest.Segments {
+		ordinal := uint32(index)
+		if segment.Ordinal != ordinal || segment.FileName != hnswSegmentFileName(ordinal) || segment.Header.SegmentOrdinal != ordinal || segment.Header.SegmentCount != uint32(len(manifest.Segments)) || segment.Header.SegmentID != indexhnsw.StableSegmentID(manifest.Header.GenerationID, ordinal, uint32(len(manifest.Segments))) {
+			return fmt.Errorf("%w: HNSW segment ordering", ErrCorruptArtifact)
+		}
+		if generationContractHeader(segment.Header) != generationContractHeader(manifest.Header) || !segmentConfigurationMatchesAggregate(segment.Header, manifest.Header) {
+			return fmt.Errorf("%w: HNSW segment generation contract", ErrCorruptArtifact)
+		}
+		reader, metadata, err := indexhnsw.Open(ctx, filepath.Join(directory, segment.FileName))
+		if err != nil {
+			return fmt.Errorf("%w: HNSW segment %d: %v", ErrCorruptArtifact, ordinal, err)
+		}
+		firstID, lastID, boundsErr := hnswIdentityBounds(ctx, reader)
+		header := generationHeaderFromHNSW(reader.Header())
+		closeErr := reader.Close()
+		if boundsErr != nil || closeErr != nil {
+			return fmt.Errorf("%w: HNSW segment %d identity read: %v", ErrCorruptArtifact, ordinal, errors.Join(boundsErr, closeErr))
+		}
+		if header != segment.Header || firstID != segment.FirstID || lastID != segment.LastID || firstID == "" || firstID > lastID || previousLast != "" && previousLast >= firstID || metadata.Bytes != segment.FileBytes || metadata.SHA256 != segment.FileSHA256 || metadata.HeaderSHA256 != segment.HeaderSHA256 || metadata.IDsSHA256 != segment.IDsSHA256 || metadata.VectorsSHA256 != segment.VectorsSHA256 || metadata.GraphSHA256 != segment.GraphSHA256 {
+			return fmt.Errorf("%w: HNSW segment %d manifest/file mismatch", ErrCorruptArtifact, ordinal)
+		}
+		previousLast = lastID
+		if totalEntries > ^uint64(0)-header.EntryCount {
+			return fmt.Errorf("%w: HNSW aggregate entry count overflow", ErrCorruptArtifact)
+		}
+		totalEntries += header.EntryCount
+	}
+	if totalEntries != manifest.Header.EntryCount {
+		return fmt.Errorf("%w: HNSW aggregate entry count", ErrCorruptArtifact)
+	}
+	expected := *manifest
+	applySegmentAggregateMetadata(&expected)
+	if expected.FileBytes != manifest.FileBytes || expected.FileSHA256 != manifest.FileSHA256 || expected.HeaderSHA256 != manifest.HeaderSHA256 || expected.IDsSHA256 != manifest.IDsSHA256 || expected.VectorsSHA256 != manifest.VectorsSHA256 || expected.GraphSHA256 != manifest.GraphSHA256 {
+		return fmt.Errorf("%w: HNSW aggregate metadata", ErrCorruptArtifact)
+	}
+	return nil
+}
+
+func segmentConfigurationMatchesAggregate(segment, aggregate GenerationHeader) bool {
+	return aggregate.Version == indexhnsw.FormatVersion && segment.Version == aggregate.Version &&
+		segment.Dimensions == aggregate.Dimensions && segment.Metric == aggregate.Metric &&
+		segment.MaximumConnections == aggregate.MaximumConnections && segment.MaximumBaseConnections == aggregate.MaximumBaseConnections &&
+		segment.ConstructionEffort == aggregate.ConstructionEffort && segment.NavigationMode == aggregate.NavigationMode &&
+		segment.NeighborSelectionMode == aggregate.NeighborSelectionMode && segment.CandidateExtension == aggregate.CandidateExtension
 }
 
 func decodeStrictJSON(payload []byte, target any) error {

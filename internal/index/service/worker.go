@@ -25,15 +25,18 @@ import (
 
 const (
 	BuildWorkerModuleName              = "index-build-worker"
+	DefaultHNSWSegmentEntries          = uint32(25_000)
+	MaximumHNSWSegmentEntries          = uint32(100_000)
 	maximumHNSWBuildWorkingMemoryBytes = uint64(512 << 20)
 )
 
 var errIndexLeadershipChanged = errors.New("index build leadership changed")
 
 type BuildWorkerConfig struct {
-	Enabled        bool
-	Interval       time.Duration
-	AdaptivePolicy *AdaptiveGenerationPolicy
+	Enabled            bool
+	Interval           time.Duration
+	AdaptivePolicy     *AdaptiveGenerationPolicy
+	HNSWSegmentEntries uint32
 }
 
 type buildManager interface {
@@ -65,6 +68,9 @@ func NewBuildWorker(config BuildWorkerConfig, manager buildManager, source Build
 	if config.Interval <= 0 {
 		config.Interval = 5 * time.Second
 	}
+	if config.HNSWSegmentEntries == 0 {
+		config.HNSWSegmentEntries = DefaultHNSWSegmentEntries
+	}
 	return &BuildWorker{config: config, manager: manager, source: source, control: control, scopes: scopes, storage: storage, scheduler: scheduler, wake: make(chan struct{}, 1)}
 }
 
@@ -81,6 +87,9 @@ func (w *BuildWorker) Init(_ context.Context, host runtime.Host) runtime.InitRes
 		if err := w.config.AdaptivePolicy.Validate(); err != nil {
 			return runtime.Abort(BuildWorkerModuleName, "configuration", "index adaptive generation policy is invalid", err)
 		}
+	}
+	if w.config.HNSWSegmentEntries == 0 || w.config.HNSWSegmentEntries > MaximumHNSWSegmentEntries {
+		return runtime.Abort(BuildWorkerModuleName, "configuration", "index HNSW segment population is invalid", errors.New("HNSW segment entries must be between 1 and 100000"))
 	}
 	return runtime.OK(BuildWorkerModuleName)
 }
@@ -343,7 +352,11 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 	cpuUnits, memoryBytes, ioBytes := uint64(1), uint64(1<<20), uint64(1<<20)
 	if permittedAlgorithm(version.VectorConfiguration.PermittedAlgorithms, indexmodel.AlgorithmHNSW) {
 		cpuUnits = 2
-		memoryBytes = estimateHNSWBuildMemory(entryCount, version.VectorConfiguration.Dimensions, hnswMaximumConnections(version))
+		admittedEntries := entryCount
+		if admittedEntries > uint64(w.config.HNSWSegmentEntries) {
+			admittedEntries = uint64(w.config.HNSWSegmentEntries)
+		}
+		memoryBytes = estimateHNSWBuildMemory(admittedEntries, version.VectorConfiguration.Dimensions, hnswMaximumConnections(version))
 		if memoryBytes < 1<<20 {
 			memoryBytes = 1 << 20
 		}
@@ -433,26 +446,59 @@ func (w *BuildWorker) ensurePartition(ctx context.Context, version indexmodel.Ve
 		if version.VectorConfiguration.HNSW == nil {
 			return errors.New("index build: HNSW configuration is unavailable")
 		}
-		if exceedsHNSWBuildMemory(uint64(len(embeddingIDs)), version.VectorConfiguration.Dimensions, version.VectorConfiguration.HNSW.MaximumConnections, maximumHNSWBuildWorkingMemoryBytes) {
-			return errors.New("index build: HNSW working memory ceiling exceeded")
+		embeddingIDs = append([]string(nil), embeddingIDs...)
+		sort.Strings(embeddingIDs)
+		segmentEntries := int(w.config.HNSWSegmentEntries)
+		if segmentEntries <= 0 {
+			return errors.New("index build: HNSW segment population is invalid")
 		}
-		vectors, servedRevision, captureErr := w.source.CaptureIndexVectors(ctx, version, embeddingIDs, targetRevision)
-		if captureErr != nil {
-			return captureErr
+		admittedEntries := len(embeddingIDs)
+		if admittedEntries > segmentEntries {
+			admittedEntries = segmentEntries
 		}
-		if servedRevision != targetRevision {
-			return errors.New("index build vector snapshot revision changed")
-		}
-		entries, decodeErr := hnswEntries(version, embeddingIDs, vectors)
-		if decodeErr != nil {
-			return decodeErr
+		if exceedsHNSWBuildMemory(uint64(admittedEntries), version.VectorConfiguration.Dimensions, version.VectorConfiguration.HNSW.MaximumConnections, maximumHNSWBuildWorkingMemoryBytes) {
+			return errors.New("index build: HNSW segment working memory ceiling exceeded")
 		}
 		configuration := indexhnsw.Configuration{Dimensions: version.VectorConfiguration.Dimensions, Metric: version.VectorConfiguration.Metric, MaximumConnections: version.VectorConfiguration.HNSW.MaximumConnections, ConstructionEffort: version.VectorConfiguration.HNSW.ConstructionEffort}
-		graph, buildErr := indexhnsw.BuildContext(ctx, entries, configuration)
-		if buildErr != nil {
-			return buildErr
+		buildSegment := func(buildCtx context.Context, ordinal uint32) (*indexhnsw.Graph, error) {
+			currentNode, currentFence, fenceErr := w.control.LocalIndexProjectionFence(buildCtx, version.SpaceID)
+			if fenceErr != nil || currentNode != nodeID || currentFence != fencingEpoch {
+				return nil, errors.Join(errIndexLeadershipChanged, fenceErr)
+			}
+			start := int(ordinal) * segmentEntries
+			end := start + segmentEntries
+			if start < 0 || start >= len(embeddingIDs) {
+				return nil, errors.New("index build: HNSW segment ordinal is invalid")
+			}
+			if end > len(embeddingIDs) {
+				end = len(embeddingIDs)
+			}
+			segmentIDs := embeddingIDs[start:end]
+			vectors, servedRevision, captureErr := w.source.CaptureIndexVectors(buildCtx, version, segmentIDs, targetRevision)
+			if captureErr != nil {
+				return nil, captureErr
+			}
+			if servedRevision != targetRevision {
+				return nil, errors.New("index build vector snapshot revision changed")
+			}
+			entries, decodeErr := hnswEntries(version, segmentIDs, vectors)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			vectors = nil
+			return indexhnsw.BuildOwnedContext(buildCtx, entries, configuration)
 		}
-		buildRequest.HNSWGraph = graph
+		if len(embeddingIDs) > segmentEntries {
+			segmentCount := uint32((len(embeddingIDs) + segmentEntries - 1) / segmentEntries)
+			buildRequest.HNSWSegmentCount = segmentCount
+			buildRequest.BuildHNSWSegment = buildSegment
+		} else {
+			graph, buildErr := buildSegment(ctx, 0)
+			if buildErr != nil {
+				return buildErr
+			}
+			buildRequest.HNSWGraph = graph
+		}
 	} else {
 		buildRequest.EmbeddingIDs = embeddingIDs
 	}

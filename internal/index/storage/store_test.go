@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
@@ -136,6 +138,231 @@ func TestStorePublishesAndReopensHNSWGeneration(t *testing.T) {
 	header := reopened.Manifest().Header
 	if header.Version != indexhnsw.FormatVersion || header.Algorithm != indexmodel.AlgorithmHNSW || header.MaximumBaseConnections != header.MaximumConnections*2 || header.NavigationMode != indexhnsw.NavigationModeDirectMetric || header.NavigationNormalization != 0 || header.NeighborSelectionMode != indexhnsw.NeighborSelectionDiversified || header.CandidateExtension || header.SegmentCount != 1 || header.SegmentID != indexhnsw.StableSegmentID(header.GenerationID, 0, 1) || reopened.Manifest().IDsSHA256 == "" || reopened.Manifest().VectorsSHA256 == "" || reopened.Manifest().GraphSHA256 == "" {
 		t.Fatalf("reopened HNSW manifest = %+v", reopened.Manifest())
+	}
+}
+
+func TestStorePublishesAndReopensAtomicSegmentedHNSWGeneration(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, expectedIDs := segmentedHNSWBuildRequest(t, 1, "", 2, 3)
+	publication, err := store.BeginBuild(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := publication.manifest
+	if manifest.Version != SegmentedManifestVersion || len(manifest.Segments) != 2 || manifest.Header.EntryCount != 6 || manifest.Header.SegmentCount != 2 || manifest.Header.SegmentID != "" || manifest.FileBytes == 0 || manifest.FileSHA256 == "" {
+		t.Fatalf("segmented manifest = %+v", manifest)
+	}
+	if err := publication.Validate(ctx, publication.Manifest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle.HNSWReader() != nil || len(handle.HNSWReaders()) != 2 {
+		t.Fatalf("segmented readers: single=%v count=%d", handle.HNSWReader(), len(handle.HNSWReaders()))
+	}
+	var actualIDs []string
+	if err := handle.Iterate(ctx, func(id string) error {
+		actualIDs = append(actualIDs, id)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !equalStrings(actualIDs, expectedIDs) {
+		t.Fatalf("segmented identities = %v, want %v", actualIDs, expectedIDs)
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := restarted.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if len(reopened.HNSWReaders()) != 2 || reopened.Manifest().ManifestDigest != manifest.ManifestDigest {
+		t.Fatalf("reopened segmented generation = %+v", reopened.Manifest())
+	}
+}
+
+func TestSegmentedHNSWBuildFailureLeavesPredecessorAndCleansPrivateArtifacts(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	predecessorRequest, _ := hnswBuildRequest(t, 1, "")
+	predecessor, err := store.BeginBuild(ctx, predecessorRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := predecessor.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replacement, _ := segmentedHNSWBuildRequest(t, 2, predecessorRequest.Header.GenerationID, 2, 3)
+	build := replacement.BuildHNSWSegment
+	injected := errors.New("injected segment build failure")
+	replacement.BuildHNSWSegment = func(ctx context.Context, ordinal uint32) (*indexhnsw.Graph, error) {
+		if ordinal == 1 {
+			return nil, injected
+		}
+		return build(ctx, ordinal)
+	}
+	if _, err := store.BeginBuild(ctx, replacement); !errors.Is(err, injected) {
+		t.Fatalf("BeginBuild() error = %v, want injected failure", err)
+	}
+	active, err := store.OpenActive(ctx, predecessorRequest.Header.IndexVersionID, predecessorRequest.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	if active.Manifest().Header.GenerationID != predecessorRequest.Header.GenerationID {
+		t.Fatalf("active generation = %s, want predecessor", active.Manifest().Header.GenerationID)
+	}
+	privateEntries, err := os.ReadDir(filepath.Join(root, "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(privateEntries) != 0 {
+		t.Fatalf("private build artifacts = %d, want 0", len(privateEntries))
+	}
+}
+
+func TestSegmentedHNSWCorruptReplacementLeavesPredecessorServing(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	predecessorRequest, _ := hnswBuildRequest(t, 1, "")
+	predecessor, err := store.BeginBuild(ctx, predecessorRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := predecessor.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replacementRequest, _ := segmentedHNSWBuildRequest(t, 2, predecessorRequest.Header.GenerationID, 2, 3)
+	replacement, err := store.BeginBuild(ctx, replacementRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(replacement.privateDir, hnswSegmentFileName(1)), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{0xff}, 48); err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	if _, err := replacement.Activate(ctx); err == nil {
+		t.Fatal("Activate() accepted a corrupt segmented replacement")
+	}
+	active, err := store.OpenActive(ctx, predecessorRequest.Header.IndexVersionID, predecessorRequest.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	if active.Manifest().Header.GenerationID != predecessorRequest.Header.GenerationID {
+		t.Fatalf("active generation = %s, want predecessor", active.Manifest().Header.GenerationID)
+	}
+}
+
+func TestSegmentedHNSWRejectsMixedConstructionConfiguration(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, ids := segmentedHNSWBuildRequest(t, 1, "", 2, 3)
+	build := request.BuildHNSWSegment
+	request.BuildHNSWSegment = func(ctx context.Context, ordinal uint32) (*indexhnsw.Graph, error) {
+		if ordinal == 0 {
+			return build(ctx, ordinal)
+		}
+		entries := make([]indexhnsw.Entry, 0, 3)
+		for _, id := range ids[3:] {
+			entries = append(entries, indexhnsw.Entry{ID: id, Vector: []float32{1, 0, 0, 0}})
+		}
+		configuration := indexhnsw.DefaultConfiguration(4, indexmodel.MetricInnerProduct)
+		configuration.MaximumConnections = 8
+		return indexhnsw.BuildContext(ctx, entries, configuration)
+	}
+	if _, err := store.BeginBuild(ctx, request); err == nil {
+		t.Fatal("BeginBuild() accepted mixed segment construction configuration")
+	}
+}
+
+func TestSegmentedHNSWCancellationCleansPrivateArtifacts(t *testing.T) {
+	root := t.TempDir()
+	store, err := Open(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := segmentedHNSWBuildRequest(t, 1, "", 2, 3)
+	build := request.BuildHNSWSegment
+	ctx, cancel := context.WithCancel(context.Background())
+	request.BuildHNSWSegment = func(ctx context.Context, ordinal uint32) (*indexhnsw.Graph, error) {
+		graph, err := build(ctx, ordinal)
+		if ordinal == 0 {
+			cancel()
+		}
+		return graph, err
+	}
+	if _, err := store.BeginBuild(ctx, request); !errors.Is(err, context.Canceled) {
+		t.Fatalf("BeginBuild(cancelled) error = %v, want context.Canceled", err)
+	}
+	privateEntries, err := os.ReadDir(filepath.Join(root, "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(privateEntries) != 0 {
+		t.Fatalf("private build artifacts = %d, want 0", len(privateEntries))
+	}
+}
+
+func TestSegmentedHNSWCorruptSegmentFencesWholeAggregate(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := segmentedHNSWBuildRequest(t, 1, "", 2, 3)
+	publication, err := store.BeginBuild(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	segmentPath := filepath.Join(root, "generations", string(request.Header.GenerationID), hnswSegmentFileName(1))
+	file, err := os.OpenFile(segmentPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{0xff}, 48); err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	if err := store.FenceCorruptActive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID); !errors.Is(err, ErrCorruptArtifact) {
+		t.Fatalf("OpenActive(corrupt aggregate) error = %v", err)
 	}
 }
 
@@ -457,6 +684,52 @@ func TestStoreRejectsStaleLocalPublicationExpectation(t *testing.T) {
 	if err := publication.Abort(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func segmentedHNSWBuildRequest(t *testing.T, epoch uint64, expected indexmodel.IndexGenerationID, segmentCount, entriesPerSegment int) (BuildRequest, []string) {
+	t.Helper()
+	request := buildRequest(epoch, expected)
+	request.Header.Algorithm = indexmodel.AlgorithmHNSW
+	request.Header.GenerationID = indexmodel.StableGenerationID(request.Header.IndexVersionID, request.Header.PartitionKey, request.Header.NodeID, request.Header.BuildEpoch, request.Header.Algorithm)
+	entries := make([]indexhnsw.Entry, 0, segmentCount*entriesPerSegment)
+	for index := 0; index < segmentCount*entriesPerSegment; index++ {
+		entries = append(entries, indexhnsw.Entry{
+			ID:     uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("segmented-hnsw-%03d", index))).String(),
+			Vector: []float32{float32(index + 1), float32(index%3 + 1), 0, 0},
+		})
+	}
+	sort.Slice(entries, func(left, right int) bool { return entries[left].ID < entries[right].ID })
+	expectedIDs := make([]string, len(entries))
+	for index := range entries {
+		expectedIDs[index] = entries[index].ID
+	}
+	request.EmbeddingIDs = nil
+	request.Header.EntryCount = uint64(len(entries))
+	request.HNSWSegmentCount = uint32(segmentCount)
+	request.BuildHNSWSegment = func(ctx context.Context, ordinal uint32) (*indexhnsw.Graph, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		start := int(ordinal) * entriesPerSegment
+		end := start + entriesPerSegment
+		if start < 0 || end > len(entries) {
+			return nil, errors.New("invalid test segment ordinal")
+		}
+		return indexhnsw.BuildContext(ctx, entries[start:end], indexhnsw.DefaultConfiguration(4, indexmodel.MetricInnerProduct))
+	}
+	return request, expectedIDs
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func hnswBuildRequest(t *testing.T, epoch uint64, expected indexmodel.IndexGenerationID) (BuildRequest, []float32) {

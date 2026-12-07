@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -362,6 +363,25 @@ func TestExactRetrievalUsesHNSWIdentitySectionButAuthoritativeScores(t *testing.
 	if result.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyExact {
 		t.Fatalf("achieved accuracy = %s", result.Evidence.AchievedPolicy.Accuracy)
 	}
+}
+
+func TestSegmentedHNSWPreservesExactCoverageAndFailsANNClosedUntilSegmentedExecution(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	exactRequest := fixture.request()
+	exactRequest.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyExact}
+	result, err := fixture.module.ExecuteExact(context.Background(), exactRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 || result.Results[0].Score != 2 || result.Results[1].Score != 1 {
+		t.Fatalf("segmented exact results = %+v", result.Results)
+	}
+	approximateRequest := fixture.request()
+	approximateRequest.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	_, err = fixture.module.ExecuteExact(context.Background(), approximateRequest)
+	assertReason(t, err, retrievalmodel.ReasonRetrievalAccuracyUnsupported)
 }
 
 func TestApproximateHNSWReranksAuthoritativeVectorsAndReportsAccuracy(t *testing.T) {
@@ -929,6 +949,70 @@ func configureFixtureHNSW(t *testing.T, fixture *indexedFixture, revision uint64
 	fixture.module.catalog.(*fakeCatalog).version = version
 	fixture.store = buildHNSWGeneration(t, version, revision, vectors)
 	fixture.module.generations = fixture.store
+}
+
+func configureFixtureSegmentedHNSW(t *testing.T, fixture *indexedFixture, revision uint64, vectors map[string][]byte) {
+	t.Helper()
+	version := fixture.version
+	version.VectorConfiguration.Dimensions = fixture.typeItem.Dimensions
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	var err error
+	version.StructuralFingerprint, err = indexmodel.StructuralFingerprint(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.version = version
+	fixture.module.catalog.(*fakeCatalog).version = version
+	fixture.store = buildSegmentedHNSWGeneration(t, version, revision, vectors)
+	fixture.module.generations = fixture.store
+}
+
+func buildSegmentedHNSWGeneration(t *testing.T, version indexmodel.Version, revision uint64, vectors map[string][]byte) *indexstorage.Store {
+	t.Helper()
+	ctx := context.Background()
+	store, err := indexstorage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(vectors))
+	for id := range vectors {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	partitionKey := indexmodel.SinglePartitionKey
+	partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
+	header := indexstorage.GenerationHeader{
+		GenerationID:   indexmodel.StableGenerationID(version.ID, partitionKey, 1, 1, indexmodel.AlgorithmHNSW),
+		IndexVersionID: version.ID, PartitionID: partitionID, PartitionKey: partitionKey, NodeID: 1, BuildEpoch: 1, Algorithm: indexmodel.AlgorithmHNSW,
+		BuildRevision: revision, AppliedRevision: revision, DurableRevision: revision, EntryCount: uint64(len(ids)),
+		EmbeddingTypeID: version.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: version.VectorConfiguration.EmbeddingTypeFingerprint,
+		ConfigurationFingerprint: version.StructuralFingerprint, SecurityPopulation: version.SecurityPopulation, CreateTime: time.Now().UTC(),
+	}
+	scope := projection.Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	projectionID, err := projection.IDFor(projection.KindVectorIndex, scope, "vector-index/"+string(version.ID)+"/"+string(partitionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := store.BeginBuild(ctx, indexstorage.BuildRequest{
+		Header: header, HNSWSegmentCount: uint32(len(ids)), ProjectionID: projectionID, Scope: scope, ConfigurationEpoch: 1, FencingEpoch: 1,
+		BuildHNSWSegment: func(ctx context.Context, ordinal uint32) (*indexhnsw.Graph, error) {
+			id := ids[ordinal]
+			values, decodeErr := numerical.DecodeAndValidate(testEmbeddingType(), vectors[id])
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			return indexhnsw.BuildContext(ctx, []indexhnsw.Entry{{ID: id, Vector: values}}, indexhnsw.Configuration{Dimensions: version.VectorConfiguration.Dimensions, Metric: version.VectorConfiguration.Metric, MaximumConnections: version.VectorConfiguration.HNSW.MaximumConnections, ConstructionEffort: version.VectorConfiguration.HNSW.ConstructionEffort})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 func buildHNSWGeneration(t *testing.T, version indexmodel.Version, revision uint64, vectors map[string][]byte) *indexstorage.Store {
