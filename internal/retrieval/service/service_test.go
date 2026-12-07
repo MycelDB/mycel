@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -365,23 +366,163 @@ func TestExactRetrievalUsesHNSWIdentitySectionButAuthoritativeScores(t *testing.
 	}
 }
 
-func TestSegmentedHNSWPreservesExactCoverageAndFailsANNClosedUntilSegmentedExecution(t *testing.T) {
+func TestSegmentedHNSWPreservesExactCoverageAndSupportsApproximateExecution(t *testing.T) {
 	fixture := newIndexedFixture(t)
 	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
 	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
 	exactRequest := fixture.request()
 	exactRequest.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyExact}
-	result, err := fixture.module.ExecuteExact(context.Background(), exactRequest)
+	exactResult, err := fixture.module.ExecuteExact(context.Background(), exactRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Results) != 2 || result.Results[0].Score != 2 || result.Results[1].Score != 1 {
-		t.Fatalf("segmented exact results = %+v", result.Results)
+	if len(exactResult.Results) != 2 || exactResult.Results[0].Score != 2 || exactResult.Results[1].Score != 1 {
+		t.Fatalf("segmented exact results = %+v", exactResult.Results)
 	}
 	approximateRequest := fixture.request()
 	approximateRequest.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
-	_, err = fixture.module.ExecuteExact(context.Background(), approximateRequest)
-	assertReason(t, err, retrievalmodel.ReasonRetrievalAccuracyUnsupported)
+	approximateResult, err := fixture.module.ExecuteExact(context.Background(), approximateRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(approximateResult.Results) != 2 || approximateResult.Results[0].Entity.ID != exactResult.Results[0].Entity.ID || approximateResult.Results[1].Entity.ID != exactResult.Results[1].Entity.ID || approximateResult.Results[0].Score != 2 || approximateResult.Results[1].Score != 1 {
+		t.Fatalf("segmented approximate results = %+v, exact = %+v", approximateResult.Results, exactResult.Results)
+	}
+	if approximateResult.Evidence.AchievedPolicy.Accuracy != retrievalmodel.AccuracyApproximate || approximateResult.Evidence.Partial || approximateResult.Evidence.Truncated {
+		t.Fatalf("segmented approximate evidence = %+v", approximateResult.Evidence)
+	}
+	if approximateResult.Statistics.CandidatesExamined != 2 || approximateResult.Statistics.VectorsScored != 2 {
+		t.Fatalf("segmented approximate statistics = %+v", approximateResult.Statistics)
+	}
+}
+
+func TestSegmentedANNMergeMatchesExactAuthoritativeReference(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	indexVectors := make(map[string][]byte)
+	for _, reference := range fixture.population.refs {
+		indexVectors[reference.EmbeddingID] = vectorBytes(t, -100, 0)
+	}
+	for index := 0; index < 6; index++ {
+		id := uuid.NewString()
+		entity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+		fixture.population.refs = append(fixture.population.refs, retrievalmodel.EmbeddingReference{
+			EmbeddingID: id, SetID: uuid.NewString(), DefinitionVersionID: fixture.definitionID, Entity: entity, PartitionKey: indexmodel.SinglePartitionKey,
+		})
+		fixture.population.vectors[id] = vectorBytes(t, float64(index+3), 0)
+		indexVectors[id] = vectorBytes(t, float64(100-index), 0)
+	}
+	configureFixtureSegmentedHNSW(t, &fixture, 10, indexVectors)
+
+	exactRequest := fixture.request()
+	exactRequest.Limit = 3
+	exactRequest.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyExact}
+	exactResult, err := fixture.module.ExecuteExact(context.Background(), exactRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approximateRequest := exactRequest
+	approximateRequest.Policy.Accuracy = retrievalmodel.AccuracyApproximate
+	approximateResult, err := fixture.module.ExecuteExact(context.Background(), approximateRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exactResult.Results) != 3 || len(approximateResult.Results) != len(exactResult.Results) {
+		t.Fatalf("exact=%+v approximate=%+v", exactResult.Results, approximateResult.Results)
+	}
+	for index := range exactResult.Results {
+		if approximateResult.Results[index].Entity != exactResult.Results[index].Entity || approximateResult.Results[index].Score != exactResult.Results[index].Score {
+			t.Fatalf("result %d: exact=%+v approximate=%+v", index, exactResult.Results[index], approximateResult.Results[index])
+		}
+		if len(approximateResult.Results[index].Evidence) == 0 || approximateResult.Results[index].Evidence[0].IndexGenerationID == "" {
+			t.Fatalf("result %d lacks segmented generation evidence: %+v", index, approximateResult.Results[index])
+		}
+	}
+	if approximateResult.Statistics.CandidatesExamined != 8 || approximateResult.Statistics.VectorsScored != 8 {
+		t.Fatalf("segmented merge statistics = %+v", approximateResult.Statistics)
+	}
+}
+
+func TestSegmentedANNSearchUsesBoundedConcurrency(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	indexVectors := make(map[string][]byte)
+	for _, reference := range fixture.population.refs {
+		indexVectors[reference.EmbeddingID] = fixture.population.vectors[reference.EmbeddingID]
+	}
+	for index := 0; index < 14; index++ {
+		id := uuid.NewString()
+		entity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+		fixture.population.refs = append(fixture.population.refs, retrievalmodel.EmbeddingReference{
+			EmbeddingID: id, SetID: uuid.NewString(), DefinitionVersionID: fixture.definitionID, Entity: entity, PartitionKey: indexmodel.SinglePartitionKey,
+		})
+		fixture.population.vectors[id] = vectorBytes(t, float64(index+3), 0)
+		indexVectors[id] = fixture.population.vectors[id]
+	}
+	configureFixtureSegmentedHNSW(t, &fixture, 10, indexVectors)
+	var active atomic.Int32
+	var maximum atomic.Int32
+	fixture.population.visibilityHook = func() {
+		current := active.Add(1)
+		for observed := maximum.Load(); current > observed && !maximum.CompareAndSwap(observed, current); observed = maximum.Load() {
+		}
+		time.Sleep(2 * time.Millisecond)
+		active.Add(-1)
+	}
+	request := fixture.request()
+	request.Limit = 1
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	if _, err := fixture.module.ExecuteExact(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	if got := maximum.Load(); got < 2 || got > maximumConcurrentANNSegmentSearches {
+		t.Fatalf("maximum concurrent segment searches = %d, want 2..%d", got, maximumConcurrentANNSegmentSearches)
+	}
+}
+
+func TestSegmentedApproximateCandidateBudgetUsesExplicitPartialPolicy(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	fixture.module.executionBudget = retrievalmodel.ExecutionBudget{MaximumCandidatesExamined: 1, MaximumVectorsScored: 10, MaximumAuthoritativeVectorBytes: 1 << 20}
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	_, err := fixture.module.ExecuteExact(context.Background(), request)
+	assertReason(t, err, retrievalmodel.ReasonQueryResourceLimitExceeded)
+	if reads := fixture.population.readIDs(); len(reads) != 0 {
+		t.Fatalf("vectors read before segmented budget rejection: %v", reads)
+	}
+
+	request.Policy.PartialResults = retrievalmodel.PartialResultsAllow
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Evidence.Partial || !result.Evidence.Truncated || len(result.Results) != 1 || result.Statistics.CandidatesExamined != 1 || result.Statistics.VectorsScored != 1 {
+		t.Fatalf("segmented partial result = %+v", result)
+	}
+	if len(result.Evidence.AccessPaths) != 1 || !result.Evidence.AccessPaths[0].Partial || !result.Evidence.AccessPaths[0].Truncated {
+		t.Fatalf("segmented partial paths = %+v", result.Evidence.AccessPaths)
+	}
+}
+
+func TestSegmentedApproximateTraversalExcludesCurrentlyErasedEntity(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	fixture.population.visible = map[string]bool{fixture.entityA.Key(): false, fixture.entityB.Key(): true}
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Entity.ID != fixture.entityB.ID {
+		t.Fatalf("segmented visible results = %+v", result.Results)
+	}
+	for _, id := range fixture.population.readIDs() {
+		if id == idA {
+			t.Fatalf("erased segmented embedding %s was authoritatively scored", idA)
+		}
+	}
 }
 
 func TestApproximateHNSWReranksAuthoritativeVectorsAndReportsAccuracy(t *testing.T) {
@@ -808,6 +949,7 @@ type fakePopulationSource struct {
 	reads            []string
 	captureHook      func(graphservice.EmbeddingPopulationSelector)
 	readHook         func()
+	visibilityHook   func()
 }
 
 func (f *fakePopulationSource) CurrentRevision(context.Context, indexservice.Scope) (uint64, error) {
@@ -855,11 +997,16 @@ func (f *fakePopulationSource) SecurityRevision(context.Context, indexservice.Sc
 
 func (f *fakePopulationSource) EntitySecurityVisible(_ context.Context, _ indexservice.Scope, entity retrievalmodel.EntityRef) (bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.visible == nil {
-		return true, nil
+	hook := f.visibilityHook
+	allowed := true
+	if f.visible != nil {
+		allowed = f.visible[entity.Key()]
 	}
-	return f.visible[entity.Key()], nil
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return allowed, nil
 }
 
 func (f *fakePopulationSource) setSecurityRevision(revision uint64) {

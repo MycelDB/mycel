@@ -356,6 +356,10 @@ func (r *Reader) Iterate(ctx context.Context, visit func(string) error) error {
 }
 
 func (r *Reader) Search(query []float32, options SearchOptions) (SearchResult, error) {
+	return r.SearchContext(context.Background(), query, options)
+}
+
+func (r *Reader) SearchContext(ctx context.Context, query []float32, options SearchOptions) (SearchResult, error) {
 	if r == nil {
 		return SearchResult{}, errors.New("hnsw: reader is nil")
 	}
@@ -365,7 +369,7 @@ func (r *Reader) Search(query []float32, options SearchOptions) (SearchResult, e
 		return SearchResult{}, errors.New("hnsw: reader is closed")
 	}
 	source := &fileSearchSource{reader: r, raw: make([]byte, r.vectorBytes)}
-	return search(source, query, options)
+	return search(ctx, source, query, options)
 }
 
 func (r *Reader) Close() error {

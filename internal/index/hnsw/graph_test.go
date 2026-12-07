@@ -2,6 +2,7 @@ package hnsw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -110,6 +111,31 @@ func TestSearchSupportsMetricsEligibilityAndSecurityExclusion(t *testing.T) {
 				t.Fatalf("filtered Search(%s) returned excluded candidate %+v", metric, candidate)
 			}
 		}
+	}
+}
+
+func TestSearchContextStopsTraversalAfterCancellation(t *testing.T) {
+	graph, err := Build(testEntries(512, 8, 117), DefaultConfiguration(8, indexmodel.MetricInnerProduct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	_, err = graph.SearchContext(ctx, testVector(8, 119), SearchOptions{
+		Limit: 20, Effort: 200, MaximumCandidates: 10_000,
+		Authorize: func(string) bool {
+			calls++
+			if calls == 4 {
+				cancel()
+			}
+			return true
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SearchContext() error = %v, want context.Canceled", err)
+	}
+	if calls < 4 {
+		t.Fatalf("authorization calls = %d, want cancellation during traversal", calls)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
 
 	"github.com/myceldb/mycel/internal/embedding/numerical"
 	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
@@ -11,11 +12,25 @@ import (
 )
 
 const (
-	minimumANNSearchEffort = 200
-	maximumANNSearchEffort = 4_096
-	minimumANNResultTarget = 64
-	annResultOverfetch     = 8
+	minimumANNSearchEffort              = 200
+	maximumANNSearchEffort              = 4_096
+	minimumANNResultTarget              = 64
+	annResultOverfetch                  = 8
+	maximumConcurrentANNSegmentSearches = 8
 )
+
+type annSegmentSearchJob struct {
+	segment           vectorANNSegment
+	limit             int
+	effort            int
+	maximumCandidates uint64
+}
+
+type annSegmentSearchOutcome struct {
+	result        indexhnsw.SearchResult
+	visibilityErr error
+	searchErr     error
+}
 
 func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, queryBytes []byte, resultLimit uint32, forceMaximumEffort bool, tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, bool, error) {
 	if view == nil || tracker == nil {
@@ -25,7 +40,7 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	if err != nil {
 		return nil, false, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "approximate vector search", err.Error(), err)
 	}
-	if len(view.annPartitions) == 0 {
+	if len(view.annSegments) == 0 {
 		return nil, false, nil
 	}
 	target := uint64(resultLimit) * annResultOverfetch
@@ -34,12 +49,12 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	}
 	totalVectors := uint64(0)
 	maximumUint64 := ^uint64(0)
-	for _, partition := range view.annPartitions {
-		if partition.vectorCount > maximumUint64-totalVectors {
+	for _, segment := range view.annSegments {
+		if segment.vectorCount > maximumUint64-totalVectors {
 			totalVectors = maximumUint64
 			break
 		}
-		totalVectors += partition.vectorCount
+		totalVectors += segment.vectorCount
 	}
 	if target > totalVectors {
 		target = totalVectors
@@ -58,82 +73,76 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 		effort = maximumANNSearchEffort
 	}
 
-	reservedExactCandidates := uint64(0)
-	if count, _ := view.FlatBaseCandidates.Count(); count <= ^uint64(0)-reservedExactCandidates {
-		reservedExactCandidates += count
-	}
-	if count, _ := view.PendingCandidates.Count(); count <= ^uint64(0)-reservedExactCandidates {
-		reservedExactCandidates += count
-	} else {
-		reservedExactCandidates = ^uint64(0)
-	}
+	reservedExactCandidates := exactCandidateReservation(view)
 	candidates := make(map[string]retrievalmodel.ScoredCandidate)
 	truncated := false
 	for {
 		if err := m.recheckBeforeANNTraversal(ctx, view); err != nil {
 			return nil, truncated, err
 		}
-		previousCount := len(candidates)
-		for _, partition := range view.annPartitions {
-			remaining := tracker.remainingCandidates()
-			if remaining <= reservedExactCandidates {
-				truncated = true
-				break
+		remaining := tracker.remainingCandidates()
+		if remaining <= reservedExactCandidates {
+			truncated = totalVectors != 0
+			break
+		}
+		annBudget := remaining - reservedExactCandidates
+		jobs := make([]annSegmentSearchJob, 0, len(view.annSegments))
+		for _, segment := range view.annSegments {
+			segmentTarget := target
+			if segmentTarget > segment.vectorCount {
+				segmentTarget = segment.vectorCount
 			}
-			remaining -= reservedExactCandidates
-			partitionTarget := target
-			if partitionTarget > partition.vectorCount {
-				partitionTarget = partition.vectorCount
+			if segmentTarget > effort {
+				segmentTarget = effort
 			}
-			if partitionTarget > remaining {
-				partitionTarget = remaining
-			}
-			if partitionTarget == 0 {
+			if segmentTarget == 0 {
 				continue
 			}
-			maximumCandidates := remaining
-			var visibilityErr error
-			authorized := func(id string) bool {
-				reference, ok := view.TraversalReferences[id]
-				if !ok || visibilityErr != nil {
-					return false
-				}
-				allowed, checkErr := m.population.EntitySecurityVisible(ctx, view.Scope, reference.Entity)
-				if checkErr != nil {
-					visibilityErr = checkErr
-					return false
-				}
-				return allowed
+			jobs = append(jobs, annSegmentSearchJob{segment: segment, limit: int(segmentTarget), effort: int(effort)})
+		}
+		if len(jobs) == 0 {
+			break
+		}
+		budgets := allocateANNSegmentBudgets(annBudget, len(jobs))
+		skippedSegment := false
+		for index := range jobs {
+			jobs[index].maximumCandidates = budgets[index]
+			if budgets[index] == 0 {
+				skippedSegment = true
+				continue
 			}
-			eligible := func(id string) bool {
-				if _, ok := view.References[id]; !ok {
-					return false
-				}
-				return authorized(id)
+			if uint64(jobs[index].limit) > budgets[index] {
+				jobs[index].limit = int(budgets[index])
 			}
-			result, searchErr := partition.handle.HNSWReader().Search(query, indexhnsw.SearchOptions{
-				Limit:             int(partitionTarget),
-				Effort:            int(effort),
-				MaximumCandidates: maximumCandidates,
-				Authorize:         authorized,
-				Eligible:          eligible,
-			})
-			if searchErr != nil {
-				if errors.Is(searchErr, context.Canceled) || errors.Is(searchErr, context.DeadlineExceeded) {
-					return nil, truncated, searchErr
-				}
-				return nil, truncated, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "approximate vector search", "HNSW generation search failed", searchErr)
+		}
+		previousCount := len(candidates)
+		outcomes := m.searchANNSegments(ctx, view, query, jobs)
+		for _, outcome := range outcomes {
+			if outcome.visibilityErr != nil {
+				return nil, truncated, outcome.visibilityErr
 			}
-			if err := tracker.examineCandidates(result.Examined); err != nil {
+		}
+		for _, outcome := range outcomes {
+			if outcome.searchErr == nil {
+				continue
+			}
+			if errors.Is(outcome.searchErr, context.Canceled) || errors.Is(outcome.searchErr, context.DeadlineExceeded) {
+				return nil, truncated, outcome.searchErr
+			}
+			return nil, truncated, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "approximate vector search", "HNSW generation search failed", outcome.searchErr)
+		}
+		truncated = truncated || skippedSegment
+		for jobIndex, outcome := range outcomes {
+			if jobs[jobIndex].maximumCandidates == 0 {
+				continue
+			}
+			if err := tracker.examineCandidates(outcome.result.Examined); err != nil {
 				return nil, truncated, err
 			}
-			if visibilityErr != nil {
-				return nil, truncated, visibilityErr
-			}
-			truncated = truncated || result.Truncated
-			for _, candidate := range result.Candidates {
+			truncated = truncated || outcome.result.Truncated
+			for _, candidate := range outcome.result.Candidates {
 				candidates[candidate.ID] = retrievalmodel.ScoredCandidate{EmbeddingID: candidate.ID, Score: candidate.Score}
-				view.CandidateGeneration[candidate.ID] = partition.generationID
+				view.CandidateGeneration[candidate.ID] = jobs[jobIndex].segment.generationID
 			}
 		}
 		if truncated || (!forceMaximumEffort && annEntityCount(candidates, view) >= int(resultLimit)) || effort >= maximumANNSearchEffort || target >= totalVectors {
@@ -146,9 +155,10 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 		if effort > maximumANNSearchEffort {
 			effort = maximumANNSearchEffort
 		}
-		target *= 2
-		if target > totalVectors {
+		if target > totalVectors/2 {
 			target = totalVectors
+		} else {
+			target *= 2
 		}
 	}
 	out := make([]retrievalmodel.ScoredCandidate, 0, len(candidates))
@@ -157,6 +167,101 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].EmbeddingID < out[j].EmbeddingID })
 	return out, truncated, nil
+}
+
+func exactCandidateReservation(view *VectorReadView) uint64 {
+	reserved := uint64(0)
+	for _, set := range []*retrievalmodel.SortedCandidateSet{view.FlatBaseCandidates, view.PendingCandidates} {
+		count, _ := set.Count()
+		if count > ^uint64(0)-reserved {
+			return ^uint64(0)
+		}
+		reserved += count
+	}
+	return reserved
+}
+
+func allocateANNSegmentBudgets(total uint64, count int) []uint64 {
+	budgets := make([]uint64, count)
+	if count == 0 || total == 0 {
+		return budgets
+	}
+	base := total / uint64(count)
+	remainder := total % uint64(count)
+	for index := range budgets {
+		budgets[index] = base
+		if uint64(index) < remainder {
+			budgets[index]++
+		}
+	}
+	return budgets
+}
+
+func (m *Module) searchANNSegments(ctx context.Context, view *VectorReadView, query []float32, jobs []annSegmentSearchJob) []annSegmentSearchOutcome {
+	outcomes := make([]annSegmentSearchOutcome, len(jobs))
+	active := 0
+	for _, job := range jobs {
+		if job.maximumCandidates != 0 {
+			active++
+		}
+	}
+	if active == 0 {
+		return outcomes
+	}
+	workerCount := active
+	if workerCount > maximumConcurrentANNSegmentSearches {
+		workerCount = maximumConcurrentANNSegmentSearches
+	}
+	work := make(chan int)
+	var wait sync.WaitGroup
+	wait.Add(workerCount)
+	for worker := 0; worker < workerCount; worker++ {
+		go func() {
+			defer wait.Done()
+			for index := range work {
+				job := jobs[index]
+				if err := ctx.Err(); err != nil {
+					outcomes[index].searchErr = err
+					continue
+				}
+				searchCtx, cancel := context.WithCancel(ctx)
+				var visibilityErr error
+				authorized := func(id string) bool {
+					reference, ok := view.TraversalReferences[id]
+					if !ok || visibilityErr != nil {
+						return false
+					}
+					allowed, err := m.population.EntitySecurityVisible(searchCtx, view.Scope, reference.Entity)
+					if err != nil {
+						visibilityErr = err
+						cancel()
+						return false
+					}
+					return allowed
+				}
+				eligible := func(id string) bool {
+					if _, ok := view.References[id]; !ok {
+						return false
+					}
+					return authorized(id)
+				}
+				result, searchErr := job.segment.reader.SearchContext(searchCtx, query, indexhnsw.SearchOptions{
+					Limit: job.limit, Effort: job.effort, MaximumCandidates: job.maximumCandidates,
+					Authorize: authorized, Eligible: eligible,
+				})
+				cancel()
+				outcomes[index] = annSegmentSearchOutcome{result: result, visibilityErr: visibilityErr, searchErr: searchErr}
+			}
+		}()
+	}
+	for index, job := range jobs {
+		if job.maximumCandidates != 0 {
+			work <- index
+		}
+	}
+	close(work)
+	wait.Wait()
+	return outcomes
 }
 
 func (m *Module) recheckBeforeANNTraversal(ctx context.Context, view *VectorReadView) error {

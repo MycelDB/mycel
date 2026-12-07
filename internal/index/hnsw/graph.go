@@ -244,10 +244,14 @@ func (g *Graph) NavigationNormalization() float64 {
 }
 
 func (g *Graph) Search(query []float32, options SearchOptions) (SearchResult, error) {
+	return g.SearchContext(context.Background(), query, options)
+}
+
+func (g *Graph) SearchContext(ctx context.Context, query []float32, options SearchOptions) (SearchResult, error) {
 	if g == nil {
 		return SearchResult{}, errors.New("hnsw: graph is nil")
 	}
-	return search(g, query, options)
+	return search(ctx, g, query, options)
 }
 
 func (g *Graph) insert(ctx context.Context, entry canonicalEntry) error {
@@ -273,7 +277,7 @@ func (g *Graph) insert(ctx context.Context, entry canonicalEntry) error {
 			return err
 		}
 		var err error
-		current, currentScore, err = greedyAtLevel(source, query, current, currentScore, layer, nil, nil)
+		current, currentScore, err = greedyAtLevel(ctx, source, query, current, currentScore, layer, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -284,7 +288,7 @@ func (g *Graph) insert(ctx context.Context, entry canonicalEntry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		candidates, _, err := searchLayer(source, query, []scoredNode{{index: current, score: currentScore}}, int(g.configuration.ConstructionEffort), layer, nil, nil)
+		candidates, _, err := searchLayer(ctx, source, query, []scoredNode{{index: current, score: currentScore}}, int(g.configuration.ConstructionEffort), layer, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -632,7 +636,10 @@ type searchSource interface {
 	searchScore([]float32, uint32, *searchBudget) (float64, error)
 }
 
-func search(source searchSource, query []float32, options SearchOptions) (SearchResult, error) {
+func search(ctx context.Context, source searchSource, query []float32, options SearchOptions) (SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	configuration := source.searchConfiguration()
 	if err := validateVector(query, configuration); err != nil {
 		return SearchResult{}, err
@@ -652,9 +659,15 @@ func search(source searchSource, query []float32, options SearchOptions) (Search
 	if source.searchCount() == 0 {
 		return SearchResult{Candidates: []Candidate{}}, nil
 	}
-	entryPoint, ok := authorizedEntryPoint(source, options.Authorize)
+	entryPoint, ok, err := authorizedEntryPoint(ctx, source, options.Authorize)
+	if err != nil {
+		return SearchResult{}, err
+	}
 	if !ok {
 		return SearchResult{Candidates: []Candidate{}}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
 	}
 	budget := searchBudget{maximum: options.MaximumCandidates}
 	current := entryPoint
@@ -663,7 +676,7 @@ func search(source searchSource, query []float32, options SearchOptions) (Search
 		return SearchResult{}, err
 	}
 	for level := int(source.searchMaximumLevel()); level > 0; level-- {
-		current, currentScore, err = greedyAtLevel(source, query, current, currentScore, level, options.Authorize, &budget)
+		current, currentScore, err = greedyAtLevel(ctx, source, query, current, currentScore, level, options.Authorize, &budget)
 		if err != nil {
 			if errors.Is(err, ErrCandidateLimit) {
 				return SearchResult{Candidates: []Candidate{}, Examined: budget.examined, Truncated: true}, nil
@@ -671,12 +684,15 @@ func search(source searchSource, query []float32, options SearchOptions) (Search
 			return SearchResult{}, err
 		}
 	}
-	reservoir, truncated, err := searchLayer(source, query, []scoredNode{{index: current, score: currentScore}}, options.Effort, 0, options.Authorize, &budget)
+	reservoir, truncated, err := searchLayer(ctx, source, query, []scoredNode{{index: current, score: currentScore}}, options.Effort, 0, options.Authorize, &budget)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	candidates := make([]Candidate, 0, minInt(options.Limit, len(reservoir)))
 	for _, item := range reservoir {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
 		id := source.searchID(item.index)
 		if options.Eligible != nil && !options.Eligible(id) {
 			continue
@@ -689,14 +705,20 @@ func search(source searchSource, query []float32, options SearchOptions) (Search
 	return SearchResult{Candidates: candidates, Examined: budget.examined, Truncated: truncated}, nil
 }
 
-func greedyAtLevel(source searchSource, query []float32, current uint32, currentScore float64, level int, authorize func(string) bool, budget *searchBudget) (uint32, float64, error) {
+func greedyAtLevel(ctx context.Context, source searchSource, query []float32, current uint32, currentScore float64, level int, authorize func(string) bool, budget *searchBudget) (uint32, float64, error) {
 	changed := true
 	for changed {
+		if err := ctx.Err(); err != nil {
+			return current, currentScore, err
+		}
 		changed = false
 		if level > int(source.searchLevel(current)) {
 			break
 		}
 		for _, candidate := range source.searchNeighbors(current, level) {
+			if err := ctx.Err(); err != nil {
+				return current, currentScore, err
+			}
 			if authorize != nil && !authorize(source.searchID(candidate)) {
 				continue
 			}
@@ -712,13 +734,16 @@ func greedyAtLevel(source searchSource, query []float32, current uint32, current
 	return current, currentScore, nil
 }
 
-func searchLayer(source searchSource, query []float32, starts []scoredNode, effort, level int, authorize func(string) bool, budget *searchBudget) ([]scoredNode, bool, error) {
+func searchLayer(ctx context.Context, source searchSource, query []float32, starts []scoredNode, effort, level int, authorize func(string) bool, budget *searchBudget) ([]scoredNode, bool, error) {
 	frontier := &maxNodeHeap{}
 	results := &minNodeHeap{}
 	heap.Init(frontier)
 	heap.Init(results)
 	visited := make(map[uint32]struct{}, effort*2)
 	for _, start := range starts {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		if authorize != nil && !authorize(source.searchID(start.index)) {
 			continue
 		}
@@ -728,6 +753,9 @@ func searchLayer(source searchSource, query []float32, starts []scoredNode, effo
 	}
 	truncated := false
 	for frontier.Len() != 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		candidate := heap.Pop(frontier).(scoredNode)
 		if results.Len() >= effort {
 			worst := (*results)[0]
@@ -739,6 +767,9 @@ func searchLayer(source searchSource, query []float32, starts []scoredNode, effo
 			continue
 		}
 		for _, neighbor := range source.searchNeighbors(candidate.index, level) {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
 			if _, ok := visited[neighbor]; ok {
 				continue
 			}
@@ -773,14 +804,20 @@ func searchLayer(source searchSource, query []float32, starts []scoredNode, effo
 	return out, truncated, nil
 }
 
-func authorizedEntryPoint(source searchSource, authorize func(string) bool) (uint32, bool) {
+func authorizedEntryPoint(ctx context.Context, source searchSource, authorize func(string) bool) (uint32, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
 	entryPoint := source.searchEntryPoint()
 	if authorize == nil || authorize(source.searchID(entryPoint)) {
-		return entryPoint, true
+		return entryPoint, true, nil
 	}
 	best := uint32(0)
 	found := false
 	for index := 0; index < source.searchCount(); index++ {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
 		candidate := uint32(index)
 		if !authorize(source.searchID(candidate)) {
 			continue
@@ -789,7 +826,7 @@ func authorizedEntryPoint(source searchSource, authorize func(string) bool) (uin
 			best, found = candidate, true
 		}
 	}
-	return best, found
+	return best, found, nil
 }
 
 func (g *Graph) searchConfiguration() Configuration { return g.configuration }

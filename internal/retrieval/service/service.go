@@ -149,9 +149,9 @@ func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retr
 func markANNPartial(view *VectorReadView) {
 	view.Evidence.Partial = true
 	view.Evidence.Truncated = true
-	generations := make(map[indexmodel.IndexGenerationID]struct{}, len(view.annPartitions))
-	for _, partition := range view.annPartitions {
-		generations[partition.generationID] = struct{}{}
+	generations := make(map[indexmodel.IndexGenerationID]struct{}, len(view.annSegments))
+	for _, segment := range view.annSegments {
+		generations[segment.generationID] = struct{}{}
 	}
 	for index := range view.Evidence.AccessPaths {
 		if _, ok := generations[view.Evidence.AccessPaths[index].IndexGenerationID]; ok {

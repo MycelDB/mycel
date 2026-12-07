@@ -11,6 +11,7 @@ import (
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
+	indexhnsw "github.com/myceldb/mycel/internal/index/hnsw"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
@@ -40,11 +41,11 @@ type ExecuteRequest struct {
 	DisableFullFallback  bool
 }
 
-type vectorANNPartition struct {
-	handle       *indexstorage.Handle
-	generationID indexmodel.IndexGenerationID
-	partitionKey string
-	vectorCount  uint64
+type vectorANNSegment struct {
+	reader         *indexhnsw.Reader
+	generationID   indexmodel.IndexGenerationID
+	segmentOrdinal uint32
+	vectorCount    uint64
 }
 
 type VectorReadView struct {
@@ -64,7 +65,7 @@ type VectorReadView struct {
 	CandidateGeneration map[string]indexmodel.IndexGenerationID
 	VectorHandle        VectorReadHandle
 	GenerationHandles   []*indexstorage.Handle
-	annPartitions       []vectorANNPartition
+	annSegments         []vectorANNSegment
 	Evidence            retrievalmodel.ReadEvidence
 	Statistics          retrievalmodel.ExecutionStatistics
 }
@@ -101,7 +102,7 @@ type baseSnapshot struct {
 	ids            map[string]indexmodel.IndexGenerationID
 	flatIDs        map[string]indexmodel.IndexGenerationID
 	evidence       []retrievalmodel.PathEvidence
-	annPartitions  []vectorANNPartition
+	annSegments    []vectorANNSegment
 	searchable     uint64
 	annUnavailable bool
 }
@@ -286,7 +287,7 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 	if securityBinding.Class == indexmodel.SecurityPopulationHomogeneous && !population.direct {
 		switch policy.Accuracy {
 		case retrievalmodel.AccuracyAuto:
-			if len(base.annPartitions) != 0 {
+			if len(base.annSegments) != 0 {
 				executionAccuracy = retrievalmodel.AccuracyApproximate
 			} else {
 				executionAccuracy = retrievalmodel.AccuracyExact
@@ -296,7 +297,7 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 				executionAccuracy = retrievalmodel.AccuracyExact
 			} else if (policy.Coverage == retrievalmodel.CoverageIndexOnly || policy.Coverage == retrievalmodel.CoverageWaitForIndex) && base.annUnavailable {
 				return nil, retrievalmodel.NewError(retrievalmodel.ReasonRetrievalAccuracyUnsupported, "open vector read view", "compatible HNSW generations are unavailable for every non-empty partition", nil)
-			} else if len(base.annPartitions) == 0 {
+			} else if len(base.annSegments) == 0 {
 				executionAccuracy = retrievalmodel.AccuracyExact
 			}
 		}
@@ -333,7 +334,7 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 				flatBaseIDs = nil
 				pendingIDs = sortedIDKeys(eligibleIDs)
 				executionAccuracy = retrievalmodel.AccuracyExact
-				base.annPartitions = nil
+				base.annSegments = nil
 				for _, handle := range base.handles {
 					_ = handle.Close()
 				}
@@ -350,8 +351,17 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 		fallbackByID[id] = fallback
 	}
 	retainedEntries := uint64(len(base.ids)) + uint64(len(traversalReferences))
-	if exceedsProduct(retainedEntries, estimatedCandidateWorkingBytes, maximumReadViewWorkingMemoryBytes) {
-		return nil, retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "open vector read view", "retained index and security population state exceeds the execution memory ceiling", nil)
+	workingEntries := retainedEntries
+	if executionAccuracy == retrievalmodel.AccuracyApproximate {
+		annEntries := m.executionBudget.MaximumCandidatesExamined + uint64(maximumConcurrentANNSegmentSearches*maximumANNSearchEffort*2)
+		if annEntries > ^uint64(0)-workingEntries {
+			workingEntries = ^uint64(0)
+		} else {
+			workingEntries += annEntries
+		}
+	}
+	if exceedsProduct(workingEntries, estimatedCandidateWorkingBytes, maximumReadViewWorkingMemoryBytes) {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "open vector read view", "retained index, security population, and ANN execution state exceeds the execution memory ceiling", nil)
 	}
 	baseCandidates, err := retrievalmodel.NewCandidateSet(binding, candidateIDs(baseIDs))
 	if err != nil {
@@ -404,7 +414,7 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 		Scope: request.Scope, DataRevision: revision, Index: population.index, Version: population.version, EmbeddingType: population.typeItem,
 		Security: securityBinding, SecurityRevision: securityRevision, References: referenceMap, TraversalReferences: traversalReferences,
 		BaseCandidates: baseCandidates, FlatBaseCandidates: flatBaseCandidates, PendingCandidates: pendingCandidates, CandidateFallback: fallbackByID, CandidateGeneration: generationByID,
-		VectorHandle: vectorHandle, GenerationHandles: base.handles, annPartitions: base.annPartitions,
+		VectorHandle: vectorHandle, GenerationHandles: base.handles, annSegments: base.annSegments,
 		Evidence: retrievalmodel.ReadEvidence{
 			RequestedRevision: request.DataRevision, ServedRevision: revision, VisibleRevision: revision,
 			AuthorizationRevision: securityBinding.AuthorizationRevision, SecurityPopulationID: securityBinding.SecurityPopulationID,
@@ -574,16 +584,22 @@ func (m *Module) openBase(ctx context.Context, population resolvedPopulation, ex
 		}
 		base.handles = append(base.handles, handle)
 		if manifest.Header.Algorithm == indexmodel.AlgorithmHNSW {
-			if handle.HNSWReader() == nil {
-				if len(handle.HNSWReaders()) < 2 {
-					return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active HNSW generation reader is unavailable", nil)
+			readers := handle.HNSWReaders()
+			if len(readers) == 0 || len(manifest.Segments) != 0 && len(readers) != len(manifest.Segments) {
+				return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active HNSW generation readers are unavailable", nil)
+			}
+			for readerIndex, reader := range readers {
+				header := reader.Header()
+				expectedSegmentCount := uint32(len(readers))
+				if header.Version == indexhnsw.LegacyFormatVersion {
+					expectedSegmentCount = 0
 				}
-				// Phase 6H.4 segmented generations provide complete exact identity
-				// coverage but remain ANN-incompatible until execution-wide segmented
-				// search and merge lands in Phase 6H.5.
-				base.annUnavailable = true
-			} else {
-				base.annPartitions = append(base.annPartitions, vectorANNPartition{handle: handle, generationID: manifest.Header.GenerationID, partitionKey: manifest.Header.PartitionKey, vectorCount: manifest.Header.EntryCount})
+				if header.GenerationID != manifest.Header.GenerationID || header.SegmentOrdinal != uint32(readerIndex) || header.SegmentCount != expectedSegmentCount {
+					return baseSnapshot{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexGenerationLost, "open vector index base", "active HNSW segment binding is inconsistent", nil)
+				}
+				base.annSegments = append(base.annSegments, vectorANNSegment{
+					reader: reader, generationID: manifest.Header.GenerationID, segmentOrdinal: header.SegmentOrdinal, vectorCount: reader.Count(),
+				})
 			}
 		}
 		if index == 0 || manifest.Header.AppliedRevision < base.searchable {
