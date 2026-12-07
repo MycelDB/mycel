@@ -334,6 +334,35 @@ func TestSegmentedHNSWCancellationCleansPrivateArtifacts(t *testing.T) {
 	}
 }
 
+func TestStoreRestartQuarantinesIncompleteSegmentedPrivateBuild(t *testing.T) {
+	root := t.TempDir()
+	private := filepath.Join(root, "private", uuid.NewString()+".building.crash")
+	if err := os.MkdirAll(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(private, hnswSegmentFileName(0)), []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifests, err := store.Manifests(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifests) != 0 {
+		t.Fatalf("manifests after incomplete restart = %d, want 0", len(manifests))
+	}
+	quarantine, err := os.ReadDir(filepath.Join(root, "quarantine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(quarantine) != 1 {
+		t.Fatalf("quarantine entries = %d, want 1", len(quarantine))
+	}
+}
+
 func TestSegmentedHNSWCorruptSegmentFencesWholeAggregate(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
