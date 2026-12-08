@@ -195,6 +195,19 @@ func TestStorePublishesAndReopensAtomicSegmentedHNSWGeneration(t *testing.T) {
 	if len(reopened.HNSWReaders()) != 2 || reopened.Manifest().ManifestDigest != manifest.ManifestDigest {
 		t.Fatalf("reopened segmented generation = %+v", reopened.Manifest())
 	}
+	found := make(map[string]struct{}, len(expectedIDs))
+	for _, reader := range reopened.HNSWReaders() {
+		result, err := reader.Search([]float32{1, 1, 0, 0}, indexhnsw.SearchOptions{Limit: 3, Effort: 8, MaximumCandidates: 64})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range result.Candidates {
+			found[candidate.ID] = struct{}{}
+		}
+	}
+	if len(found) != len(expectedIDs) {
+		t.Fatalf("reopened segmented search candidates = %d, want %d", len(found), len(expectedIDs))
+	}
 }
 
 func TestSegmentedHNSWBuildFailureLeavesPredecessorAndCleansPrivateArtifacts(t *testing.T) {
@@ -243,11 +256,12 @@ func TestSegmentedHNSWBuildFailureLeavesPredecessorAndCleansPrivateArtifacts(t *
 
 func TestSegmentedHNSWCorruptReplacementLeavesPredecessorServing(t *testing.T) {
 	ctx := context.Background()
-	store, err := Open(ctx, t.TempDir())
+	root := t.TempDir()
+	store, err := Open(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	predecessorRequest, _ := hnswBuildRequest(t, 1, "")
+	predecessorRequest, _ := segmentedHNSWBuildRequest(t, 1, "", 2, 3)
 	predecessor, err := store.BeginBuild(ctx, predecessorRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -275,9 +289,23 @@ func TestSegmentedHNSWCorruptReplacementLeavesPredecessorServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer active.Close()
-	if active.Manifest().Header.GenerationID != predecessorRequest.Header.GenerationID {
-		t.Fatalf("active generation = %s, want predecessor", active.Manifest().Header.GenerationID)
+	if active.Manifest().Header.GenerationID != predecessorRequest.Header.GenerationID || len(active.HNSWReaders()) != 2 {
+		t.Fatalf("active generation = %+v, want segmented predecessor", active.Manifest())
+	}
+	if err := active.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := restarted.OpenActive(ctx, predecessorRequest.Header.IndexVersionID, predecessorRequest.Header.PartitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Manifest().Header.GenerationID != predecessorRequest.Header.GenerationID || len(reopened.HNSWReaders()) != 2 {
+		t.Fatalf("restarted active generation = %+v, want segmented predecessor", reopened.Manifest())
 	}
 }
 
@@ -392,6 +420,44 @@ func TestSegmentedHNSWCorruptSegmentFencesWholeAggregate(t *testing.T) {
 	}
 	if _, err := store.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID); !errors.Is(err, ErrCorruptArtifact) {
 		t.Fatalf("OpenActive(corrupt aggregate) error = %v", err)
+	}
+}
+
+func TestStoreRestartMissingSegmentFencesWholeAggregate(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := segmentedHNSWBuildRequest(t, 1, "", 2, 3)
+	publication, err := store.BeginBuild(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publication.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	segmentPath := filepath.Join(root, "generations", string(request.Header.GenerationID), hnswSegmentFileName(1))
+	if err := os.Remove(segmentPath); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.OpenActive(ctx, request.Header.IndexVersionID, request.Header.PartitionID); !errors.Is(err, ErrCorruptArtifact) {
+		t.Fatalf("OpenActive(missing segment) error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "generations", string(request.Header.GenerationID))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corrupt aggregate was not quarantined: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "quarantine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("quarantine entries = %d, want 1", len(entries))
 	}
 }
 

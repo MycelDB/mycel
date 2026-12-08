@@ -141,14 +141,14 @@ func VectorDeltaSearch(ctx context.Context, candidates retrievalmodel.CandidateS
 // VectorRerank recomputes candidate scores from authoritative vectors rather
 // than trusting index-local or previous approximate scores.
 func VectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, error) {
-	return vectorRerank(ctx, candidates, references, vectors, embeddingType, query, minimumScore, evidence, tracker, true)
+	return vectorRerank(ctx, candidates, references, vectors, embeddingType, query, minimumScore, evidence, tracker, nil, true)
 }
 
-func vectorRerankDiscovered(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, error) {
-	return vectorRerank(ctx, candidates, references, vectors, embeddingType, query, minimumScore, evidence, tracker, false)
+func vectorRerankDiscovered(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, eligible func(context.Context, retrievalmodel.EmbeddingReference) (bool, error), tracker *executionTracker) ([]retrievalmodel.ScoredCandidate, error) {
+	return vectorRerank(ctx, candidates, references, vectors, embeddingType, query, minimumScore, evidence, tracker, eligible, false)
 }
 
-func vectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker, countCandidates bool) ([]retrievalmodel.ScoredCandidate, error) {
+func vectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandidate, references map[string]retrievalmodel.EmbeddingReference, vectors VectorReadHandle, embeddingType catalogmodel.EmbeddingType, query []byte, minimumScore *float64, evidence func(retrievalmodel.EmbeddingReference, numerical.Score) retrievalmodel.VectorEvidence, tracker *executionTracker, eligible func(context.Context, retrievalmodel.EmbeddingReference) (bool, error), countCandidates bool) ([]retrievalmodel.ScoredCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -169,6 +169,15 @@ func vectorRerank(ctx context.Context, candidates []retrievalmodel.ScoredCandida
 		reference, ok := references[candidate.EmbeddingID]
 		if !ok {
 			return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthoritativeStorageCorrupt, "rerank vectors", "candidate metadata is unavailable", nil)
+		}
+		if eligible != nil {
+			allowed, err := eligible(ctx, reference)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				continue
+			}
 		}
 		vector, err := vectors.Get(embeddingmodel.EmbeddingID(candidate.EmbeddingID))
 		if err != nil {

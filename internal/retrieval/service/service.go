@@ -179,7 +179,9 @@ func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retr
 		if searchErr != nil {
 			return retrievalmodel.ExecuteResult{}, searchErr
 		}
-		reranked, searchErr := vectorRerankDiscovered(ctx, annCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, tracker)
+		reranked, searchErr := vectorRerankDiscovered(ctx, annCandidates, view.References, view.VectorHandle, view.EmbeddingType, request.QueryVectorFloat32LE, request.MinimumScore, evidence, func(candidateCtx context.Context, reference retrievalmodel.EmbeddingReference) (bool, error) {
+			return m.annRerankCandidateEligible(candidateCtx, view, reference)
+		}, tracker)
 		if searchErr != nil {
 			return retrievalmodel.ExecuteResult{}, searchErr
 		}
@@ -226,6 +228,20 @@ func markANNPartial(view *VectorReadView) {
 			view.Evidence.AccessPaths[index].Truncated = true
 		}
 	}
+}
+
+func (m *Module) annRerankCandidateEligible(ctx context.Context, view *VectorReadView, reference retrievalmodel.EmbeddingReference) (bool, error) {
+	if err := m.security.Recheck(ctx, view.Security); err != nil {
+		return false, authorizationChanged(err)
+	}
+	securityRevision, err := m.population.SecurityRevision(ctx, view.Scope)
+	if err != nil {
+		return false, err
+	}
+	if securityRevision != view.SecurityRevision {
+		return false, retrievalmodel.NewError(retrievalmodel.ReasonAuthorizationChanged, "rerank approximate candidate", "security invalidation changed before authoritative scoring", nil)
+	}
+	return m.population.EntitySecurityVisible(ctx, view.Scope, reference.Entity)
 }
 
 func (m *Module) finalizeSecurity(ctx context.Context, view *VectorReadView, results []retrievalmodel.SearchResult, limit uint32) ([]retrievalmodel.SearchResult, error) {

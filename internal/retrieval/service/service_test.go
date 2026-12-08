@@ -584,6 +584,51 @@ func TestSegmentedApproximateCandidateBudgetUsesExplicitPartialPolicy(t *testing
 	}
 }
 
+func TestSegmentedApproximateErasureDuringTraversalPreventsScoringAndPublication(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	fixture.population.visible = map[string]bool{fixture.entityA.Key(): true, fixture.entityB.Key(): true}
+	var once sync.Once
+	fixture.population.visibilityHook = func() {
+		once.Do(func() {
+			fixture.population.mu.Lock()
+			fixture.population.visible[fixture.entityA.Key()] = false
+			fixture.population.visible[fixture.entityB.Key()] = false
+			fixture.population.mu.Unlock()
+		})
+	}
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 0 || result.Statistics.VectorsScored != 0 {
+		t.Fatalf("result after traversal-time erasure = %+v", result)
+	}
+	if reads := fixture.population.readIDs(); len(reads) != 0 {
+		t.Fatalf("erased segmented candidates were authoritatively scored: %v", reads)
+	}
+}
+
+func TestSegmentedApproximateRevocationDuringTraversalPreventsScoringAndPublication(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
+	configureFixtureSegmentedHNSW(t, &fixture, 10, map[string][]byte{idA: fixture.population.vectors[idA], idB: fixture.population.vectors[idB]})
+	var once sync.Once
+	fixture.population.visibilityHook = func() {
+		once.Do(func() { fixture.controller.SetAuthorizationRevision("auth-2") })
+	}
+	request := fixture.request()
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	_, err := fixture.module.ExecuteExact(context.Background(), request)
+	assertReason(t, err, retrievalmodel.ReasonAuthorizationChanged)
+	if reads := fixture.population.readIDs(); len(reads) != 0 {
+		t.Fatalf("revoked segmented candidates were authoritatively scored: %v", reads)
+	}
+}
+
 func TestSegmentedApproximateTraversalExcludesCurrentlyErasedEntity(t *testing.T) {
 	fixture := newIndexedFixture(t)
 	idA, idB := fixture.population.refs[0].EmbeddingID, fixture.population.refs[1].EmbeddingID
@@ -877,6 +922,7 @@ func TestExactOperatorsUseInclusiveThresholdStableTiesAndMaximumEntityAggregatio
 type indexedFixture struct {
 	module       *Module
 	population   *fakePopulationSource
+	controller   *retrievalsecurity.StaticController
 	entityA      retrievalmodel.EntityRef
 	entityB      retrievalmodel.EntityRef
 	definitionID string
@@ -931,7 +977,7 @@ func newIndexedFixture(t *testing.T) indexedFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return indexedFixture{module: module, population: population, entityA: entityA, entityB: entityB, definitionID: definitionID, typeItem: typeItem, index: index, version: version, store: store}
+	return indexedFixture{module: module, population: population, controller: controller, entityA: entityA, entityB: entityB, definitionID: definitionID, typeItem: typeItem, index: index, version: version, store: store}
 }
 
 func (f indexedFixture) request() ExecuteRequest {

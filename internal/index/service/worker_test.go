@@ -443,6 +443,63 @@ func TestBuildWorkerPromotedReplicaRebuildsHNSWWithNewFence(t *testing.T) {
 	}
 }
 
+func TestBuildWorkerPromotedReplicaRebuildsLostSegmentedHNSWWithNewFence(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	version.VectorConfiguration.Dimensions = 4
+	version.VectorConfiguration.PermittedAlgorithms = []indexmodel.Algorithm{indexmodel.AlgorithmHNSW}
+	version.VectorConfiguration.HNSW = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: indexmodel.HNSWDefaultMaximumConnections, ConstructionEffort: indexmodel.HNSWDefaultConstructionEffort}
+	version = version.Normalized()
+	version.StructuralFingerprint, _ = indexmodel.StructuralFingerprint(version)
+	version.ETag, _ = indexmodel.VersionETag(version)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	manager := &fakeBuildManager{versions: []indexmodel.Version{version}}
+	source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: ids}}, changeTarget: 5}
+	root := t.TempDir()
+	store, err := indexstorage.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := NewBuildWorker(BuildWorkerConfig{Enabled: true, HNSWSegmentEntries: 2}, manager, source, newFakeProjectionControl(1), fixedBuildScopes{[]Scope{scope}}, store, newTestScheduler(t))
+	if err := first.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partitionID := indexmodel.StablePartitionID(version.ID, indexmodel.SinglePartitionKey)
+	oldGeneration, ok := store.ActiveGenerationID(version.ID, partitionID)
+	if !ok {
+		t.Fatal("missing initial segmented generation")
+	}
+	initial, err := store.OpenActive(ctx, version.ID, partitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Manifest().Version != indexstorage.SegmentedManifestVersion || len(initial.HNSWReaders()) != 3 {
+		t.Fatalf("initial segmented generation = %+v", initial.Manifest())
+	}
+	_ = initial.Close()
+	if err := os.RemoveAll(filepath.Join(root, "generations", string(oldGeneration))); err != nil {
+		t.Fatal(err)
+	}
+	recoveredStore, err := indexstorage.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.currentIndex = 0
+	promoted := NewBuildWorker(BuildWorkerConfig{Enabled: true, HNSWSegmentEntries: 2}, manager, source, newFakeProjectionControl(2), fixedBuildScopes{[]Scope{scope}}, recoveredStore, newTestScheduler(t))
+	if err := promoted.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := recoveredStore.OpenActive(ctx, version.ID, partitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rebuilt.Close()
+	if rebuilt.Manifest().Header.GenerationID == oldGeneration || rebuilt.Manifest().FencingEpoch != 2 || rebuilt.Manifest().Version != indexstorage.SegmentedManifestVersion || len(rebuilt.HNSWReaders()) != 3 {
+		t.Fatalf("rebuilt segmented generation = %+v readers=%d", rebuilt.Manifest(), len(rebuilt.HNSWReaders()))
+	}
+}
+
 func TestBuildWorkerAdaptivelyReplacesFlatAndHNSWWithHysteresis(t *testing.T) {
 	ctx := context.Background()
 	version := projectionVersion(t)
