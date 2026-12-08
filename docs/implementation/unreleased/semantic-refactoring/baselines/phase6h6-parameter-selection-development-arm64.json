@@ -200,6 +200,17 @@
     "production_default_enabled": false,
     "decision": "retain benchmark-only thresholds until million-vector, AMD64 and recovery gates pass"
   },
+  "lab_evidence": {
+    "scenario_id": "SR-ANN-MATRIX-001",
+    "scenario_status": "passed",
+    "mycel_revision": "5751e8f377b805701df6d1ddbd1d0efa6c1ea91c",
+    "mycel_lab_revision": "a09db6584cf6bd9723d056b2bfca52831d393a59",
+    "source_trees_clean": true,
+    "report_sha256": "f20a4c50926fcbf5d4aafe73fef56f2794fa0a9e1d2e2d493eaa632253bfe779",
+    "contract_sha256": "976cadfe22f5467e6b34a32c4bc47e7d9aece624eba75a58608e660c5b53517a",
+    "redaction_passed": true,
+    "completed_checks": 10
+  },
   "known_limits": {
     "million_vector_finalist_run_complete": false,
     "native_amd64_evidence_complete": false,

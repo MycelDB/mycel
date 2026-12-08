@@ -84,6 +84,17 @@ func TestPhase6H6ParameterSelectionBaseline(t *testing.T) {
 			Result    string `json:"result"`
 			Reason    string `json:"reason"`
 		} `json:"alternative_disposition"`
+		LabEvidence struct {
+			ScenarioID       string `json:"scenario_id"`
+			ScenarioStatus   string `json:"scenario_status"`
+			MycelRevision    string `json:"mycel_revision"`
+			LabRevision      string `json:"mycel_lab_revision"`
+			SourceTreesClean bool   `json:"source_trees_clean"`
+			ReportSHA256     string `json:"report_sha256"`
+			ContractSHA256   string `json:"contract_sha256"`
+			RedactionPassed  bool   `json:"redaction_passed"`
+			CompletedChecks  int    `json:"completed_checks"`
+		} `json:"lab_evidence"`
 		Decision struct {
 			SelectionComplete         bool `json:"tranche_6h6_100k_selection_complete"`
 			CandidateOptInOnly        bool `json:"selected_candidate_is_opt_in_only"`
@@ -126,6 +137,11 @@ func TestPhase6H6ParameterSelectionBaseline(t *testing.T) {
 				t.Fatalf("dataset %s selectivity %s recall=%v", result.DatasetID, selectivity, recall)
 			}
 		}
+	}
+	digest := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	lab := evidence.LabEvidence
+	if lab.ScenarioID != "SR-ANN-MATRIX-001" || lab.ScenarioStatus != "passed" || !objectID.MatchString(lab.MycelRevision) || !objectID.MatchString(lab.LabRevision) || !lab.SourceTreesClean || !digest.MatchString(lab.ReportSHA256) || !digest.MatchString(lab.ContractSHA256) || !lab.RedactionPassed || lab.CompletedChecks != 10 {
+		t.Fatalf("invalid Phase 6H.6 Lab evidence: %+v", lab)
 	}
 	if !evidence.Decision.SelectionComplete || !evidence.Decision.CandidateOptInOnly || evidence.Decision.ProductionDefaultsEnabled || evidence.Decision.Phase6ExitUnblocked {
 		t.Fatalf("invalid Phase 6H.6 decision: %+v", evidence.Decision)

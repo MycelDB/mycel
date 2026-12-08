@@ -522,7 +522,9 @@ Clean-source ARM64 evidence is recorded in
   selected latency evidence comes from clean-source controlled runs; release
   qualification still requires the Tier-3 warm-up, repetitions and provenance.
 
-Exit: achieved for Tier-2 parameter selection. No production default is wired.
+Exit: achieved for Tier-2 parameter selection. `SR-ANN-MATRIX-001` passed ten
+clean-source contract, topology, policy, recall, latency, no-truncation and
+redaction checks against the pinned evidence. No production default is wired.
 Only the selected finalist advances to the million-vector and cross-architecture
 release gates.
 
