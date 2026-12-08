@@ -375,7 +375,7 @@ func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
 	if err := candidate.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if candidate.MinimumSearchEffort != 200 || candidate.MinimumInnerProductSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 10_000 || candidate.MinimumCandidateBudget != 500_000 {
+	if candidate.MinimumSearchEffort != 200 || candidate.MinimumInnerProductSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 {
 		t.Fatalf("candidate ANN runtime policy = %+v", candidate)
 	}
 	if _, err := NewWithANNRuntimePolicy(fixture.module.catalog, fixture.module.generations, fixture.module.population, fixture.module.types, fixture.module.security, nil, nil, &candidate); err == nil {
