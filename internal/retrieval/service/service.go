@@ -59,7 +59,7 @@ func (policy ANNRuntimePolicy) Validate() error {
 func BenchmarkCandidateANNRuntimePolicy() ANNRuntimePolicy {
 	return ANNRuntimePolicy{
 		MinimumSearchEffort: 200, MinimumInnerProductSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort,
-		ExactFilteredCandidateThreshold: 2_048, MinimumCandidateBudget: 500_000,
+		ExactFilteredCandidateThreshold: 10_000, MinimumCandidateBudget: 500_000,
 	}
 }
 

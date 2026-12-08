@@ -162,9 +162,6 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 	efforts := []int{200, 400, 800, 1_600, 3_200, 4_096}
 	recall, latency, candidates := evaluateParameterMatrixSearch(t, index, matrix.candidateBudget, matrix.exactFilteredThreshold, spec, dataset, truth, indexByID, efforts)
 	qualifiedEfforts := qualifiedMatrixEfforts(recall, latency, candidates, contract.MinimumRecallAt10, 50*time.Millisecond)
-	if required := matrixNonNegativeIntEnv(t, annMatrixRequireQualifiedEffortEnv, 0); required != 0 && !containsMatrixEffort(qualifiedEfforts, required) {
-		t.Fatalf("ANN parameter-matrix configuration did not qualify at required effort %d; qualified efforts: %v", required, qualifiedEfforts)
-	}
 	evidence := parameterMatrixEvidence{
 		SchemaVersion: 1, ConfigurationID: parameterMatrixConfigurationID(matrix), DatasetID: spec.ID, DatasetClass: spec.Class,
 		DatasetSHA256: dataset.SHA256, GroundTruthSHA256: groundTruthDigest, SourceRevision: preflight.revision, SourceClean: preflight.clean,
@@ -186,6 +183,9 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("ann_parameter_matrix_evidence=%s", raw)
+	if required := matrixNonNegativeIntEnv(t, annMatrixRequireQualifiedEffortEnv, 0); required != 0 && !containsMatrixEffort(qualifiedEfforts, required) {
+		t.Fatalf("ANN parameter-matrix configuration did not qualify at required effort %d; qualified efforts: %v", required, qualifiedEfforts)
+	}
 }
 
 func resolveParameterMatrixConfiguration(t *testing.T, spec annqual.DatasetSpec) parameterMatrixConfiguration {
