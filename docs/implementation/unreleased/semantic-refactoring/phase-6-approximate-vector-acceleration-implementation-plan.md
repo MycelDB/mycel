@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.5 complete; parameter and release qualification remain blocked on the large-dataset recall gate
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.6 tuning selection complete; release-scale, AMD64 and recovery qualification remain
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -105,12 +105,16 @@ approval-bound.
   Console operability and four clean-source Mycel Lab scenarios are published.
 - Tranche 6H recorded the required ARM64 1,000,000-vector, 768-dimensional run in
   `baselines/phase6-million-vector-arm64-attempt.json`. Latency passed, but
-  recall@10 was `0/50` at effort 200. Corrective tranches 6H.1 through 6H.5 now
+  recall@10 was `0/50` at effort 200. Corrective tranches 6H.1 through 6H.6 now
   provide fixed representative/stress ground truth, standardized diversified
-  construction, bounded atomic segmented generations and bounded concurrent
-  segmented ANN merge with authoritative reranking. Production adaptive defaults
-  and Phase 6 exit approval remain disabled pending the 6H.6 parameter matrix,
-  one-million-vector rerun, AMD64 evidence and 6H.7 recovery qualification.
+  construction, bounded atomic segmented generations, bounded concurrent
+  segmented ANN merge with authoritative reranking, and the completed 100,000 ×
+  768 parameter selection. The selected opt-in candidate uses `M=16`, `M0=32`,
+  `efConstruction=200`, 25,000-entry segments, diversified direct-metric
+  navigation, effort 200 generally and effort 1,600 for inner product under the
+  hard 500,000-candidate ceiling. Production adaptive defaults and Phase 6 exit
+  approval remain disabled pending the one-million-vector finalist rerun, native
+  AMD64 evidence and 6H.7 recovery qualification.
 
 ## Fixed implementation decisions
 

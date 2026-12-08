@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.5 complete; Tranche 6H.6 next
+Status: In progress — Tranches 6H.1 through 6H.6 tuning selection complete; million-vector finalist, native AMD64 and Tranche 6H.7 remain
 
 Prepared: 2026-12-06
 
@@ -487,13 +487,44 @@ policy.
 
 ### 6H.6 Parameter selection and adaptive policy
 
-- Run the 100,000-vector matrix.
-- Select the smallest non-dominated construction/search/segment configurations.
-- Run only finalists at one million vectors.
-- Derive promotion/demotion policy from accepted evidence.
+Implementation state: complete at the 100,000-vector tuning-selection tier.
+Clean-source ARM64 evidence is recorded in
+[`baselines/phase6h6-parameter-selection-development-arm64.json`](baselines/phase6h6-parameter-selection-development-arm64.json).
 
-Exit: no default is wired until the full acceptance matrix and both architecture
-results are reviewed.
+- The selected physical finalist is `M=16`, `M0=32`,
+  `efConstruction=200`, 25,000-entry segments, diversified selection,
+  candidate extension disabled and direct-metric navigation.
+- The selected runtime-policy candidate remains opt-in. It uses effort 200 for
+  general/cosine search, effort 1,600 for inner product, a maximum effort of
+  4,096, the existing hard 500,000-candidate ceiling and current-safe exact
+  enumeration when a compatible HNSW-backed filtered population contains at
+  most 2,048 identities.
+- All selected stress and representative results pass recall@10 0.95, p95 below
+  50 ms and zero truncation at their selected effort. Exact filtered enumeration
+  remains budgeted, security-rechecked and authoritatively rescored; it reports
+  achieved exact only because candidate discovery is complete for that bounded
+  population.
+- `M=32`, `M0=M`, `efConstruction=400`, nearest-only selection, candidate
+  extension, augmented-L2 MIPS and 50,000-entry segments were rejected or
+  dominated. `M=64`, `efConstruction=800` and 100,000-entry segments were
+  stopped early after the lower-cost comparison established resource or quality
+  dominance. The evidence file records every disposition.
+- Qualification-only peak process memory includes the full 100,000-vector
+  source corpus and all open segment readers. It does not replace the accepted
+  daemon construction admission evidence: the one-at-a-time 25,000 × 768 build
+  remains below the unchanged 512 MiB maintenance ceiling.
+- The 25,000/10,000 adaptive hysteresis values remain benchmark candidates. They
+  are not wired into daemon composition because million-vector, native AMD64 and
+  recovery gates remain outstanding.
+- Repeated latency measurements taken while unrelated host media analysis,
+  filesystem indexing and virtualization work consumed CPU were retained as
+  invalid controlled-performance attempts rather than relabeled as passes. The
+  selected latency evidence comes from clean-source controlled runs; release
+  qualification still requires the Tier-3 warm-up, repetitions and provenance.
+
+Exit: achieved for Tier-2 parameter selection. No production default is wired.
+Only the selected finalist advances to the million-vector and cross-architecture
+release gates.
 
 ### 6H.7 Recovery and operational qualification
 
