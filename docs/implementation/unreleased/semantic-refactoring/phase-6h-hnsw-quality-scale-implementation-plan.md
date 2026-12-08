@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.6 tuning selection complete; million-vector finalist, native AMD64 and Tranche 6H.7 remain
+Status: In progress — Tranches 6H.1 through 6H.6 and non-destructive 6H.7 source qualification complete; million-vector, native AMD64 and approved operational qualification remain
 
 Prepared: 2026-12-06
 
@@ -530,15 +530,33 @@ release gates.
 
 ### 6H.7 Recovery and operational qualification
 
-- Reopen and search multi-segment generations after restart.
-- Rebuild after promoted-replica loss.
-- Fence a corrupt segment while leaving the predecessor serving.
-- Prove current revocation and erasure during segmented traversal.
-- Run separately approved destructive Compose/k3d recovery only with
-  `--confirm-destructive`.
+Implementation state: non-destructive source qualification complete. Evidence is
+recorded in
+[`baselines/phase6h7-segmented-recovery-validation.json`](baselines/phase6h7-segmented-recovery-validation.json).
 
-Exit: source and approved operational scenarios pass with exact provenance and
-redaction.
+- Restart reopens and searches every segment of an atomic aggregate. Missing or
+  corrupt segments fence and quarantine the whole aggregate; partial segment
+  serving remains forbidden.
+- A corrupt replacement fails validation before activation, leaves the
+  segmented predecessor serving and preserves that predecessor across restart.
+  Cancelled and crash-incomplete builds leave no serving partial state and are
+  removed or quarantined.
+- A promoted replica rebuilds a lost local segmented generation under a new
+  leadership fence and publishes a distinct complete generation.
+- ANN candidates now recheck authorization revision, security-overlay revision
+  and current entity visibility immediately before each authoritative vector
+  read. Traversal-time revocation or erasure therefore performs zero
+  authoritative vector reads and publishes zero affected results.
+- Adaptive hysteresis, replacement identities, the 512 MiB build fence and
+  physical work outside authoritative apply remain unchanged. Focused race tests
+  pass for HNSW, index storage, index service and retrieval service.
+- `SR-ANN-RECOVERY-001` passed 14 clean-source checks with bounded redacted
+  output and exact source/report/contract/log digests.
+- Separately approved destructive Compose/k3d recovery remains unexecuted and
+  still requires `--confirm-destructive`.
+
+Exit: achieved for non-destructive source qualification. The operational portion
+remains approval-bound and must pass before the Phase 6 exit review.
 
 ## Acceptance gates
 

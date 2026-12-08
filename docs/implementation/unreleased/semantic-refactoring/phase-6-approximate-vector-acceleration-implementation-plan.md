@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.6 tuning selection complete; release-scale, AMD64 and recovery qualification remain
+Status: In progress — Tranches 6A through 6G, corrective tranches 6H.1 through 6H.6 and non-destructive 6H.7 source qualification complete; release-scale, AMD64 and approved operational qualification remain
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -114,7 +114,14 @@ approval-bound.
   navigation, effort 200 generally and effort 1,600 for inner product under the
   hard 500,000-candidate ceiling. Production adaptive defaults and Phase 6 exit
   approval remain disabled pending the one-million-vector finalist rerun, native
-  AMD64 evidence and 6H.7 recovery qualification.
+  AMD64 evidence and separately approved destructive recovery qualification.
+- Tranche 6H.7 non-destructive source qualification is complete: segmented
+  restart/search, missing/corrupt aggregate fencing, rejected-replacement
+  predecessor preservation, promoted-replica rebuild after local loss,
+  cancellation cleanup and race safety pass. Authorization revision,
+  security-overlay revision and current entity visibility are now rechecked
+  immediately before every authoritative ANN candidate read, so traversal-time
+  revocation or erasure performs no affected vector scoring or publication.
 
 ## Fixed implementation decisions
 
