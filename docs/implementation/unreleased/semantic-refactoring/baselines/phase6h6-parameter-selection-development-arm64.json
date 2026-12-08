@@ -59,6 +59,18 @@
     "exact_filtered_enumeration_reports_achieved_exact": true,
     "hard_candidate_ceiling_raised": false
   },
+  "selected_evidence_origin": {
+    "artifact_id": "sr-ann-matrix-001-20261208-002029.350623000",
+    "mycel_revision": "37947a503a65ebb4d32bf6defc4b02972460b8f9",
+    "mycel_lab_revision": "0c2b5be23988919456c86d49e2f3d6cbc9923f08",
+    "source_trees_clean": true,
+    "report_status": "failed_policy_requirement_mismatch",
+    "report_failure": "the original scenario required effort 1600 for the clustered representative dataset even though the metric-specific selected effort is 200; all three bounded evidence logs completed",
+    "report_sha256": "cfabde945b95456cc64abaced5918f3e709b6e85cabd1c4f09e5656f41272fe9",
+    "stress_log_sha256": "7efe83cfa70ec419a1b3ee736366c8573fb82291e82b7546d9ad482b6edc60a4",
+    "manifold_log_sha256": "c4da20f9561e8665b8089be1a95fb4677c44a66e05390c1f9bd4b059c7869187",
+    "clustered_log_sha256": "2c4880c6197d70862b9b10c9d05741c24b411a7f3c7f39901c86ae62e0b4501f"
+  },
   "selected_dataset_results": [
     {
       "dataset_id": "ann-stress-random-ip-100k-768-v1",
