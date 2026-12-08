@@ -20,6 +20,7 @@ import (
 
 type ANNRuntimePolicy struct {
 	MinimumSearchEffort             int
+	MinimumInnerProductSearchEffort int
 	MaximumSearchEffort             int
 	ExactFilteredCandidateThreshold uint64
 	MinimumCandidateBudget          uint64
@@ -40,6 +41,9 @@ func (policy ANNRuntimePolicy) Validate() error {
 	if policy.MinimumSearchEffort < minimumANNSearchEffort || policy.MinimumSearchEffort > policy.MaximumSearchEffort || policy.MaximumSearchEffort > maximumANNSearchEffort {
 		return errors.New("retrieval service: ANN search effort policy is outside accepted bounds")
 	}
+	if policy.MinimumInnerProductSearchEffort != 0 && (policy.MinimumInnerProductSearchEffort < policy.MinimumSearchEffort || policy.MinimumInnerProductSearchEffort > policy.MaximumSearchEffort) {
+		return errors.New("retrieval service: ANN inner-product effort policy is outside accepted bounds")
+	}
 	if policy.ExactFilteredCandidateThreshold > 10_000 {
 		return errors.New("retrieval service: ANN exact-filtered threshold exceeds 10000 candidates")
 	}
@@ -54,9 +58,16 @@ func (policy ANNRuntimePolicy) Validate() error {
 // pass. New() deliberately continues to install the conservative legacy policy.
 func BenchmarkCandidateANNRuntimePolicy() ANNRuntimePolicy {
 	return ANNRuntimePolicy{
-		MinimumSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort,
+		MinimumSearchEffort: 200, MinimumInnerProductSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort,
 		ExactFilteredCandidateThreshold: 2_048, MinimumCandidateBudget: 500_000,
 	}
+}
+
+func (policy ANNRuntimePolicy) minimumSearchEffort(metric indexmodel.Metric) int {
+	if metric == indexmodel.MetricInnerProduct && policy.MinimumInnerProductSearchEffort != 0 {
+		return policy.MinimumInnerProductSearchEffort
+	}
+	return policy.MinimumSearchEffort
 }
 
 type Module struct {

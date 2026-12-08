@@ -76,7 +76,7 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	if target == 0 && totalVectors != 0 {
 		return nil, true, nil
 	}
-	effort := uint64(m.annRuntime.MinimumSearchEffort)
+	effort := uint64(m.annRuntime.minimumSearchEffort(view.Version.VectorConfiguration.Metric))
 	if target > effort {
 		effort = target
 	}

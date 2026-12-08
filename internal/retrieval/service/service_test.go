@@ -375,7 +375,7 @@ func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
 	if err := candidate.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if candidate.MinimumSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 {
+	if candidate.MinimumSearchEffort != 200 || candidate.MinimumInnerProductSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 {
 		t.Fatalf("candidate ANN runtime policy = %+v", candidate)
 	}
 	if _, err := NewWithANNRuntimePolicy(fixture.module.catalog, fixture.module.generations, fixture.module.population, fixture.module.types, fixture.module.security, nil, nil, &candidate); err == nil {
@@ -388,6 +388,8 @@ func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
 	for _, invalid := range []ANNRuntimePolicy{
 		{MinimumSearchEffort: 199, MaximumSearchEffort: 4_096},
 		{MinimumSearchEffort: 1_600, MaximumSearchEffort: 800},
+		{MinimumSearchEffort: 400, MinimumInnerProductSearchEffort: 200, MaximumSearchEffort: 4_096},
+		{MinimumSearchEffort: 200, MinimumInnerProductSearchEffort: 4_097, MaximumSearchEffort: 4_096},
 		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_097},
 		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_096, ExactFilteredCandidateThreshold: 10_001},
 		{MinimumSearchEffort: 200, MaximumSearchEffort: 4_096, MinimumCandidateBudget: 500_001},
