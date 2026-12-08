@@ -288,7 +288,9 @@ func buildParameterMatrixIndex(ctx context.Context, directory string, entries []
 		start := ordinal * matrix.segmentEntries
 		end := minInt(start+matrix.segmentEntries, len(entries))
 		buildStarted := time.Now()
-		graph, err := BuildOwnedContext(ctx, entries[start:end], matrix.configuration)
+		// The qualification runner retains the source population for authoritative
+		// reranking after construction, so it must not transfer vector ownership.
+		graph, err := BuildContext(ctx, entries[start:end], matrix.configuration)
 		buildElapsed += time.Since(buildStarted)
 		if err != nil {
 			index.Close()

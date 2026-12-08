@@ -302,9 +302,22 @@ not release evidence. Record warm and cold behavior, concurrency 1, 8 and 32,
 two minutes of warm-up, ten minutes of measurement and five repetitions where
 the Technical Design Baseline requires them.
 
-The expensive test is never part of ordinary unit CI. It requires an explicit
-qualification flag, a clean source tree, a bounded timeout, sufficient disk and
-memory preflight, and a retained redacted report.
+The expensive test is never part of ordinary unit CI. The selected-finalist
+runner is `TestControlledANNReleaseQualificationEvidence` and requires
+`MYCEL_ANN_RELEASE_QUALIFICATION=1` plus an explicit
+`MYCEL_ANN_RELEASE_ISOLATED_HOST=1` acknowledgement. It accepts only release-scale
+contract datasets and freezes `M=16`, `M0=32`, `efConstruction=200`, 25,000-entry
+segments, diversified direct-metric navigation, the 500,000-candidate ceiling,
+the 2,048 exact-filter threshold and metric-specific effort 200/1,600. The
+runner requires at least 32 GiB memory, 20 GiB free disk, a 12-hour test timeout,
+a clean source tree and one-minute host load no greater than 0.25 per logical
+CPU before dataset generation begins. It performs two minutes of warm-up and ten
+minutes of measurement at concurrency 1, 8 and 32 for five repetitions, retains
+bounded latency samples, records cold recall, build/memory/artifact evidence and
+fails unless every selectivity reaches recall@10 0.95, no search truncates and
+every concurrency-1 repetition remains below 50 ms p95. The historical
+five-query monolithic runner is explicitly diagnostic-only and cannot qualify a
+release.
 
 ### Evidence captured per run
 
