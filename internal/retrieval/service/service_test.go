@@ -375,8 +375,15 @@ func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
 	if err := candidate.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if candidate.MinimumSearchEffort != 200 || candidate.MinimumInnerProductSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 {
+	if candidate.MinimumSearchEffort != 200 || candidate.MinimumInnerProductSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 || candidate.ProgressiveSegmentSearch {
 		t.Fatalf("candidate ANN runtime policy = %+v", candidate)
+	}
+	corrective := CorrectiveANNRuntimePolicy()
+	if err := corrective.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !corrective.ProgressiveSegmentSearch || corrective.MinimumSearchEffort != candidate.MinimumSearchEffort || corrective.MinimumInnerProductSearchEffort != candidate.MinimumInnerProductSearchEffort || corrective.MaximumSearchEffort != candidate.MaximumSearchEffort || corrective.ExactFilteredCandidateThreshold != candidate.ExactFilteredCandidateThreshold || corrective.MinimumCandidateBudget != candidate.MinimumCandidateBudget {
+		t.Fatalf("corrective ANN runtime policy = %+v, finalist = %+v", corrective, candidate)
 	}
 	if _, err := NewWithANNRuntimePolicy(fixture.module.catalog, fixture.module.generations, fixture.module.population, fixture.module.types, fixture.module.security, nil, nil, &candidate); err == nil {
 		t.Fatal("candidate ANN runtime policy accepted the default 50000-candidate execution budget")
@@ -443,6 +450,63 @@ func TestBenchmarkCandidateANNRuntimePolicyUsesCurrentSafeExactFilteredEnumerati
 		if id == idA {
 			t.Fatalf("currently erased embedding %s was scored", idA)
 		}
+	}
+}
+
+func TestProgressiveANNSegmentSelectionIsDeterministicAndScoreOrdered(t *testing.T) {
+	generationA := indexmodel.IndexGenerationID("00000000-0000-0000-0000-000000000001")
+	generationB := indexmodel.IndexGenerationID("00000000-0000-0000-0000-000000000002")
+	jobs := []annSegmentSearchJob{
+		{segment: vectorANNSegment{generationID: generationB, segmentOrdinal: 2}},
+		{segment: vectorANNSegment{generationID: generationA, segmentOrdinal: 3}},
+		{segment: vectorANNSegment{generationID: generationA, segmentOrdinal: 1}},
+		{segment: vectorANNSegment{generationID: generationA, segmentOrdinal: 0}},
+	}
+	outcomes := []annSegmentSearchOutcome{
+		{result: indexhnsw.SearchResult{Candidates: []indexhnsw.Candidate{{ID: uuid.NewString(), Score: 8}}}},
+		{result: indexhnsw.SearchResult{Candidates: []indexhnsw.Candidate{{ID: uuid.NewString(), Score: 10}}}},
+		{result: indexhnsw.SearchResult{Candidates: []indexhnsw.Candidate{{ID: uuid.NewString(), Score: 10}}}},
+		{},
+	}
+	selected := selectProgressiveANNSegments(jobs, outcomes, 3)
+	if len(selected) != 3 || selected[0].segmentOrdinal != 1 || selected[1].segmentOrdinal != 3 || selected[2].generationID != generationB {
+		t.Fatalf("progressive segment selection = %+v", selected)
+	}
+	if selected := selectProgressiveANNSegments(jobs, outcomes[:3], 3); selected != nil {
+		t.Fatalf("mismatched progressive selection = %+v", selected)
+	}
+}
+
+func TestCorrectiveANNRuntimePolicySearchesEverySegmentBeforeBoundedDeepening(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	indexVectors := make(map[string][]byte)
+	for _, reference := range fixture.population.refs {
+		indexVectors[reference.EmbeddingID] = fixture.population.vectors[reference.EmbeddingID]
+	}
+	for index := 0; index < 38; index++ {
+		id := uuid.NewString()
+		entity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKindNode, ID: uuid.NewString()}
+		fixture.population.refs = append(fixture.population.refs, retrievalmodel.EmbeddingReference{
+			EmbeddingID: id, SetID: uuid.NewString(), DefinitionVersionID: fixture.definitionID, Entity: entity, PartitionKey: indexmodel.SinglePartitionKey,
+		})
+		fixture.population.vectors[id] = vectorBytes(t, float64(index+3), 0)
+		indexVectors[id] = fixture.population.vectors[id]
+	}
+	configureFixtureSegmentedHNSW(t, &fixture, 10, indexVectors)
+	policy := CorrectiveANNRuntimePolicy()
+	policy.ExactFilteredCandidateThreshold = 0
+	fixture.module.annRuntime = policy
+	fixture.module.executionBudget = retrievalmodel.HardExecutionBudget()
+	request := fixture.request()
+	request.Limit = 10
+	request.Policy = retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageIndexOnly, Accuracy: retrievalmodel.AccuracyApproximate}
+	result, err := fixture.module.ExecuteExact(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExamined := uint64(len(indexVectors) + maximumProgressiveANNSegments)
+	if result.Evidence.Truncated || result.Statistics.CandidatesExamined != wantExamined || result.Statistics.VectorsScored != uint64(len(indexVectors)) {
+		t.Fatalf("progressive result evidence=%+v statistics=%+v, want examined=%d scored=%d", result.Evidence, result.Statistics, wantExamined, len(indexVectors))
 	}
 }
 

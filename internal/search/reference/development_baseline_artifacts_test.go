@@ -237,6 +237,131 @@ func TestPhase6H7SegmentedRecoveryBaseline(t *testing.T) {
 	}
 }
 
+func TestPhase6H8MillionVectorARM64ReleaseBaseline(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines", "phase6h8-million-vector-release-arm64.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence struct {
+		SchemaVersion       int               `json:"schema_version"`
+		Phase               string            `json:"phase"`
+		QualificationStatus string            `json:"qualification_status"`
+		SourceRevisions     map[string]string `json:"source_revisions"`
+		SourceTreesClean    bool              `json:"source_trees_clean"`
+		Environment         struct {
+			Provider                  string  `json:"provider"`
+			InstanceType              string  `json:"instance_type"`
+			GOOS                      string  `json:"goos"`
+			GOARCH                    string  `json:"goarch"`
+			LogicalCPUs               int     `json:"logical_cpus"`
+			TotalMemoryBytes          uint64  `json:"total_memory_bytes"`
+			PreflightLoadPerCPU       float64 `json:"preflight_load_per_cpu"`
+			IsolatedHostAcknowledged  bool    `json:"isolated_host_acknowledged"`
+			EphemeralResourcesDeleted bool    `json:"ephemeral_resources_deleted"`
+		} `json:"environment"`
+		Dataset struct {
+			ID         string `json:"id"`
+			Population int    `json:"population"`
+			Dimensions int    `json:"dimensions"`
+			Metric     string `json:"metric"`
+			Queries    int    `json:"queries"`
+			ExactTopK  int    `json:"exact_top_k"`
+			DatasetSHA string `json:"dataset_sha256"`
+			GroundSHA  string `json:"ground_truth_sha256"`
+		} `json:"dataset"`
+		Configuration struct {
+			MaximumConnections     int    `json:"maximum_connections"`
+			MaximumBaseConnections int    `json:"maximum_base_connections"`
+			ConstructionEffort     int    `json:"construction_effort"`
+			SegmentEntries         int    `json:"segment_entries"`
+			SegmentCount           int    `json:"segment_count"`
+			SelectionMode          string `json:"neighbor_selection_mode"`
+			CandidateExtension     bool   `json:"candidate_extension"`
+			NavigationMode         string `json:"navigation_mode"`
+			CandidateBudget        uint64 `json:"candidate_budget"`
+			ExactThreshold         int    `json:"exact_filtered_candidate_threshold"`
+			SearchEffort           int    `json:"search_effort"`
+		} `json:"configuration"`
+		Cold struct {
+			Recall    map[string]float64 `json:"recall_at_10_by_selectivity"`
+			P95       int64              `json:"p95_nanoseconds"`
+			Examined  uint64             `json:"candidates_examined"`
+			Truncated int                `json:"truncated_searches"`
+			Searches  int                `json:"searches"`
+		} `json:"cold_results"`
+		Gates struct {
+			MinimumRecall float64 `json:"minimum_recall_at_10"`
+			MaximumP95    int64   `json:"maximum_concurrency_1_p95_nanoseconds"`
+			RecallPassed  bool    `json:"recall_passed"`
+			LatencyPassed bool    `json:"latency_passed"`
+			TruncatePass  bool    `json:"truncation_passed"`
+			Qualified     bool    `json:"qualified"`
+		} `json:"gates"`
+		Diagnosis struct {
+			BudgetPerSegment       uint64 `json:"candidate_budget_per_segment"`
+			AllANNTruncated        bool   `json:"all_non_exact_cold_searches_truncated"`
+			FullEffortPerSegment   bool   `json:"fanout_applied_search_effort_independently_to_every_segment"`
+			CandidateCeilingRaised bool   `json:"hard_candidate_ceiling_raised"`
+			MemoryCeilingRaised    bool   `json:"hard_memory_ceiling_raised"`
+		} `json:"diagnosis"`
+		Evidence struct {
+			LogSHA          string `json:"qualification_log_sha256"`
+			ManifestSHA     string `json:"manifest_sha256"`
+			RedactionPassed bool   `json:"redaction_passed"`
+		} `json:"evidence"`
+		Decision struct {
+			FinalistDisproved   bool     `json:"phase6h6_finalist_disproved_at_release_scale"`
+			ProductionDefaults  bool     `json:"production_adaptive_defaults_enabled"`
+			Phase6ExitUnblocked bool     `json:"phase_6_exit_unblocked"`
+			CandidatePreserved  bool     `json:"candidate_budget_ceiling_preserved"`
+			MemoryPreserved     bool     `json:"memory_ceiling_preserved"`
+			FollowUp            []string `json:"required_follow_up"`
+		} `json:"decision"`
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	objectID := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	digest := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	if evidence.SchemaVersion != 1 || evidence.Phase != "6H.8" || evidence.QualificationStatus != "failed_release_scale_candidate_budget_recall_latency" || !evidence.SourceTreesClean {
+		t.Fatalf("invalid Phase 6H.8 evidence identity: %+v", evidence)
+	}
+	for name, revision := range evidence.SourceRevisions {
+		if name == "" || !objectID.MatchString(revision) {
+			t.Fatalf("invalid Phase 6H.8 revision %q=%q", name, revision)
+		}
+	}
+	environment := evidence.Environment
+	if environment.Provider != "AWS EC2" || environment.InstanceType != "m7g.4xlarge" || environment.GOOS != "linux" || environment.GOARCH != "arm64" || environment.LogicalCPUs != 16 || environment.TotalMemoryBytes < 32<<30 || environment.PreflightLoadPerCPU > 0.25 || !environment.IsolatedHostAcknowledged || !environment.EphemeralResourcesDeleted {
+		t.Fatalf("invalid Phase 6H.8 environment: %+v", environment)
+	}
+	dataset := evidence.Dataset
+	if dataset.ID != "ann-stress-random-ip-1m-768-v1" || dataset.Population != 1000000 || dataset.Dimensions != 768 || dataset.Metric != "INNER_PRODUCT" || dataset.Queries != 100 || dataset.ExactTopK != 100 || !digest.MatchString(dataset.DatasetSHA) || !digest.MatchString(dataset.GroundSHA) {
+		t.Fatalf("invalid Phase 6H.8 dataset: %+v", dataset)
+	}
+	configuration := evidence.Configuration
+	if configuration.MaximumConnections != 16 || configuration.MaximumBaseConnections != 32 || configuration.ConstructionEffort != 200 || configuration.SegmentEntries != 25000 || configuration.SegmentCount != 40 || configuration.SelectionMode != "DIVERSIFIED" || configuration.CandidateExtension || configuration.NavigationMode != "DIRECT_METRIC" || configuration.CandidateBudget != 500000 || configuration.ExactThreshold != 2048 || configuration.SearchEffort != 1600 {
+		t.Fatalf("invalid Phase 6H.8 configuration: %+v", configuration)
+	}
+	if len(evidence.Cold.Recall) != 4 || evidence.Cold.Recall["10000"] != 0.839 || evidence.Cold.Recall["1000"] != 0.816 || evidence.Cold.Recall["100"] != 0.748 || evidence.Cold.Recall["10"] != 1 || evidence.Cold.P95 != 136665399 || evidence.Cold.Examined != 150098300 || evidence.Cold.Truncated != 300 || evidence.Cold.Searches != 400 {
+		t.Fatalf("invalid Phase 6H.8 cold result: %+v", evidence.Cold)
+	}
+	if evidence.Gates.MinimumRecall != 0.95 || evidence.Gates.MaximumP95 != 50000000 || evidence.Gates.RecallPassed || evidence.Gates.LatencyPassed || evidence.Gates.TruncatePass || evidence.Gates.Qualified {
+		t.Fatalf("invalid Phase 6H.8 gate result: %+v", evidence.Gates)
+	}
+	if evidence.Diagnosis.BudgetPerSegment != 12500 || !evidence.Diagnosis.AllANNTruncated || !evidence.Diagnosis.FullEffortPerSegment || evidence.Diagnosis.CandidateCeilingRaised || evidence.Diagnosis.MemoryCeilingRaised {
+		t.Fatalf("invalid Phase 6H.8 diagnosis: %+v", evidence.Diagnosis)
+	}
+	if !digest.MatchString(evidence.Evidence.LogSHA) || !digest.MatchString(evidence.Evidence.ManifestSHA) || !evidence.Evidence.RedactionPassed {
+		t.Fatalf("invalid Phase 6H.8 raw evidence: %+v", evidence.Evidence)
+	}
+	decision := evidence.Decision
+	if !decision.FinalistDisproved || decision.ProductionDefaults || decision.Phase6ExitUnblocked || !decision.CandidatePreserved || !decision.MemoryPreserved || len(decision.FollowUp) < 5 {
+		t.Fatalf("invalid Phase 6H.8 decision: %+v", decision)
+	}
+}
+
 func TestPhase0DevelopmentBaselineArtifacts(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines")
 	reportPath := filepath.Join(root, "phase0-development-arm64.json")

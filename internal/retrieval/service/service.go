@@ -24,6 +24,7 @@ type ANNRuntimePolicy struct {
 	MaximumSearchEffort             int
 	ExactFilteredCandidateThreshold uint64
 	MinimumCandidateBudget          uint64
+	ProgressiveSegmentSearch        bool
 }
 
 func (policy ANNRuntimePolicy) normalized() ANNRuntimePolicy {
@@ -61,6 +62,15 @@ func BenchmarkCandidateANNRuntimePolicy() ANNRuntimePolicy {
 		MinimumSearchEffort: 200, MinimumInnerProductSearchEffort: 1_600, MaximumSearchEffort: maximumANNSearchEffort,
 		ExactFilteredCandidateThreshold: 2_048, MinimumCandidateBudget: 500_000,
 	}
+}
+
+// CorrectiveANNRuntimePolicy retains the disproved finalist's hard ceilings and
+// immutable topology while replacing equal full-effort segment fan-out with a
+// bounded progressive search. It remains qualification-only.
+func CorrectiveANNRuntimePolicy() ANNRuntimePolicy {
+	policy := BenchmarkCandidateANNRuntimePolicy()
+	policy.ProgressiveSegmentSearch = true
+	return policy
 }
 
 func (policy ANNRuntimePolicy) minimumSearchEffort(metric indexmodel.Metric) int {

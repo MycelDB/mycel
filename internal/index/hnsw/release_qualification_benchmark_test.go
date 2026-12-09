@@ -193,6 +193,32 @@ func TestControlledANNReleaseQualificationEvidence(t *testing.T) {
 	effort := selectedReleaseEffort(spec)
 	coldRecall, coldLatency, coldCandidates := evaluateParameterMatrixSearch(t, index, matrix.candidateBudget, matrix.exactFilteredThreshold, spec, dataset, truth, indexByID, []int{effort})
 	qualified := releaseRecallQualified(coldRecall, coldCandidates, contract.MinimumRecallAt10)
+	emitEvidence := func(peaks memoryPeaks, measurements []releaseLoadEvidence, qualified bool) {
+		evidence := releaseQualificationEvidence{
+			SchemaVersion: 1, DatasetID: spec.ID, DatasetClass: spec.Class, DatasetSHA256: dataset.SHA256, GroundTruthSHA256: groundTruthDigest,
+			SourceRevision: preflight.revision, SourceClean: preflight.clean, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(),
+			CPU: preflight.cpu, LogicalCPUs: runtime.NumCPU(), TotalMemoryBytes: preflight.memory, AvailableDiskBytes: preflight.disk,
+			PreflightLoadAverage1: preflight.loadAverage1, PreflightLoadPerCPU: preflight.loadPerCPU, MaximumPreflightLoadRate: annReleaseMaximumLoadRatio, IsolatedHostAcknowledged: true,
+			Population: spec.Population, Dimensions: spec.Dimensions, Metric: spec.Metric,
+			MaximumConnections: matrix.configuration.MaximumConnections, MaximumBaseConnections: matrix.configuration.MaximumBaseConnections(), ConstructionEffort: matrix.configuration.ConstructionEffort,
+			NeighborSelectionMode: string(matrix.configuration.NeighborSelectionMode), CandidateExtension: matrix.configuration.CandidateExtension, NavigationMode: string(matrix.configuration.NavigationMode),
+			SegmentEntries: matrix.segmentEntries, SegmentCount: len(index.readers), CandidateBudget: matrix.candidateBudget, ExactFilteredThreshold: matrix.exactFilteredThreshold, SearchEffort: effort,
+			WarmupNanoseconds: annReleaseWarmupDuration.Nanoseconds(), MeasurementNanoseconds: annReleaseMeasureDuration.Nanoseconds(), Repetitions: annReleaseRepetitions, Concurrencies: append([]int(nil), annReleaseConcurrencies...),
+			BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(), BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc),
+			PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys, ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256,
+			ColdRecall: coldRecall, ColdLatency: coldLatency, ColdCandidates: coldCandidates, Measurements: measurements,
+			MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), Qualified: qualified,
+		}
+		raw, marshalErr := json.Marshal(evidence)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		t.Logf("ann_release_qualification_evidence=%s", raw)
+	}
+	if !qualified {
+		emitEvidence(stopMemory(), nil, false)
+		t.Fatal("ANN release finalist failed cold recall or no-truncation gates; repeated load measurement skipped")
+	}
 	seed, err := annqual.ParseSeed(spec.Seed)
 	if err != nil {
 		t.Fatal(err)
@@ -245,27 +271,7 @@ func TestControlledANNReleaseQualificationEvidence(t *testing.T) {
 			}
 		}
 	}
-	peaks := stopMemory()
-	evidence := releaseQualificationEvidence{
-		SchemaVersion: 1, DatasetID: spec.ID, DatasetClass: spec.Class, DatasetSHA256: dataset.SHA256, GroundTruthSHA256: groundTruthDigest,
-		SourceRevision: preflight.revision, SourceClean: preflight.clean, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(),
-		CPU: preflight.cpu, LogicalCPUs: runtime.NumCPU(), TotalMemoryBytes: preflight.memory, AvailableDiskBytes: preflight.disk,
-		PreflightLoadAverage1: preflight.loadAverage1, PreflightLoadPerCPU: preflight.loadPerCPU, MaximumPreflightLoadRate: annReleaseMaximumLoadRatio, IsolatedHostAcknowledged: true,
-		Population: spec.Population, Dimensions: spec.Dimensions, Metric: spec.Metric,
-		MaximumConnections: matrix.configuration.MaximumConnections, MaximumBaseConnections: matrix.configuration.MaximumBaseConnections(), ConstructionEffort: matrix.configuration.ConstructionEffort,
-		NeighborSelectionMode: string(matrix.configuration.NeighborSelectionMode), CandidateExtension: matrix.configuration.CandidateExtension, NavigationMode: string(matrix.configuration.NavigationMode),
-		SegmentEntries: matrix.segmentEntries, SegmentCount: len(index.readers), CandidateBudget: matrix.candidateBudget, ExactFilteredThreshold: matrix.exactFilteredThreshold, SearchEffort: effort,
-		WarmupNanoseconds: annReleaseWarmupDuration.Nanoseconds(), MeasurementNanoseconds: annReleaseMeasureDuration.Nanoseconds(), Repetitions: annReleaseRepetitions, Concurrencies: append([]int(nil), annReleaseConcurrencies...),
-		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(), BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc),
-		PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys, ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256,
-		ColdRecall: coldRecall, ColdLatency: coldLatency, ColdCandidates: coldCandidates, Measurements: measurements,
-		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), Qualified: qualified,
-	}
-	raw, err := json.Marshal(evidence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("ann_release_qualification_evidence=%s", raw)
+	emitEvidence(stopMemory(), measurements, qualified)
 	if !qualified {
 		t.Fatal("ANN release finalist did not satisfy recall, single-concurrency p95 and no-truncation gates")
 	}

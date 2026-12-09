@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G, corrective tranches 6H.1 through 6H.6 and non-destructive 6H.7 source qualification complete; release-scale, AMD64 and approved operational qualification remain
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist failed the 6H.8 release gate and bounded segmented fan-out correction is in progress before AMD64 and approved operational qualification
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -122,6 +122,16 @@ approval-bound.
   security-overlay revision and current entity visibility are now rechecked
   immediately before every authoritative ANN candidate read, so traversal-time
   revocation or erasure performs no affected vector scoring or publication.
+- Tranche 6H.8 records the clean native ARM64 release-scale result in
+  `baselines/phase6h8-million-vector-release-arm64.json`. The frozen finalist
+  improved unfiltered stress recall to `0.839`, but failed the `0.95` recall,
+  `50 ms` p95 and zero-truncation gates. Equal effort-1,600 fan-out across forty
+  segments divided the unchanged 500,000-candidate ceiling into only 12,500
+  candidates per segment; every non-exact cold search truncated. Production
+  defaults remain disabled while deterministic progressive execution-wide
+  budget allocation, exact-filter threshold requalification and file-backed
+  navigation-cost profiling proceed. The release runner now stops after cold
+  gate failure instead of spending three additional hours on repeated load.
 
 ## Fixed implementation decisions
 

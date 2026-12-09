@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.6 and non-destructive 6H.7 source qualification complete; million-vector, native AMD64 and approved operational qualification remain
+Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist failed the 6H.8 release gate and bounded fan-out correction is in progress before AMD64 and approved operational qualification
 
 Prepared: 2026-12-06
 
@@ -570,6 +570,62 @@ recorded in
 
 Exit: achieved for non-destructive source qualification. The operational portion
 remains approval-bound and must pass before the Phase 6 exit review.
+
+### 6H.8 Million-vector segmented fan-out correction
+
+Implementation state: release-scale failure recorded; bounded corrective work in
+progress. Evidence is recorded in
+[`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json).
+
+The selected 6H.6 finalist ran from clean source on a quiet native ARM64 AWS EC2
+`m7g.4xlarge` host with 16 logical CPUs, 64 GiB memory and an encrypted 200 GiB
+gp3 volume. The one-million-vector random inner-product stress contract used 100
+fixed queries, exact Top-100 ground truth and deterministic 100%, 10%, 1% and
+0.1% selectivities. Construction published forty complete 25,000-entry segments
+and retained the unchanged `M=16`, `M0=32`, `efConstruction=200`, direct
+metric, diversified-selection and 500,000-candidate contracts.
+
+The finalist did not qualify:
+
+- recall@10 was `0.839`, `0.816`, `0.748` and `1.000` by descending
+  selectivity rather than at least `0.95` throughout;
+- cold p95 was `136.665399 ms`, and all five concurrency-one release
+  repetitions remained approximately `137.6–137.8 ms`, above the `50 ms` gate;
+- all 300 non-exact cold searches truncated, while the exact 0.1% path did not;
+- equal fan-out divided the hard execution-wide candidate ceiling into only
+  12,500 candidates per segment and applied effort 1,600 independently to all
+  forty graphs;
+- the build took approximately 5 hours 7 minutes, the immutable aggregate was
+  3,228,606,191 bytes, and the complete test took approximately 8 hours 15
+  minutes.
+
+This result disproves the release-scale suitability of the frozen 6H.6 runtime
+finalist without weakening the physical topology evidence or authoritative score
+semantics. Production adaptive defaults remain disabled. The hard 500,000
+candidate ceiling and both 512 MiB admission ceilings remain unchanged.
+
+Corrective sequencing is:
+
+1. emit complete cold evidence and stop before repeated load measurements when
+   recall or no-truncation gates already fail;
+2. record per-segment candidate, truncation and latency diagnostics under one
+   execution-wide budget;
+3. replace equal full-effort fan-out with deterministic progressive segmented
+   search that gives every segment a bounded initial allowance and spends the
+   remainder only on the strongest internal navigation candidates;
+4. re-evaluate the 10,000-entry exact-filter threshold under clean latency
+   conditions without selecting it in advance;
+5. profile file-backed navigation scoring and reduce its bounded cost without
+   using artifact-local scores publicly or bypassing read-view admission;
+6. rerun the cold million-vector stress gate and execute the three-hour repeated
+   release protocol only after recall, latency and truncation pass.
+
+The release runner now fails fast after a cold recall or truncation failure. A
+larger instance, a raised candidate ceiling, weaker gates or silent segment
+omission are not accepted remediations.
+
+Exit: not achieved. A corrected runtime strategy must pass the cold and repeated
+native ARM64 gates before representative million-vector or AMD64 release runs.
 
 ## Acceptance gates
 

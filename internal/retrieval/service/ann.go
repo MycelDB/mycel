@@ -18,6 +18,7 @@ const (
 	minimumANNResultTarget              = 64
 	annResultOverfetch                  = 8
 	maximumConcurrentANNSegmentSearches = 8
+	maximumProgressiveANNSegments       = 12
 )
 
 type annSegmentSearchJob struct {
@@ -76,12 +77,18 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 	if target == 0 && totalVectors != 0 {
 		return nil, true, nil
 	}
-	effort := uint64(m.annRuntime.minimumSearchEffort(view.Version.VectorConfiguration.Metric))
-	if target > effort {
-		effort = target
+	fullEffort := uint64(m.annRuntime.minimumSearchEffort(view.Version.VectorConfiguration.Metric))
+	if target > fullEffort {
+		fullEffort = target
 	}
-	if effort > uint64(m.annRuntime.MaximumSearchEffort) {
-		effort = uint64(m.annRuntime.MaximumSearchEffort)
+	if fullEffort > uint64(m.annRuntime.MaximumSearchEffort) {
+		fullEffort = uint64(m.annRuntime.MaximumSearchEffort)
+	}
+	effort := fullEffort
+	segments := view.annSegments
+	progressiveInitialPass := m.annRuntime.ProgressiveSegmentSearch && len(segments) > maximumProgressiveANNSegments && fullEffort > uint64(m.annRuntime.MinimumSearchEffort)
+	if progressiveInitialPass {
+		effort = uint64(m.annRuntime.MinimumSearchEffort)
 	}
 
 	reservedExactCandidates := exactCandidateReservation(view)
@@ -97,8 +104,8 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 			break
 		}
 		annBudget := remaining - reservedExactCandidates
-		jobs := make([]annSegmentSearchJob, 0, len(view.annSegments))
-		for _, segment := range view.annSegments {
+		jobs := make([]annSegmentSearchJob, 0, len(segments))
+		for _, segment := range segments {
 			segmentTarget := target
 			if segmentTarget > segment.vectorCount {
 				segmentTarget = segment.vectorCount
@@ -155,6 +162,18 @@ func (m *Module) vectorANNSearch(ctx context.Context, view *VectorReadView, quer
 				candidates[candidate.ID] = retrievalmodel.ScoredCandidate{EmbeddingID: candidate.ID, Score: candidate.Score}
 				view.CandidateGeneration[candidate.ID] = jobs[jobIndex].segment.generationID
 			}
+		}
+		if progressiveInitialPass {
+			if truncated {
+				break
+			}
+			segments = selectProgressiveANNSegments(jobs, outcomes, maximumProgressiveANNSegments)
+			progressiveInitialPass = false
+			effort = fullEffort
+			if len(segments) == 0 {
+				break
+			}
+			continue
 		}
 		if truncated || (!forceMaximumEffort && annEntityCount(candidates, view) >= int(resultLimit)) || effort >= uint64(m.annRuntime.MaximumSearchEffort) || target >= totalVectors {
 			break
@@ -254,6 +273,45 @@ func allocateANNSegmentBudgets(total uint64, count int) []uint64 {
 		}
 	}
 	return budgets
+}
+
+func selectProgressiveANNSegments(jobs []annSegmentSearchJob, outcomes []annSegmentSearchOutcome, maximum int) []vectorANNSegment {
+	if maximum <= 0 || len(jobs) == 0 || len(jobs) != len(outcomes) {
+		return nil
+	}
+	type rankedSegment struct {
+		segment      vectorANNSegment
+		hasCandidate bool
+		bestScore    float64
+	}
+	ranked := make([]rankedSegment, len(jobs))
+	for index := range jobs {
+		ranked[index].segment = jobs[index].segment
+		if len(outcomes[index].result.Candidates) != 0 {
+			ranked[index].hasCandidate = true
+			ranked[index].bestScore = outcomes[index].result.Candidates[0].Score
+		}
+	}
+	sort.Slice(ranked, func(left, right int) bool {
+		if ranked[left].hasCandidate != ranked[right].hasCandidate {
+			return ranked[left].hasCandidate
+		}
+		if ranked[left].bestScore != ranked[right].bestScore {
+			return ranked[left].bestScore > ranked[right].bestScore
+		}
+		if ranked[left].segment.generationID != ranked[right].segment.generationID {
+			return ranked[left].segment.generationID < ranked[right].segment.generationID
+		}
+		return ranked[left].segment.segmentOrdinal < ranked[right].segment.segmentOrdinal
+	})
+	if len(ranked) > maximum {
+		ranked = ranked[:maximum]
+	}
+	segments := make([]vectorANNSegment, len(ranked))
+	for index := range ranked {
+		segments[index] = ranked[index].segment
+	}
+	return segments
 }
 
 func (m *Module) searchANNSegments(ctx context.Context, view *VectorReadView, query []float32, jobs []annSegmentSearchJob) []annSegmentSearchOutcome {
