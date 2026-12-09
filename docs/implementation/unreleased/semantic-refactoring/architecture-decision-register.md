@@ -239,6 +239,23 @@ recall@10 is at least 95%. Warm p95 targets are 20 ms lexical, 50 ms exact vecto
 **Validation.** Grammar/AST goldens, cache key/invalidation/LRU tests, every
 resource boundary, fixed datasets/seeds and reproducible regression reports.
 
+## Phase 6H.8 implementation clarification — logically global navigation
+
+The accepted ADRs permit replica-local projected or quantized navigation data
+when it remains rebuildable and never becomes score authority. Release-scale
+evidence rejected searching identity-ordered physical HNSW segments as isolated
+graphs. The approved feasibility direction therefore treats bounded capture and
+storage segments as physical units beneath one logically global HNSW topology
+with cross-boundary adjacency and one execution-wide frontier.
+
+This is an implementation clarification, not a Technical Design Baseline
+amendment: authoritative Float32 bytes, canonical public scoring, current
+security, exact behavior, hard resource ceilings, corruption fencing and
+qualification gates remain unchanged. Projection dimension, encoding and runtime
+policy are not accepted defaults until the Phase 6H.8A matrix and
+cross-architecture release gates select them. See
+[`phase-6h8-global-navigation-feasibility-plan.md`](phase-6h8-global-navigation-feasibility-plan.md).
+
 ## Approval and change control
 
 All twelve ADRs are accepted through Technical Design Baseline 2.0. A change to

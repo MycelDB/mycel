@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, so structural cross-segment navigation work is required before AMD64 and approved operational qualification
+Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and the 6H.8A logically global navigation feasibility checkpoint is approved before AMD64 and operational qualification
 
 Prepared: 2026-12-06
 
@@ -183,10 +183,13 @@ on both representative and stress datasets.
 
 ### E. Segmented physical HNSW generations
 
-The preferred scale design is one logical physical generation composed of
+The initial scale design was one logical physical generation composed of
 multiple immutable HNSW segments rather than one monolithic million-vector graph.
-Initial tuning candidates are 25,000 and 50,000 entries per segment; 100,000 is a
-comparison point, not an assumed default.
+Initial tuning candidates were 25,000 and 50,000 entries per segment; 100,000 was
+a comparison point, not an assumed default. Release-scale evidence later
+rejected independent segment search. Segment bounds remain useful for capture,
+construction input and file lifecycle, while the approved 6H.8A feasibility
+work adds one logically global topology whose edges may cross those boundaries.
 
 Segmentation requirements:
 
@@ -604,25 +607,11 @@ finalist without weakening the physical topology evidence or authoritative score
 semantics. Production adaptive defaults remain disabled. The hard 500,000
 candidate ceiling and both 512 MiB admission ceilings remain unchanged.
 
-Corrective sequencing is:
-
-1. emit complete cold evidence and stop before repeated load measurements when
-   recall or no-truncation gates already fail;
-2. record per-segment candidate, truncation and latency diagnostics under one
-   execution-wide budget;
-3. replace equal full-effort fan-out with deterministic progressive segmented
-   search that gives every segment a bounded initial allowance and spends the
-   remainder only on the strongest internal navigation candidates;
-4. re-evaluate the 10,000-entry exact-filter threshold under clean latency
-   conditions without selecting it in advance;
-5. profile file-backed navigation scoring and reduce its bounded cost without
-   using artifact-local scores publicly or bypassing read-view admission;
-6. rerun the cold million-vector stress gate and execute the three-hour repeated
-   release protocol only after recall, latency and truncation pass.
-
-The release runner now fails fast after a cold recall or truncation failure. A
-larger instance, a raised candidate ceiling, weaker gates or silent segment
-omission are not accepted remediations.
+The first corrective sequence completed fail-fast evidence, per-segment
+instrumentation, progressive fan-out, 10,000-entry exact-threshold
+requalification and bounded mapped-navigation profiling. It did not produce a
+release candidate. A larger instance, a raised candidate ceiling, weaker gates
+or silent segment omission remain rejected remediations.
 
 File-backed navigation now attempts a read-only mapping of the immutable vector
 section for each search. One process-wide 512 MiB admission bound limits active
@@ -654,14 +643,16 @@ strategy passed recall or latency:
   silent budget exhaustion.
 
 Independent-segment score routing is therefore rejected as the release
-correction. The next design must add structural cross-segment navigation so the
-query can traverse a coherent global search topology rather than choosing
-segments from shallow local results. Any overlay remains replica-local,
-checksummed, atomically fenced with the segment aggregate, bounded by existing
-admission and navigation-only until authoritative Float32 reranking.
+correction. The approved next checkpoint is
+[`phase-6h8-global-navigation-feasibility-plan.md`](phase-6h8-global-navigation-feasibility-plan.md): one logically global HNSW topology, compact deterministic navigation
+representations, bounded physical capture/build units and one execution-wide
+frontier. The topology and any projected or quantized navigation values remain
+replica-local, checksummed, atomically fenced, admission-bounded and
+navigation-only until authoritative Float32 reranking.
 
-Exit: not achieved. No repeated release test is authorized until structural
-cross-segment navigation passes the cold native ARM64 stress gate.
+Exit: not achieved. The 100,000-vector global-navigation matrix must first select
+or reject a bounded candidate. No repeated release test is authorized until a
+selected candidate passes the cold native ARM64 stress gate.
 
 ## Acceptance gates
 

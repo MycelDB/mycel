@@ -1,10 +1,10 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, requiring structural cross-segment navigation before AMD64 and approved operational qualification
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and the 6H.8A logically global navigation feasibility checkpoint is approved before AMD64 and operational qualification
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
-Corrective tranche: [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
+Corrective tranches: [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md) and [`phase-6h8-global-navigation-feasibility-plan.md`](phase-6h8-global-navigation-feasibility-plan.md)
 
 ## Outcome and boundaries
 
@@ -137,8 +137,10 @@ approval-bound.
   additional hours on repeated load. A subsequent seven-strategy progressive
   fan-out diagnostic eliminated truncation but achieved at best `0.684`
   unfiltered recall and `89.199472 ms` p95 in separate strategies. Independent
-  segment score routing is rejected; the next correction must provide a
-  checksummed bounded cross-segment navigation topology.
+  segment score routing is rejected. The approved 6H.8A feasibility design uses
+  one logically global HNSW topology with compact deterministic navigation
+  representations, bounded physical capture/build units and one execution-wide
+  frontier; no projection dimension or encoding is preselected.
 
 ## Fixed implementation decisions
 
