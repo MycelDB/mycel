@@ -75,6 +75,8 @@ type parameterMatrixEvidence struct {
 	PeakSystemMemoryBytes    uint64                    `json:"peak_system_memory_bytes"`
 	ArtifactBytes            uint64                    `json:"artifact_bytes"`
 	ArtifactSHA256           string                    `json:"artifact_sha256"`
+	VectorSectionBytes       uint64                    `json:"vector_section_bytes"`
+	MaximumMappedSearchBytes uint64                    `json:"maximum_mapped_search_bytes"`
 	NavigationMinimum        float64                   `json:"navigation_normalization_minimum"`
 	NavigationMaximum        float64                   `json:"navigation_normalization_maximum"`
 	Recall                   []tuningRecallEvidence    `json:"recall"`
@@ -174,7 +176,7 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 		ExactFilteredThreshold: matrix.exactFilteredThreshold, ExactFallbackFilters: exactFallbackSelectivities(spec, matrix.exactFilteredThreshold),
 		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(),
 		BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc), PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys,
-		ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, NavigationMinimum: index.normMin, NavigationMaximum: index.normMax,
+		ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, VectorSectionBytes: index.VectorSectionBytes(), MaximumMappedSearchBytes: MaximumMappedVectorSearchBytes, NavigationMinimum: index.normMin, NavigationMaximum: index.normMax,
 		Recall: recall, SearchLatency: latency, CandidatesExamined: candidates, QualifiedEfforts: qualifiedEfforts,
 		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond),
 	}
@@ -335,6 +337,19 @@ func buildParameterMatrixIndex(ctx context.Context, directory string, entries []
 	}
 	index.artifact = Metadata{Bytes: artifactBytes, SHA256: hex.EncodeToString(artifactHasher.Sum(nil))}
 	return index, buildElapsed, writeElapsed, openElapsed, nil
+}
+
+func (index *parameterMatrixIndex) VectorSectionBytes() uint64 {
+	if index == nil {
+		return 0
+	}
+	var total uint64
+	for _, reader := range index.readers {
+		if reader != nil {
+			total += reader.VectorSectionBytes()
+		}
+	}
+	return total
 }
 
 func (index *parameterMatrixIndex) Close() error {

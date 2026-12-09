@@ -98,12 +98,13 @@ type Metadata struct {
 }
 
 type Reader struct {
-	mu            sync.RWMutex
-	file          *os.File
-	header        Header
-	nodes         []persistedNode
-	vectorsOffset int64
-	vectorBytes   int
+	mu                 sync.RWMutex
+	file               *os.File
+	header             Header
+	nodes              []persistedNode
+	vectorsOffset      int64
+	vectorBytes        int
+	vectorSectionBytes uint64
 }
 
 type persistedNode struct {
@@ -368,8 +369,30 @@ func (r *Reader) SearchContext(ctx context.Context, query []float32, options Sea
 	if r.file == nil {
 		return SearchResult{}, errors.New("hnsw: reader is closed")
 	}
-	source := &fileSearchSource{reader: r, raw: make([]byte, r.vectorBytes)}
+	source := &fileSearchSource{reader: r}
+	release, admitted := vectorSearchMappingAdmission.tryAcquire(r.vectorSectionBytes)
+	if admitted && r.vectorSectionBytes <= uint64(^uint(0)>>1) {
+		mapped, unmap, mapErr := mapReadOnly(r.file, r.vectorsOffset, int(r.vectorSectionBytes))
+		if mapErr == nil && len(mapped) != 0 {
+			source.mapped = mapped
+			result, searchErr := search(ctx, source, query, options)
+			unmapErr := unmap()
+			release()
+			return result, errors.Join(searchErr, unmapErr)
+		}
+	}
+	release()
+	source.raw = make([]byte, r.vectorBytes)
 	return search(ctx, source, query, options)
+}
+
+func (r *Reader) VectorSectionBytes() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.vectorSectionBytes
 }
 
 func (r *Reader) Close() error {
@@ -590,7 +613,7 @@ func validateOpenFile(ctx context.Context, file *os.File) (*Reader, Metadata, er
 	if _, err := io.Copy(whole, contextReader{ctx: ctx, reader: io.NewSectionReader(file, 0, info.Size())}); err != nil {
 		return nil, Metadata{}, err
 	}
-	return &Reader{file: file, header: header, nodes: nodes, vectorsOffset: vectorsOffset, vectorBytes: int(header.Dimensions) * 4}, Metadata{
+	return &Reader{file: file, header: header, nodes: nodes, vectorsOffset: vectorsOffset, vectorBytes: int(header.Dimensions) * 4, vectorSectionBytes: vectorsLength}, Metadata{
 		Bytes: uint64(info.Size()), SHA256: hex.EncodeToString(whole.Sum(nil)), HeaderSHA256: hex.EncodeToString(headerDigest[:]),
 		IDsSHA256: hex.EncodeToString(idsDigest[:]), VectorsSHA256: hex.EncodeToString(vectorsDigest[:]), GraphSHA256: hex.EncodeToString(graphDigest[:]),
 	}, nil
@@ -857,6 +880,7 @@ func validateTopology(nodes []persistedNode, header Header) error {
 type fileSearchSource struct {
 	reader *Reader
 	raw    []byte
+	mapped []byte
 }
 
 func (source *fileSearchSource) searchConfiguration() Configuration {
@@ -883,7 +907,12 @@ func (source *fileSearchSource) searchScore(query []float32, index uint32, budge
 		}
 		budget.examined++
 	}
-	offset := source.reader.vectorsOffset + int64(index)*int64(source.reader.vectorBytes)
+	vectorOffset := uint64(index) * uint64(source.reader.vectorBytes)
+	if len(source.mapped) != 0 {
+		start := int(vectorOffset)
+		return encodedVectorScore(source.reader.header.Metric, query, source.mapped[start:start+source.reader.vectorBytes]), nil
+	}
+	offset := source.reader.vectorsOffset + int64(vectorOffset)
 	if _, err := source.reader.file.ReadAt(source.raw, offset); err != nil {
 		return 0, err
 	}

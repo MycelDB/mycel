@@ -624,6 +624,16 @@ The release runner now fails fast after a cold recall or truncation failure. A
 larger instance, a raised candidate ceiling, weaker gates or silent segment
 omission are not accepted remediations.
 
+File-backed navigation now attempts a read-only mapping of the immutable vector
+section for each search. One process-wide 512 MiB admission bound limits active
+mapped vector sections; searches that cannot obtain mapping admission immediately
+retain the existing `ReadAt` path rather than waiting, exceeding the ceiling or
+losing cancellation responsiveness. Mapping never changes artifact-local scores
+into public score authority. A development-only 2,000 × 768 comparison on Apple
+ARM64 measured approximately `1.59–1.61 ms/op` for bounded mapped search versus
+`2.24–2.27 ms/op` for `ReadAt`; this is directional profiling evidence, not a
+release latency claim.
+
 Exit: not achieved. A corrected runtime strategy must pass the cold and repeated
 native ARM64 gates before representative million-vector or AMD64 release runs.
 

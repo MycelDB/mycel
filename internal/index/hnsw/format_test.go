@@ -42,6 +42,9 @@ func TestFormatRoundTripAndFileBackedSearch(t *testing.T) {
 	if written != opened || reader.Count() != graph.Count() {
 		t.Fatalf("metadata/count mismatch: written=%+v opened=%+v count=%d", written, opened, reader.Count())
 	}
+	if got, want := reader.VectorSectionBytes(), graph.Count()*24*4; got != want {
+		t.Fatalf("vector section bytes = %d, want %d", got, want)
+	}
 	gotHeader := reader.Header()
 	if gotHeader.Version != FormatVersion || gotHeader.Algorithm != indexmodel.AlgorithmHNSW || gotHeader.Dimensions != 24 || gotHeader.EntryCount != graph.Count() || gotHeader.MaximumConnections != DefaultMaximumConnections || gotHeader.MaximumBaseConnections != DefaultMaximumConnections*2 || gotHeader.ConstructionEffort != DefaultConstructionEffort || gotHeader.NavigationMode != NavigationModeDirectMetric || gotHeader.NavigationNormalization != 0 || gotHeader.NeighborSelectionMode != NeighborSelectionDiversified || gotHeader.CandidateExtension || gotHeader.SegmentCount != 1 || gotHeader.SegmentOrdinal != 0 || gotHeader.SegmentID != StableSegmentID(gotHeader.GenerationID, 0, 1) {
 		t.Fatalf("header = %+v", gotHeader)
@@ -64,6 +67,27 @@ func TestFormatRoundTripAndFileBackedSearch(t *testing.T) {
 	}
 	if _, err := reader.Search(query, options); err == nil {
 		t.Fatal("Search() accepted a closed reader")
+	}
+}
+
+func TestMappedVectorAdmissionBoundsAndFallsBackWithoutBlocking(t *testing.T) {
+	var admission mappedVectorAdmission
+	release, admitted := admission.tryAcquire(MaximumMappedVectorSearchBytes)
+	if !admitted {
+		t.Fatal("full mapped-vector admission was rejected")
+	}
+	if _, admitted := admission.tryAcquire(1); admitted {
+		t.Fatal("mapped-vector admission exceeded its ceiling")
+	}
+	release()
+	release()
+	releaseSmall, admitted := admission.tryAcquire(1)
+	if !admitted {
+		t.Fatal("released mapped-vector admission remained unavailable")
+	}
+	releaseSmall()
+	if _, admitted := admission.tryAcquire(MaximumMappedVectorSearchBytes + 1); admitted {
+		t.Fatal("oversized mapped-vector admission was accepted")
 	}
 }
 

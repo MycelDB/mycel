@@ -50,30 +50,32 @@ type releaseCorrectiveResult struct {
 }
 
 type releaseCorrectiveEvidence struct {
-	SchemaVersion         int                       `json:"schema_version"`
-	DatasetID             string                    `json:"dataset_id"`
-	DatasetSHA256         string                    `json:"dataset_sha256"`
-	GroundTruthSHA256     string                    `json:"ground_truth_sha256"`
-	SourceRevision        string                    `json:"source_revision"`
-	SourceClean           bool                      `json:"source_clean"`
-	GOOS                  string                    `json:"goos"`
-	GOARCH                string                    `json:"goarch"`
-	GoVersion             string                    `json:"go_version"`
-	LogicalCPUs           int                       `json:"logical_cpus"`
-	Population            int                       `json:"population"`
-	Dimensions            int                       `json:"dimensions"`
-	Metric                string                    `json:"metric"`
-	SegmentEntries        int                       `json:"segment_entries"`
-	SegmentCount          int                       `json:"segment_count"`
-	CandidateBudget       uint64                    `json:"candidate_budget"`
-	BuildNanoseconds      int64                     `json:"build_nanoseconds"`
-	WriteNanoseconds      int64                     `json:"write_nanoseconds"`
-	OpenNanoseconds       int64                     `json:"open_nanoseconds"`
-	ArtifactBytes         uint64                    `json:"artifact_bytes"`
-	ArtifactSHA256        string                    `json:"artifact_sha256"`
-	MinimumRecallAt10     float64                   `json:"minimum_recall_at_10"`
-	MaximumP95Nanoseconds int64                     `json:"maximum_p95_nanoseconds"`
-	Results               []releaseCorrectiveResult `json:"results"`
+	SchemaVersion            int                       `json:"schema_version"`
+	DatasetID                string                    `json:"dataset_id"`
+	DatasetSHA256            string                    `json:"dataset_sha256"`
+	GroundTruthSHA256        string                    `json:"ground_truth_sha256"`
+	SourceRevision           string                    `json:"source_revision"`
+	SourceClean              bool                      `json:"source_clean"`
+	GOOS                     string                    `json:"goos"`
+	GOARCH                   string                    `json:"goarch"`
+	GoVersion                string                    `json:"go_version"`
+	LogicalCPUs              int                       `json:"logical_cpus"`
+	Population               int                       `json:"population"`
+	Dimensions               int                       `json:"dimensions"`
+	Metric                   string                    `json:"metric"`
+	SegmentEntries           int                       `json:"segment_entries"`
+	SegmentCount             int                       `json:"segment_count"`
+	CandidateBudget          uint64                    `json:"candidate_budget"`
+	BuildNanoseconds         int64                     `json:"build_nanoseconds"`
+	WriteNanoseconds         int64                     `json:"write_nanoseconds"`
+	OpenNanoseconds          int64                     `json:"open_nanoseconds"`
+	ArtifactBytes            uint64                    `json:"artifact_bytes"`
+	ArtifactSHA256           string                    `json:"artifact_sha256"`
+	VectorSectionBytes       uint64                    `json:"vector_section_bytes"`
+	MaximumMappedSearchBytes uint64                    `json:"maximum_mapped_search_bytes"`
+	MinimumRecallAt10        float64                   `json:"minimum_recall_at_10"`
+	MaximumP95Nanoseconds    int64                     `json:"maximum_p95_nanoseconds"`
+	Results                  []releaseCorrectiveResult `json:"results"`
 }
 
 type correctiveSegmentPassOutcome struct {
@@ -176,10 +178,13 @@ func TestControlledANNReleaseCorrectiveDiagnostic(t *testing.T) {
 	defer index.Close()
 
 	strategies := []releaseCorrectiveStrategy{
-		{ID: "progressive-8-xf2048", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 8, ExactFilteredThreshold: 2_048},
-		{ID: "progressive-12-xf2048", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 12, ExactFilteredThreshold: 2_048},
-		{ID: "progressive-8-xf10000", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 8, ExactFilteredThreshold: 10_000},
-		{ID: "progressive-12-xf10000", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 12, ExactFilteredThreshold: 10_000},
+		{ID: "progressive-p200-d12-xf2048", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 12, ExactFilteredThreshold: 2_048},
+		{ID: "progressive-p64-d8-xf10000", InitialEffort: 64, DeepEffort: 1_600, MaximumDeepenedSegments: 8, ExactFilteredThreshold: 10_000},
+		{ID: "progressive-p64-d12-xf10000", InitialEffort: 64, DeepEffort: 1_600, MaximumDeepenedSegments: 12, ExactFilteredThreshold: 10_000},
+		{ID: "progressive-p128-d8-xf10000", InitialEffort: 128, DeepEffort: 1_600, MaximumDeepenedSegments: 8, ExactFilteredThreshold: 10_000},
+		{ID: "progressive-p128-d12-xf10000", InitialEffort: 128, DeepEffort: 1_600, MaximumDeepenedSegments: 12, ExactFilteredThreshold: 10_000},
+		{ID: "progressive-p200-d8-xf10000", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 8, ExactFilteredThreshold: 10_000},
+		{ID: "progressive-p200-d12-xf10000", InitialEffort: 200, DeepEffort: 1_600, MaximumDeepenedSegments: 12, ExactFilteredThreshold: 10_000},
 	}
 	results := make([]releaseCorrectiveResult, 0, len(strategies))
 	qualified := false
@@ -192,7 +197,7 @@ func TestControlledANNReleaseCorrectiveDiagnostic(t *testing.T) {
 		SchemaVersion: 1, DatasetID: spec.ID, DatasetSHA256: dataset.SHA256, GroundTruthSHA256: groundTruthDigest,
 		SourceRevision: preflight.revision, SourceClean: preflight.clean, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), LogicalCPUs: runtime.NumCPU(),
 		Population: spec.Population, Dimensions: spec.Dimensions, Metric: spec.Metric, SegmentEntries: matrix.segmentEntries, SegmentCount: len(index.readers), CandidateBudget: matrix.candidateBudget,
-		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(), ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256,
+		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(), ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, VectorSectionBytes: index.VectorSectionBytes(), MaximumMappedSearchBytes: MaximumMappedVectorSearchBytes,
 		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), Results: results,
 	}
 	raw, err := json.Marshal(evidence)

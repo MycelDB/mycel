@@ -83,6 +83,8 @@ type releaseQualificationEvidence struct {
 	PeakSystemMemoryBytes    uint64                    `json:"peak_system_memory_bytes"`
 	ArtifactBytes            uint64                    `json:"artifact_bytes"`
 	ArtifactSHA256           string                    `json:"artifact_sha256"`
+	VectorSectionBytes       uint64                    `json:"vector_section_bytes"`
+	MaximumMappedSearchBytes uint64                    `json:"maximum_mapped_search_bytes"`
 	ColdRecall               []tuningRecallEvidence    `json:"cold_recall"`
 	ColdLatency              []tuningLatencyEvidence   `json:"cold_latency"`
 	ColdCandidates           []tuningCandidateEvidence `json:"cold_candidates"`
@@ -205,7 +207,7 @@ func TestControlledANNReleaseQualificationEvidence(t *testing.T) {
 			SegmentEntries: matrix.segmentEntries, SegmentCount: len(index.readers), CandidateBudget: matrix.candidateBudget, ExactFilteredThreshold: matrix.exactFilteredThreshold, SearchEffort: effort,
 			WarmupNanoseconds: annReleaseWarmupDuration.Nanoseconds(), MeasurementNanoseconds: annReleaseMeasureDuration.Nanoseconds(), Repetitions: annReleaseRepetitions, Concurrencies: append([]int(nil), annReleaseConcurrencies...),
 			BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(), BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc),
-			PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys, ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256,
+			PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys, ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, VectorSectionBytes: index.VectorSectionBytes(), MaximumMappedSearchBytes: MaximumMappedVectorSearchBytes,
 			ColdRecall: coldRecall, ColdLatency: coldLatency, ColdCandidates: coldCandidates, Measurements: measurements,
 			MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), Qualified: qualified,
 		}

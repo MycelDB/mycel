@@ -130,8 +130,11 @@ approval-bound.
   candidates per segment; every non-exact cold search truncated. Production
   defaults remain disabled while deterministic progressive execution-wide
   budget allocation, exact-filter threshold requalification and file-backed
-  navigation-cost profiling proceed. The release runner now stops after cold
-  gate failure instead of spending three additional hours on repeated load.
+  navigation-cost reduction proceed. Immutable vector sections now use
+  search-duration read-only mapping under a process-wide 512 MiB admission
+  bound, with immediate `ReadAt` fallback when mapping admission is unavailable.
+  The release runner now stops after cold gate failure instead of spending three
+  additional hours on repeated load.
 
 ## Fixed implementation decisions
 
