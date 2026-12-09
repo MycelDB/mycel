@@ -641,8 +641,9 @@ combinations of probe effort 64/128/200, deepening 8/12 segments and exact-filte
 thresholds 2,048/10,000. Progressive execution eliminated all truncation, but no
 strategy passed recall or latency:
 
-- the best-recall strategy deepened twelve segments after effort-200 probes and
-  reached only `0.684 / 0.633 / 0.625 / 1.000` recall;
+- the two best-recall strategies deepened twelve segments after effort-200
+  probes and reached only `0.684 / 0.633 / 0.625 / 1.000` recall; thresholds
+  2,048 and 10,000 produced identical results;
 - the best-latency strategy used effort-64 probes and eight deepened segments,
   but still recorded `89.199472 ms` p95 with recall only
   `0.399 / 0.383 / 0.363 / 1.000`;

@@ -418,14 +418,14 @@ func TestPhase6H8ProgressiveFanoutDiagnosticBaseline(t *testing.T) {
 			AnyQualified  bool    `json:"any_strategy_qualified"`
 		} `json:"gates"`
 		Diagnosis struct {
-			TruncationEliminated bool    `json:"progressive_fanout_eliminated_budget_truncation"`
-			RecallPreserved      bool    `json:"progressive_fanout_preserved_release_recall"`
-			BestRecallStrategy   string  `json:"best_recall_strategy"`
-			BestRecall           float64 `json:"best_unfiltered_recall_at_10"`
-			BestLatencyStrategy  string  `json:"best_latency_strategy"`
-			BestP95              int64   `json:"best_p95_nanoseconds"`
-			ExactThresholdMissed bool    `json:"one_percent_population_exceeded_10000_exact_threshold"`
-			RoutingRejected      bool    `json:"independent_segment_score_routing_rejected"`
+			TruncationEliminated bool     `json:"progressive_fanout_eliminated_budget_truncation"`
+			RecallPreserved      bool     `json:"progressive_fanout_preserved_release_recall"`
+			BestRecallStrategies []string `json:"best_recall_strategy_ids"`
+			BestRecall           float64  `json:"best_unfiltered_recall_at_10"`
+			BestLatencyStrategy  string   `json:"best_latency_strategy"`
+			BestP95              int64    `json:"best_p95_nanoseconds"`
+			ExactThresholdMissed bool     `json:"one_percent_population_exceeded_10000_exact_threshold"`
+			RoutingRejected      bool     `json:"independent_segment_score_routing_rejected"`
 		} `json:"diagnosis"`
 		Evidence struct {
 			LogSHA          string `json:"qualification_log_sha256"`
@@ -488,7 +488,7 @@ func TestPhase6H8ProgressiveFanoutDiagnosticBaseline(t *testing.T) {
 	if evidence.Gates.MinimumRecall != 0.95 || evidence.Gates.MaximumP95 != 50000000 || evidence.Gates.RecallPassed || evidence.Gates.LatencyPassed || !evidence.Gates.NoTruncation || evidence.Gates.AnyQualified {
 		t.Fatalf("invalid progressive diagnostic gates: %+v", evidence.Gates)
 	}
-	if !evidence.Diagnosis.TruncationEliminated || evidence.Diagnosis.RecallPreserved || evidence.Diagnosis.BestRecallStrategy != "progressive-p200-d12-xf10000" || evidence.Diagnosis.BestRecall != bestRecall || evidence.Diagnosis.BestLatencyStrategy != "progressive-p64-d8-xf10000" || evidence.Diagnosis.BestP95 != bestP95 || !evidence.Diagnosis.ExactThresholdMissed || !evidence.Diagnosis.RoutingRejected {
+	if !evidence.Diagnosis.TruncationEliminated || evidence.Diagnosis.RecallPreserved || len(evidence.Diagnosis.BestRecallStrategies) != 2 || evidence.Diagnosis.BestRecallStrategies[0] != "progressive-p200-d12-xf2048" || evidence.Diagnosis.BestRecallStrategies[1] != "progressive-p200-d12-xf10000" || evidence.Diagnosis.BestRecall != bestRecall || evidence.Diagnosis.BestLatencyStrategy != "progressive-p64-d8-xf10000" || evidence.Diagnosis.BestP95 != bestP95 || !evidence.Diagnosis.ExactThresholdMissed || !evidence.Diagnosis.RoutingRejected {
 		t.Fatalf("invalid progressive diagnostic diagnosis: %+v bestRecall=%v bestP95=%d", evidence.Diagnosis, bestRecall, bestP95)
 	}
 	if !digest.MatchString(evidence.Evidence.LogSHA) || !digest.MatchString(evidence.Evidence.ManifestSHA) || !evidence.Evidence.RedactionPassed || !evidence.Evidence.OutputBounded {

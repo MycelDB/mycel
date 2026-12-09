@@ -158,7 +158,10 @@
   "diagnosis": {
     "progressive_fanout_eliminated_budget_truncation": true,
     "progressive_fanout_preserved_release_recall": false,
-    "best_recall_strategy": "progressive-p200-d12-xf10000",
+    "best_recall_strategy_ids": [
+      "progressive-p200-d12-xf2048",
+      "progressive-p200-d12-xf10000"
+    ],
     "best_unfiltered_recall_at_10": 0.684,
     "best_latency_strategy": "progressive-p64-d8-xf10000",
     "best_p95_nanoseconds": 89199472,
