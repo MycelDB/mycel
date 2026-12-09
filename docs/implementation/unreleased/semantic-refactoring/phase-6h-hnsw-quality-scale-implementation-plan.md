@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist failed the 6H.8 release gate and bounded fan-out correction is in progress before AMD64 and approved operational qualification
+Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, so structural cross-segment navigation work is required before AMD64 and approved operational qualification
 
 Prepared: 2026-12-06
 
@@ -634,8 +634,33 @@ ARM64 measured approximately `1.59–1.61 ms/op` for bounded mapped search versu
 `2.24–2.27 ms/op` for `ReadAt`; this is directional profiling evidence, not a
 release latency claim.
 
-Exit: not achieved. A corrected runtime strategy must pass the cold and repeated
-native ARM64 gates before representative million-vector or AMD64 release runs.
+A second clean native ARM64 diagnostic is recorded in
+[`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json).
+It built the million-vector aggregate once and evaluated seven deterministic
+combinations of probe effort 64/128/200, deepening 8/12 segments and exact-filter
+thresholds 2,048/10,000. Progressive execution eliminated all truncation, but no
+strategy passed recall or latency:
+
+- the best-recall strategy deepened twelve segments after effort-200 probes and
+  reached only `0.684 / 0.633 / 0.625 / 1.000` recall;
+- the best-latency strategy used effort-64 probes and eight deepened segments,
+  but still recorded `89.199472 ms` p95 with recall only
+  `0.399 / 0.383 / 0.363 / 1.000`;
+- the deterministic 1% population exceeded 10,000 candidates, so the maximum
+  accepted exact-filter threshold did not convert that filter to exact;
+- all seven strategies preserved the 500,000-candidate ceiling and recorded zero
+  truncation, proving that the remaining failure is quality/latency rather than
+  silent budget exhaustion.
+
+Independent-segment score routing is therefore rejected as the release
+correction. The next design must add structural cross-segment navigation so the
+query can traverse a coherent global search topology rather than choosing
+segments from shallow local results. Any overlay remains replica-local,
+checksummed, atomically fenced with the segment aggregate, bounded by existing
+admission and navigation-only until authoritative Float32 reranking.
+
+Exit: not achieved. No repeated release test is authorized until structural
+cross-segment navigation passes the cold native ARM64 stress gate.
 
 ## Acceptance gates
 

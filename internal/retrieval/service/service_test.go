@@ -378,12 +378,12 @@ func TestBenchmarkCandidateANNRuntimePolicyRemainsOptIn(t *testing.T) {
 	if candidate.MinimumSearchEffort != 200 || candidate.MinimumInnerProductSearchEffort != 1_600 || candidate.MaximumSearchEffort != 4_096 || candidate.ExactFilteredCandidateThreshold != 2_048 || candidate.MinimumCandidateBudget != 500_000 || candidate.ProgressiveSegmentSearch {
 		t.Fatalf("candidate ANN runtime policy = %+v", candidate)
 	}
-	corrective := CorrectiveANNRuntimePolicy()
-	if err := corrective.Validate(); err != nil {
+	diagnostic := ProgressiveDiagnosticANNRuntimePolicy()
+	if err := diagnostic.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !corrective.ProgressiveSegmentSearch || corrective.MinimumSearchEffort != candidate.MinimumSearchEffort || corrective.MinimumInnerProductSearchEffort != candidate.MinimumInnerProductSearchEffort || corrective.MaximumSearchEffort != candidate.MaximumSearchEffort || corrective.ExactFilteredCandidateThreshold != candidate.ExactFilteredCandidateThreshold || corrective.MinimumCandidateBudget != candidate.MinimumCandidateBudget {
-		t.Fatalf("corrective ANN runtime policy = %+v, finalist = %+v", corrective, candidate)
+	if !diagnostic.ProgressiveSegmentSearch || diagnostic.MinimumSearchEffort != candidate.MinimumSearchEffort || diagnostic.MinimumInnerProductSearchEffort != candidate.MinimumInnerProductSearchEffort || diagnostic.MaximumSearchEffort != candidate.MaximumSearchEffort || diagnostic.ExactFilteredCandidateThreshold != candidate.ExactFilteredCandidateThreshold || diagnostic.MinimumCandidateBudget != candidate.MinimumCandidateBudget {
+		t.Fatalf("progressive diagnostic ANN runtime policy = %+v, finalist = %+v", diagnostic, candidate)
 	}
 	if _, err := NewWithANNRuntimePolicy(fixture.module.catalog, fixture.module.generations, fixture.module.population, fixture.module.types, fixture.module.security, nil, nil, &candidate); err == nil {
 		t.Fatal("candidate ANN runtime policy accepted the default 50000-candidate execution budget")
@@ -477,7 +477,7 @@ func TestProgressiveANNSegmentSelectionIsDeterministicAndScoreOrdered(t *testing
 	}
 }
 
-func TestCorrectiveANNRuntimePolicySearchesEverySegmentBeforeBoundedDeepening(t *testing.T) {
+func TestProgressiveDiagnosticANNRuntimePolicySearchesEverySegmentBeforeBoundedDeepening(t *testing.T) {
 	fixture := newIndexedFixture(t)
 	indexVectors := make(map[string][]byte)
 	for _, reference := range fixture.population.refs {
@@ -493,7 +493,7 @@ func TestCorrectiveANNRuntimePolicySearchesEverySegmentBeforeBoundedDeepening(t 
 		indexVectors[id] = fixture.population.vectors[id]
 	}
 	configureFixtureSegmentedHNSW(t, &fixture, 10, indexVectors)
-	policy := CorrectiveANNRuntimePolicy()
+	policy := ProgressiveDiagnosticANNRuntimePolicy()
 	policy.ExactFilteredCandidateThreshold = 0
 	fixture.module.annRuntime = policy
 	fixture.module.executionBudget = retrievalmodel.HardExecutionBudget()

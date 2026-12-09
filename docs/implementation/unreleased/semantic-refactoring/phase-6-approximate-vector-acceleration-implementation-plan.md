@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist failed the 6H.8 release gate and bounded segmented fan-out correction is in progress before AMD64 and approved operational qualification
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, requiring structural cross-segment navigation before AMD64 and approved operational qualification
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -134,7 +134,11 @@ approval-bound.
   search-duration read-only mapping under a process-wide 512 MiB admission
   bound, with immediate `ReadAt` fallback when mapping admission is unavailable.
   The release runner now stops after cold gate failure instead of spending three
-  additional hours on repeated load.
+  additional hours on repeated load. A subsequent seven-strategy progressive
+  fan-out diagnostic eliminated truncation but achieved at best `0.684`
+  unfiltered recall and `89.199472 ms` p95 in separate strategies. Independent
+  segment score routing is rejected; the next correction must provide a
+  checksummed bounded cross-segment navigation topology.
 
 ## Fixed implementation decisions
 

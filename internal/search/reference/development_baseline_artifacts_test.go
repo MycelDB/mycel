@@ -362,6 +362,144 @@ func TestPhase6H8MillionVectorARM64ReleaseBaseline(t *testing.T) {
 	}
 }
 
+func TestPhase6H8ProgressiveFanoutDiagnosticBaseline(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines", "phase6h8-progressive-fanout-diagnostic-arm64.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence struct {
+		SchemaVersion       int               `json:"schema_version"`
+		Phase               string            `json:"phase"`
+		QualificationStatus string            `json:"qualification_status"`
+		SourceRevisions     map[string]string `json:"source_revisions"`
+		SourceTreesClean    bool              `json:"source_trees_clean"`
+		Environment         struct {
+			Provider                  string  `json:"provider"`
+			InstanceType              string  `json:"instance_type"`
+			GOOS                      string  `json:"goos"`
+			GOARCH                    string  `json:"goarch"`
+			LogicalCPUs               int     `json:"logical_cpus"`
+			CostLessThan              float64 `json:"estimated_total_cost_usd_less_than"`
+			EphemeralResourcesDeleted bool    `json:"ephemeral_resources_deleted"`
+		} `json:"environment"`
+		Dataset struct {
+			ID         string `json:"id"`
+			Population int    `json:"population"`
+			Dimensions int    `json:"dimensions"`
+			Metric     string `json:"metric"`
+			Queries    int    `json:"queries"`
+		} `json:"dataset"`
+		Physical struct {
+			SegmentEntries           int    `json:"segment_entries"`
+			SegmentCount             int    `json:"segment_count"`
+			CandidateBudget          uint64 `json:"candidate_budget"`
+			VectorSectionBytes       uint64 `json:"vector_section_bytes"`
+			MaximumMappedSearchBytes uint64 `json:"maximum_mapped_search_bytes"`
+		} `json:"physical_configuration"`
+		Strategies []struct {
+			ID               string             `json:"id"`
+			ProbeEffort      int                `json:"probe_effort"`
+			DeepEffort       int                `json:"deep_effort"`
+			DeepenedSegments int                `json:"maximum_deepened_segments"`
+			ExactThreshold   int                `json:"exact_filtered_threshold"`
+			Recall           map[string]float64 `json:"recall_at_10"`
+			P95              int64              `json:"p95_nanoseconds"`
+			Examined         uint64             `json:"candidates_examined"`
+			Truncated        int                `json:"truncated_searches"`
+			Qualified        bool               `json:"qualified"`
+		} `json:"strategies"`
+		Gates struct {
+			MinimumRecall float64 `json:"minimum_recall_at_10"`
+			MaximumP95    int64   `json:"maximum_p95_nanoseconds"`
+			RecallPassed  bool    `json:"any_strategy_recall_passed"`
+			LatencyPassed bool    `json:"any_strategy_latency_passed"`
+			NoTruncation  bool    `json:"all_strategies_no_truncation"`
+			AnyQualified  bool    `json:"any_strategy_qualified"`
+		} `json:"gates"`
+		Diagnosis struct {
+			TruncationEliminated bool    `json:"progressive_fanout_eliminated_budget_truncation"`
+			RecallPreserved      bool    `json:"progressive_fanout_preserved_release_recall"`
+			BestRecallStrategy   string  `json:"best_recall_strategy"`
+			BestRecall           float64 `json:"best_unfiltered_recall_at_10"`
+			BestLatencyStrategy  string  `json:"best_latency_strategy"`
+			BestP95              int64   `json:"best_p95_nanoseconds"`
+			ExactThresholdMissed bool    `json:"one_percent_population_exceeded_10000_exact_threshold"`
+			RoutingRejected      bool    `json:"independent_segment_score_routing_rejected"`
+		} `json:"diagnosis"`
+		Evidence struct {
+			LogSHA          string `json:"qualification_log_sha256"`
+			ManifestSHA     string `json:"manifest_sha256"`
+			RedactionPassed bool   `json:"redaction_passed"`
+			OutputBounded   bool   `json:"output_bounded"`
+		} `json:"evidence"`
+		Decision struct {
+			ProgressiveSelected bool     `json:"progressive_segment_search_selected"`
+			FullReleaseAllowed  bool     `json:"full_repeated_release_test_authorized"`
+			ProductionDefaults  bool     `json:"production_adaptive_defaults_enabled"`
+			Phase6ExitUnblocked bool     `json:"phase_6_exit_unblocked"`
+			CandidatePreserved  bool     `json:"candidate_budget_ceiling_preserved"`
+			MemoryPreserved     bool     `json:"memory_ceiling_preserved"`
+			FollowUp            []string `json:"required_follow_up"`
+		} `json:"decision"`
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	objectID := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	digest := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	if evidence.SchemaVersion != 1 || evidence.Phase != "6H.8" || evidence.QualificationStatus != "failed_no_progressive_strategy_qualified" || !evidence.SourceTreesClean {
+		t.Fatalf("invalid progressive diagnostic identity: %+v", evidence)
+	}
+	for name, revision := range evidence.SourceRevisions {
+		if name == "" || !objectID.MatchString(revision) {
+			t.Fatalf("invalid progressive diagnostic revision %q=%q", name, revision)
+		}
+	}
+	if evidence.Environment.Provider != "AWS EC2" || evidence.Environment.InstanceType != "m7g.4xlarge" || evidence.Environment.GOOS != "linux" || evidence.Environment.GOARCH != "arm64" || evidence.Environment.LogicalCPUs != 16 || evidence.Environment.CostLessThan > 10 || !evidence.Environment.EphemeralResourcesDeleted {
+		t.Fatalf("invalid progressive diagnostic environment: %+v", evidence.Environment)
+	}
+	if evidence.Dataset.ID != "ann-stress-random-ip-1m-768-v1" || evidence.Dataset.Population != 1000000 || evidence.Dataset.Dimensions != 768 || evidence.Dataset.Metric != "INNER_PRODUCT" || evidence.Dataset.Queries != 100 {
+		t.Fatalf("invalid progressive diagnostic dataset: %+v", evidence.Dataset)
+	}
+	if evidence.Physical.SegmentEntries != 25000 || evidence.Physical.SegmentCount != 40 || evidence.Physical.CandidateBudget != 500000 || evidence.Physical.VectorSectionBytes != 3072000000 || evidence.Physical.MaximumMappedSearchBytes != 512<<20 {
+		t.Fatalf("invalid progressive diagnostic physical contract: %+v", evidence.Physical)
+	}
+	if len(evidence.Strategies) != 7 {
+		t.Fatalf("progressive diagnostic strategies = %d, want 7", len(evidence.Strategies))
+	}
+	bestRecall, bestP95 := 0.0, int64(^uint64(0)>>1)
+	seen := map[string]struct{}{}
+	for _, strategy := range evidence.Strategies {
+		if strategy.ID == "" || strategy.ProbeEffort <= 0 || strategy.DeepEffort != 1600 || strategy.DeepenedSegments != 8 && strategy.DeepenedSegments != 12 || strategy.ExactThreshold != 2048 && strategy.ExactThreshold != 10000 || len(strategy.Recall) != 4 || strategy.Examined == 0 || strategy.Truncated != 0 || strategy.Qualified {
+			t.Fatalf("invalid progressive strategy: %+v", strategy)
+		}
+		if _, duplicate := seen[strategy.ID]; duplicate {
+			t.Fatalf("duplicate progressive strategy %q", strategy.ID)
+		}
+		seen[strategy.ID] = struct{}{}
+		if strategy.Recall["10000"] > bestRecall {
+			bestRecall = strategy.Recall["10000"]
+		}
+		if strategy.P95 < bestP95 {
+			bestP95 = strategy.P95
+		}
+	}
+	if evidence.Gates.MinimumRecall != 0.95 || evidence.Gates.MaximumP95 != 50000000 || evidence.Gates.RecallPassed || evidence.Gates.LatencyPassed || !evidence.Gates.NoTruncation || evidence.Gates.AnyQualified {
+		t.Fatalf("invalid progressive diagnostic gates: %+v", evidence.Gates)
+	}
+	if !evidence.Diagnosis.TruncationEliminated || evidence.Diagnosis.RecallPreserved || evidence.Diagnosis.BestRecallStrategy != "progressive-p200-d12-xf10000" || evidence.Diagnosis.BestRecall != bestRecall || evidence.Diagnosis.BestLatencyStrategy != "progressive-p64-d8-xf10000" || evidence.Diagnosis.BestP95 != bestP95 || !evidence.Diagnosis.ExactThresholdMissed || !evidence.Diagnosis.RoutingRejected {
+		t.Fatalf("invalid progressive diagnostic diagnosis: %+v bestRecall=%v bestP95=%d", evidence.Diagnosis, bestRecall, bestP95)
+	}
+	if !digest.MatchString(evidence.Evidence.LogSHA) || !digest.MatchString(evidence.Evidence.ManifestSHA) || !evidence.Evidence.RedactionPassed || !evidence.Evidence.OutputBounded {
+		t.Fatalf("invalid progressive diagnostic evidence: %+v", evidence.Evidence)
+	}
+	decision := evidence.Decision
+	if decision.ProgressiveSelected || decision.FullReleaseAllowed || decision.ProductionDefaults || decision.Phase6ExitUnblocked || !decision.CandidatePreserved || !decision.MemoryPreserved || len(decision.FollowUp) < 5 {
+		t.Fatalf("invalid progressive diagnostic decision: %+v", decision)
+	}
+}
+
 func TestPhase0DevelopmentBaselineArtifacts(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines")
 	reportPath := filepath.Join(root, "phase0-development-arm64.json")

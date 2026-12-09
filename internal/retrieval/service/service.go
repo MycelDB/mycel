@@ -64,10 +64,10 @@ func BenchmarkCandidateANNRuntimePolicy() ANNRuntimePolicy {
 	}
 }
 
-// CorrectiveANNRuntimePolicy retains the disproved finalist's hard ceilings and
-// immutable topology while replacing equal full-effort segment fan-out with a
-// bounded progressive search. It remains qualification-only.
-func CorrectiveANNRuntimePolicy() ANNRuntimePolicy {
+// ProgressiveDiagnosticANNRuntimePolicy retains the disproved finalist's hard
+// ceilings for source-level diagnostics. Release-scale evidence rejected this
+// strategy, so it must not be selected as a production or release policy.
+func ProgressiveDiagnosticANNRuntimePolicy() ANNRuntimePolicy {
 	policy := BenchmarkCandidateANNRuntimePolicy()
 	policy.ProgressiveSegmentSearch = true
 	return policy
