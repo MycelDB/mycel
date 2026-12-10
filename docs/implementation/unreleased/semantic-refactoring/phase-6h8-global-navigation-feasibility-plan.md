@@ -1,6 +1,6 @@
 # Phase 6H.8A global HNSW navigation feasibility plan
 
-Status: Implementation in progress — deterministic projection/encoding fixtures, segment-coverage oracles and a qualification-only packed global builder/search source are complete; the 100,000-vector matrix and production selection remain pending
+Status: Implementation in progress — deterministic projection/encoding fixtures, segment-coverage oracles, a qualification-only packed global builder/search source and the bounded 100,000-vector matrix runner are complete; matrix execution and production selection remain pending
 
 Prepared: 2026-12-09
 
@@ -312,6 +312,29 @@ The second delivery step is also complete behind controlled tests only:
 - the builder and search source remain unexported from the HNSW subsystem and
   have no storage, read-view, retrieval-policy or daemon composition path.
 
+The third delivery source checkpoint is ready for controlled execution:
+
+- an environment-gated runner builds one selected 100,000-entry global graph at
+  a time and compares it with the frozen four-by-25,000 independent baseline;
+- the approved Float32 and signed-int8 dimension sets and efforts are validated
+  before build, while the candidate and 512 MiB ceilings remain fixed;
+- recall@1, recall@10 and recall@100, transform/discovery/rerank latency,
+  examined candidates, unique nodes, authoritative vectors scored, truncation,
+  deterministic graph/result digests and memory admission are emitted as one
+  bounded JSON record;
+- the 0.1% population uses a qualification-only exact threshold of 256 while
+  the 1% population remains on global ANN, preserving a filtered scale signal;
+- an effort advances only with recall@10 at least 0.98 for every selectivity,
+  zero truncation, p95 below 25 ms, fewer than 250,000 candidates and scored
+  vectors per search, and admitted graph plus workspace below 512 MiB; and
+- Mycel Lab scenario `SR-ANN-GLOBAL-MATRIX-001` records the initial
+  256-dimensional signed-int8 stress candidate under clean-source and redaction
+  checks.
+
+The runner also reports unique nodes separately without weakening the existing
+candidate ledger: repeated score operations remain charged against the hard
+execution budget.
+
 These helpers are qualification-only. No serving reader, physical format or
 production default selects them. Clean-source contract evidence for the first
 checkpoint is pinned in
@@ -324,7 +347,7 @@ checkpoint is pinned in
    projection/encoding unit fixtures without changing serving behavior.
 2. **Complete:** add a packed global builder and search source behind controlled
    tests only.
-3. Run and record the 100,000-vector feasibility matrix.
+3. **Runner complete; execution pending:** run and record the 100,000-vector feasibility matrix.
 4. Select or reject navigation dimensions, encoding and effort from evidence.
 5. If selected, add the checksummed companion and aggregate-manifest version,
    preserving versions 1–3 and predecessor rollback.

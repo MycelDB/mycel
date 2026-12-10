@@ -71,9 +71,10 @@ type SearchOptions struct {
 }
 
 type SearchResult struct {
-	Candidates []Candidate
-	Examined   uint64
-	Truncated  bool
+	Candidates  []Candidate
+	Examined    uint64
+	UniqueNodes uint64
+	Truncated   bool
 }
 
 type Graph struct {
@@ -672,11 +673,8 @@ func (source constructionSearchSource) searchNeighbors(index uint32, level int) 
 	return source.graph.searchNeighbors(index, level)
 }
 func (source constructionSearchSource) searchScore(query []float32, index uint32, budget *searchBudget) (float64, error) {
-	if budget != nil {
-		if budget.examined >= budget.maximum {
-			return 0, ErrCandidateLimit
-		}
-		budget.examined++
+	if err := budget.charge(index); err != nil {
+		return 0, err
 	}
 	return source.score(query, index), nil
 }
@@ -725,7 +723,7 @@ func search(ctx context.Context, source searchSource, query []float32, options S
 	if err := ctx.Err(); err != nil {
 		return SearchResult{}, err
 	}
-	budget := searchBudget{maximum: options.MaximumCandidates}
+	budget := searchBudget{maximum: options.MaximumCandidates, seen: make(map[uint32]struct{}, options.Effort*2)}
 	current := entryPoint
 	currentScore, err := source.searchScore(query, current, &budget)
 	if err != nil {
@@ -735,7 +733,7 @@ func search(ctx context.Context, source searchSource, query []float32, options S
 		current, currentScore, err = greedyAtLevel(ctx, source, query, current, currentScore, level, options.Authorize, &budget)
 		if err != nil {
 			if errors.Is(err, ErrCandidateLimit) {
-				return SearchResult{Candidates: []Candidate{}, Examined: budget.examined, Truncated: true}, nil
+				return SearchResult{Candidates: []Candidate{}, Examined: budget.examined, UniqueNodes: budget.unique, Truncated: true}, nil
 			}
 			return SearchResult{}, err
 		}
@@ -758,7 +756,7 @@ func search(ctx context.Context, source searchSource, query []float32, options S
 			break
 		}
 	}
-	return SearchResult{Candidates: candidates, Examined: budget.examined, Truncated: truncated}, nil
+	return SearchResult{Candidates: candidates, Examined: budget.examined, UniqueNodes: budget.unique, Truncated: truncated}, nil
 }
 
 func greedyAtLevel(ctx context.Context, source searchSource, query []float32, current uint32, currentScore float64, level int, authorize func(string) bool, budget *searchBudget) (uint32, float64, error) {
@@ -895,11 +893,8 @@ func (g *Graph) searchNeighbors(index uint32, level int) []uint32 {
 	return g.nodes[index].neighbors[level]
 }
 func (g *Graph) searchScore(query []float32, index uint32, budget *searchBudget) (float64, error) {
-	if budget != nil {
-		if budget.examined >= budget.maximum {
-			return 0, ErrCandidateLimit
-		}
-		budget.examined++
+	if err := budget.charge(index); err != nil {
+		return 0, err
 	}
 	return vectorScore(g.configuration.Metric, query, g.nodes[index].vector), nil
 }
@@ -907,6 +902,23 @@ func (g *Graph) searchScore(query []float32, index uint32, budget *searchBudget)
 type searchBudget struct {
 	maximum  uint64
 	examined uint64
+	unique   uint64
+	seen     map[uint32]struct{}
+}
+
+func (budget *searchBudget) charge(index uint32) error {
+	if budget == nil {
+		return nil
+	}
+	if budget.examined >= budget.maximum {
+		return ErrCandidateLimit
+	}
+	budget.examined++
+	if _, ok := budget.seen[index]; !ok {
+		budget.seen[index] = struct{}{}
+		budget.unique++
+	}
+	return nil
 }
 
 type canonicalEntry struct {

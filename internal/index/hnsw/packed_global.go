@@ -820,11 +820,8 @@ func (source *packedGlobalSearchSource) searchNeighbors(index uint32, level int)
 }
 
 func (source *packedGlobalSearchSource) searchScore(query []float32, index uint32, budget *searchBudget) (float64, error) {
-	if budget != nil {
-		if budget.examined >= budget.maximum {
-			return 0, ErrCandidateLimit
-		}
-		budget.examined++
+	if err := budget.charge(index); err != nil {
+		return 0, err
 	}
 	if source.query == nil {
 		source.query = query

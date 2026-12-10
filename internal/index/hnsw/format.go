@@ -901,11 +901,8 @@ func (source *fileSearchSource) searchNeighbors(index uint32, level int) []uint3
 	return source.reader.nodes[index].neighbors[level]
 }
 func (source *fileSearchSource) searchScore(query []float32, index uint32, budget *searchBudget) (float64, error) {
-	if budget != nil {
-		if budget.examined >= budget.maximum {
-			return 0, ErrCandidateLimit
-		}
-		budget.examined++
+	if err := budget.charge(index); err != nil {
+		return 0, err
 	}
 	vectorOffset := uint64(index) * uint64(source.reader.vectorBytes)
 	if len(source.mapped) != 0 {

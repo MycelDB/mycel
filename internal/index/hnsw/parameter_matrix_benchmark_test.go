@@ -569,6 +569,7 @@ func searchParameterMatrixSegments(ctx context.Context, readers []*Reader, candi
 			return SearchResult{}, outcome.err
 		}
 		result.Examined += outcome.result.Examined
+		result.UniqueNodes += outcome.result.UniqueNodes
 		result.Truncated = result.Truncated || outcome.result.Truncated
 		for _, candidate := range outcome.result.Candidates {
 			merged[candidate.ID] = candidate
