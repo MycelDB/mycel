@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and 6H.8A now has qualification-only projection fixtures, segment-coverage oracles, a packed global builder/search source and the bounded matrix runner before controlled 100,000-vector execution, AMD64 and operational qualification
+Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist, progressive 6H.8 fan-out correction and initial 6H.8A packed-global 100,000-vector stress candidates all failed, so representation/topology review, AMD64 and operational qualification remain pending
 
 Prepared: 2026-12-06
 
@@ -662,9 +662,17 @@ ledger. Float32 and signed-int8 topology digests, all metrics, eligibility,
 cancellation and hard-budget behavior are pinned in source tests. Serving and
 physical formats remain unchanged.
 
-Exit: not achieved. The 100,000-vector global-navigation matrix must select or
-reject the packed candidates. No repeated release test is authorized until a
-selected candidate passes the cold native ARM64 stress gate.
+The initial 100,000-vector stress screen rejected projected signed-int8,
+projected Float32 and the full-dimensional Float32 control. The best compact
+result reached only `0.667 / 0.516 / 0.368 / 1.000` recall@10 at effort 4,096;
+the full-dimensional control reached `0.688 / 0.664 / 0.588 / 1.000` at effort
+1,600 and cannot satisfy million-vector admission. A topology-equivalence test
+rules out packed-array divergence from the existing object graph.
+
+Exit: not achieved. No packed candidate advances, representative runs are
+stopped as dominated, and no repeated release test is authorized. The next
+review must improve graph navigability or select a different bounded
+full-dimensional-order-preserving representation without weakening any gate.
 
 ## Acceptance gates
 

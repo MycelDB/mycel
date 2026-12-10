@@ -1,6 +1,6 @@
 # Phase 6H.8A global HNSW navigation feasibility plan
 
-Status: Implementation in progress — deterministic projection/encoding fixtures, segment-coverage oracles, a qualification-only packed global builder/search source and the bounded 100,000-vector matrix runner are complete; matrix execution and production selection remain pending
+Status: Initial 100,000-vector stress matrix failed — the packed global source and runner remain qualification-only; projected Float32, projected signed-int8 and the full-dimensional control all missed the 0.98 advancement gate, so representative runs, storage integration and another million-vector run remain blocked pending a corrective review
 
 Prepared: 2026-12-09
 
@@ -8,7 +8,7 @@ Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refa
 
 Parent plans: [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md) and [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
 
-Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json), [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json) and [`baselines/phase6h8a-packed-global-navigation-source.json`](baselines/phase6h8a-packed-global-navigation-source.json)
+Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json), [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json), [`baselines/phase6h8a-packed-global-navigation-source.json`](baselines/phase6h8a-packed-global-navigation-source.json) and [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json)
 
 ## Purpose
 
@@ -335,6 +335,32 @@ The runner also reports unique nodes separately without weakening the existing
 candidate ledger: repeated score operations remain charged against the hard
 execution budget.
 
+The first development ARM64 stress screen is complete and rejected every tested
+candidate:
+
+- 256-dimensional signed-int8 reached recall@10 of only `0.667 / 0.516 /
+  0.368 / 1.000` at effort 4,096; unfiltered p95 was `25.788876 ms`;
+- 256-dimensional projected Float32 reached only `0.427 / 0.299 / 0.198 /
+  1.000` at effort 1,600, showing signed-int8 quantization was not the primary
+  quality loss;
+- the full-dimensional Float32 control improved to `0.688 / 0.664 / 0.588 /
+  1.000` at effort 1,600, but unfiltered p95 was `40.655875 ms` and the
+  representation cannot meet million-vector admission; and
+- every run preserved zero truncation and the unchanged candidate ceiling.
+
+A direct topology-equivalence test proves the packed Float32 graph has the same
+entry point, levels and adjacency as the existing object graph under equal
+configuration. The full-dimensional failure is therefore not explained by a
+packing-specific topology defect. The single global `M=16`, `M0=32`,
+`efConstruction=200` graph itself lacks sufficient random-inner-product
+navigability at the bounded efforts, while oblivious 256-dimensional projection
+adds further quality loss.
+
+Smaller projections and representative datasets were not run because the
+largest compact candidate already failed the stress gate by a wide margin. The
+results and redaction-checked evidence are pinned in
+[`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json).
+
 These helpers are qualification-only. No serving reader, physical format or
 production default selects them. Clean-source contract evidence for the first
 checkpoint is pinned in
@@ -347,8 +373,8 @@ checkpoint is pinned in
    projection/encoding unit fixtures without changing serving behavior.
 2. **Complete:** add a packed global builder and search source behind controlled
    tests only.
-3. **Runner complete; execution pending:** run and record the 100,000-vector feasibility matrix.
-4. Select or reject navigation dimensions, encoding and effort from evidence.
+3. **Stress screen complete and failed:** run and record the bounded 100,000-vector stress matrix; stop dominated smaller/representative runs after the 256-dimensional and full-dimensional controls miss the gate.
+4. **Initial candidates rejected:** no navigation dimension, encoding or effort advances; conduct the corrective representation/topology review required by the rejection section.
 5. If selected, add the checksummed companion and aggregate-manifest version,
    preserving versions 1–3 and predecessor rollback.
 6. Add opt-in retrieval integration, current-security traversal coverage,

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"testing"
+	"time"
 )
 
 type developmentBaselineReport struct {
@@ -772,6 +774,201 @@ func TestPhase6H8APackedGlobalNavigationSourceBaseline(t *testing.T) {
 	decision := evidence.Decision
 	if !decision.BuilderComplete || decision.Dimension || decision.Encoding || decision.Format || decision.Serving || decision.Million || decision.NextStep == "" {
 		t.Fatalf("invalid packed global decision: %+v", decision)
+	}
+}
+
+func TestPhase6H8AGlobalNavigation100KStressMatrixBaseline(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines", "phase6h8a-global-navigation-100k-stress-matrix-arm64.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence struct {
+		SchemaVersion       int               `json:"schema_version"`
+		Phase               string            `json:"phase"`
+		Classification      string            `json:"classification"`
+		QualificationStatus string            `json:"qualification_status"`
+		SourceRevisions     map[string]string `json:"source_revisions"`
+		PostRunRevisions    map[string]string `json:"post_run_validation_revisions"`
+		SourceTreesClean    bool              `json:"source_trees_clean_during_measurement"`
+		Environment         struct {
+			GOOS           string `json:"goos"`
+			GOARCH         string `json:"goarch"`
+			CPU            string `json:"cpu"`
+			LogicalCPUs    int    `json:"logical_cpus"`
+			Memory         uint64 `json:"total_memory_bytes"`
+			Classification string `json:"latency_classification"`
+		} `json:"environment"`
+		Dataset struct {
+			ID          string   `json:"id"`
+			Class       string   `json:"class"`
+			Metric      string   `json:"metric"`
+			Population  int      `json:"population"`
+			Dimensions  int      `json:"dimensions"`
+			Queries     int      `json:"queries"`
+			Selectivity []uint32 `json:"selectivity_basis_points"`
+			DatasetSHA  string   `json:"dataset_sha256"`
+			TruthSHA    string   `json:"ground_truth_sha256"`
+		} `json:"dataset"`
+		Configuration struct {
+			M                int      `json:"maximum_connections"`
+			M0               int      `json:"maximum_base_connections"`
+			Construction     int      `json:"construction_effort"`
+			Selection        string   `json:"neighbor_selection_mode"`
+			Extension        bool     `json:"candidate_extension"`
+			Navigation       string   `json:"navigation_mode"`
+			CandidateBudget  uint64   `json:"candidate_budget"`
+			ExactThreshold   int      `json:"exact_filtered_candidate_threshold"`
+			ExactSelectivity []uint32 `json:"exact_fallback_selectivity_basis_points"`
+			Reranking        bool     `json:"authoritative_float32_reranking"`
+			ScoresPublic     bool     `json:"navigation_scores_public"`
+		} `json:"fixed_configuration"`
+		Gate struct {
+			Recall         float64 `json:"minimum_recall_at_10_every_selectivity"`
+			P95            int64   `json:"maximum_p95_nanoseconds_for_headroom"`
+			Candidates     uint64  `json:"maximum_candidates_per_search_for_headroom"`
+			Memory         uint64  `json:"maximum_working_bytes"`
+			ZeroTruncation bool    `json:"zero_truncation_required"`
+		} `json:"advancement_gate"`
+		Independent struct {
+			Segments  int                `json:"segment_count"`
+			Effort    int                `json:"search_effort_per_segment"`
+			Recall    map[string]float64 `json:"recall_at_10_by_selectivity"`
+			P95       int64              `json:"p95_nanoseconds"`
+			Truncated int                `json:"truncated_searches"`
+			Qualified bool               `json:"advancement_qualified"`
+		} `json:"independent_segment_baseline"`
+		Candidates []struct {
+			ID                  string             `json:"configuration_id"`
+			Projection          string             `json:"projection"`
+			Encoding            string             `json:"encoding"`
+			Dimensions          int                `json:"navigation_dimensions"`
+			Efforts             []int              `json:"search_efforts"`
+			Resident            uint64             `json:"resident_graph_bytes"`
+			Admitted            uint64             `json:"admitted_working_bytes"`
+			GraphSHA            string             `json:"graph_sha256"`
+			ResultSHA           string             `json:"result_sha256"`
+			Recall1600          map[string]float64 `json:"recall_at_10_at_effort_1600"`
+			Recall4096          map[string]float64 `json:"recall_at_10_at_effort_4096"`
+			P951600             map[string]int64   `json:"p95_nanoseconds_at_effort_1600"`
+			P954096             map[string]int64   `json:"p95_nanoseconds_at_effort_4096"`
+			MaximumExamined1600 uint64             `json:"maximum_examined_per_search_at_effort_1600"`
+			MaximumExamined4096 uint64             `json:"maximum_examined_per_search_at_effort_4096"`
+			Truncated           int                `json:"truncated_searches"`
+			MillionReserved     uint64             `json:"million_vector_reserved_graph_bytes"`
+			MillionAdmitted     bool               `json:"million_vector_memory_admitted"`
+			QualifiedEfforts    []int              `json:"qualified_efforts"`
+			Qualified           bool               `json:"advancement_qualified"`
+		} `json:"candidate_runs"`
+		Conclusions struct {
+			QuantizationPrimary bool `json:"signed_int8_quantization_is_primary_failure"`
+			ProjectionLoss      bool `json:"projection_is_quality_loss_source"`
+			TopologyPasses      bool `json:"single_global_m16_topology_meets_stress_gate"`
+			TopologyEquivalent  bool `json:"packed_implementation_matches_object_graph_topology"`
+			SmallerDominated    bool `json:"smaller_projection_dimensions_dominated_without_run"`
+			RepresentativeSkip  bool `json:"representative_datasets_skipped_after_stress_failure"`
+			ZeroTruncation      bool `json:"zero_truncation_preserved"`
+			CompactMemory       bool `json:"memory_admission_preserved_for_compact_candidates"`
+			CandidateRaised     bool `json:"candidate_ceiling_raised"`
+			MemoryRaised        bool `json:"memory_ceiling_raised"`
+		} `json:"diagnostic_conclusions"`
+		Validation struct {
+			Scenario          string `json:"lab_scenario"`
+			Status            string `json:"lab_scenario_status"`
+			ReportSHA         string `json:"lab_report_sha256"`
+			ContractSHA       string `json:"lab_contract_sha256"`
+			Int8LogSHA        string `json:"lab_int8_256_log_sha256"`
+			Float256LogSHA    string `json:"float32_256_log_sha256"`
+			Float768LogSHA    string `json:"float32_768_log_sha256"`
+			HighEffortLogSHA  string `json:"int8_256_high_effort_log_sha256"`
+			OfficialRedaction bool   `json:"official_redaction_passed"`
+			ManualRedaction   bool   `json:"manual_log_forbidden_token_scan_passed"`
+			OutputBounded     bool   `json:"output_bounded"`
+		} `json:"evidence"`
+		Decision struct {
+			CompactSelected bool     `json:"compact_global_candidate_selected"`
+			FullSelected    bool     `json:"full_dimensional_candidate_selected"`
+			Dimension       bool     `json:"projection_dimension_selected"`
+			Encoding        bool     `json:"navigation_encoding_selected"`
+			Format          bool     `json:"physical_format_selected"`
+			Serving         bool     `json:"serving_integration_authorized"`
+			Million         bool     `json:"million_vector_run_authorized"`
+			Review          bool     `json:"next_review_required"`
+			Options         []string `json:"next_review_options"`
+		} `json:"decision"`
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	objectID := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	digest := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	if evidence.SchemaVersion != 1 || evidence.Phase != "6H.8A" || evidence.Classification != "development-arm64-global-navigation-100k-stress-matrix" || evidence.QualificationStatus != "failed_advancement_gate" || !evidence.SourceTreesClean {
+		t.Fatalf("invalid global matrix identity: %+v", evidence)
+	}
+	for _, revisions := range []map[string]string{evidence.SourceRevisions, evidence.PostRunRevisions} {
+		if len(revisions) != 2 {
+			t.Fatalf("global matrix revisions = %+v", revisions)
+		}
+		for name, revision := range revisions {
+			if name == "" || !objectID.MatchString(revision) {
+				t.Fatalf("invalid global matrix revision %q=%q", name, revision)
+			}
+		}
+	}
+	if evidence.Environment.GOOS != "darwin" || evidence.Environment.GOARCH != "arm64" || evidence.Environment.CPU == "" || evidence.Environment.LogicalCPUs < 1 || evidence.Environment.Memory < 16<<30 || evidence.Environment.Classification != "development_directional_only" {
+		t.Fatalf("invalid global matrix environment: %+v", evidence.Environment)
+	}
+	if evidence.Dataset.ID != "ann-stress-random-ip-100k-768-v1" || evidence.Dataset.Class != "STRESS" || evidence.Dataset.Metric != "INNER_PRODUCT" || evidence.Dataset.Population != 100000 || evidence.Dataset.Dimensions != 768 || evidence.Dataset.Queries != 100 || !reflect.DeepEqual(evidence.Dataset.Selectivity, []uint32{10000, 1000, 100, 10}) || !digest.MatchString(evidence.Dataset.DatasetSHA) || !digest.MatchString(evidence.Dataset.TruthSHA) {
+		t.Fatalf("invalid global matrix dataset: %+v", evidence.Dataset)
+	}
+	configuration := evidence.Configuration
+	if configuration.M != 16 || configuration.M0 != 32 || configuration.Construction != 200 || configuration.Selection != "DIVERSIFIED" || configuration.Extension || configuration.Navigation != "DIRECT_METRIC" || configuration.CandidateBudget != 500000 || configuration.ExactThreshold != 256 || !reflect.DeepEqual(configuration.ExactSelectivity, []uint32{10}) || !configuration.Reranking || configuration.ScoresPublic {
+		t.Fatalf("invalid global matrix configuration: %+v", configuration)
+	}
+	if evidence.Gate.Recall != 0.98 || evidence.Gate.P95 != int64(25*time.Millisecond) || evidence.Gate.Candidates != 250000 || evidence.Gate.Memory != 512<<20 || !evidence.Gate.ZeroTruncation {
+		t.Fatalf("invalid global matrix gate: %+v", evidence.Gate)
+	}
+	if evidence.Independent.Segments != 4 || evidence.Independent.Effort != 1600 || evidence.Independent.Recall["10000"] != 0.971 || evidence.Independent.Recall["1000"] != 0.973 || evidence.Independent.P95 != 43675000 || evidence.Independent.Truncated != 0 || evidence.Independent.Qualified {
+		t.Fatalf("invalid independent baseline: %+v", evidence.Independent)
+	}
+	if len(evidence.Candidates) != 4 {
+		t.Fatalf("global matrix candidates = %d", len(evidence.Candidates))
+	}
+	byID := make(map[string]struct {
+		recall float64
+		p95    int64
+	})
+	for _, candidate := range evidence.Candidates {
+		if !digest.MatchString(candidate.GraphSHA) || !digest.MatchString(candidate.ResultSHA) || candidate.Resident == 0 || candidate.Admitted <= candidate.Resident || candidate.Admitted > evidence.Gate.Memory || candidate.Truncated != 0 || len(candidate.QualifiedEfforts) != 0 || candidate.Qualified {
+			t.Fatalf("invalid global matrix candidate: %+v", candidate)
+		}
+		recall, p95 := candidate.Recall1600["10000"], candidate.P951600["10000"]
+		if candidate.ID == "global-signed_int8-d256-xf256-high-effort" {
+			recall, p95 = candidate.Recall4096["10000"], candidate.P954096["10000"]
+		}
+		byID[candidate.ID] = struct {
+			recall float64
+			p95    int64
+		}{recall: recall, p95: p95}
+	}
+	if byID["global-signed_int8-d256-xf256"].recall != 0.444 || byID["global-signed_int8-d256-xf256-high-effort"].recall != 0.667 || byID["global-float32-d256-xf256"].recall != 0.427 || byID["global-float32-d768-xf256"].recall != 0.688 || byID["global-signed_int8-d256-xf256-high-effort"].p95 != 25788876 || byID["global-float32-d768-xf256"].p95 != 40655875 {
+		t.Fatalf("unexpected global matrix finalist summaries: %+v", byID)
+	}
+	full := evidence.Candidates[3]
+	if full.ID != "global-float32-d768-xf256" || full.MillionReserved != 3225266688 || full.MillionAdmitted {
+		t.Fatalf("invalid full-dimensional control: %+v", full)
+	}
+	conclusions := evidence.Conclusions
+	if conclusions.QuantizationPrimary || !conclusions.ProjectionLoss || conclusions.TopologyPasses || !conclusions.TopologyEquivalent || !conclusions.SmallerDominated || !conclusions.RepresentativeSkip || !conclusions.ZeroTruncation || !conclusions.CompactMemory || conclusions.CandidateRaised || conclusions.MemoryRaised {
+		t.Fatalf("invalid global matrix conclusions: %+v", conclusions)
+	}
+	validation := evidence.Validation
+	if validation.Scenario != "SR-ANN-GLOBAL-MATRIX-001" || validation.Status != "passed_evidence_capture_candidate_failed_gate" || !digest.MatchString(validation.ReportSHA) || !digest.MatchString(validation.ContractSHA) || !digest.MatchString(validation.Int8LogSHA) || !digest.MatchString(validation.Float256LogSHA) || !digest.MatchString(validation.Float768LogSHA) || !digest.MatchString(validation.HighEffortLogSHA) || !validation.OfficialRedaction || !validation.ManualRedaction || !validation.OutputBounded {
+		t.Fatalf("invalid global matrix validation: %+v", validation)
+	}
+	decision := evidence.Decision
+	if decision.CompactSelected || decision.FullSelected || decision.Dimension || decision.Encoding || decision.Format || decision.Serving || decision.Million || !decision.Review || len(decision.Options) < 3 {
+		t.Fatalf("invalid global matrix decision: %+v", decision)
 	}
 }
 
