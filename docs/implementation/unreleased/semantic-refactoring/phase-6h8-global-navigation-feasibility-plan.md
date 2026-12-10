@@ -8,7 +8,7 @@ Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refa
 
 Parent plans: [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md) and [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
 
-Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json) and [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json)
+Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json), [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json) and [`baselines/phase6h8a-packed-global-navigation-source.json`](baselines/phase6h8a-packed-global-navigation-source.json)
 
 ## Purpose
 
@@ -315,7 +315,8 @@ The second delivery step is also complete behind controlled tests only:
 These helpers are qualification-only. No serving reader, physical format or
 production default selects them. Clean-source contract evidence for the first
 checkpoint is pinned in
-[`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json); the packed-builder checkpoint must be pinned after its clean Lab run.
+[`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json). The clean packed-builder/search-source checkpoint is pinned in
+[`baselines/phase6h8a-packed-global-navigation-source.json`](baselines/phase6h8a-packed-global-navigation-source.json).
 
 ## Delivery sequence
 

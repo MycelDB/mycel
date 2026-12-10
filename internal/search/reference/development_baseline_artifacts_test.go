@@ -623,6 +623,158 @@ func TestPhase6H8AGlobalNavigationFeasibilityFixturesBaseline(t *testing.T) {
 	}
 }
 
+func TestPhase6H8APackedGlobalNavigationSourceBaseline(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines", "phase6h8a-packed-global-navigation-source.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence struct {
+		SchemaVersion       int               `json:"schema_version"`
+		Phase               string            `json:"phase"`
+		Classification      string            `json:"classification"`
+		QualificationStatus string            `json:"qualification_status"`
+		SourceRevisions     map[string]string `json:"source_revisions"`
+		SourceTreesClean    bool              `json:"source_trees_clean"`
+		ServingChanged      bool              `json:"serving_behavior_changed"`
+		FormatChanged       bool              `json:"physical_format_changed"`
+		ProductionChanged   bool              `json:"production_policy_changed"`
+		Builder             struct {
+			QualificationOnly   bool `json:"qualification_only"`
+			Streaming           bool `json:"streaming_sorted_identities"`
+			StrictPopulation    bool `json:"strict_admitted_population"`
+			IdentityBytes       int  `json:"packed_identity_bytes"`
+			LevelBytes          int  `json:"packed_level_bytes"`
+			OffsetBytes         int  `json:"packed_offset_bytes"`
+			NeighborBytes       int  `json:"packed_neighbor_ordinal_bytes"`
+			LevelZeroSlots      int  `json:"level_zero_slots"`
+			UpperSlots          int  `json:"upper_level_slots"`
+			CrossRange          bool `json:"cross_range_adjacency"`
+			Repair              bool `json:"targeted_level_zero_repair"`
+			CandidateExtension  bool `json:"candidate_extension_supported"`
+			NonDirectNavigation bool `json:"non_direct_navigation_supported"`
+		} `json:"builder"`
+		Encodings struct {
+			Float32 struct {
+				Supported bool   `json:"supported_in_feasibility_builder"`
+				SHA       string `json:"topology_fixture_sha256"`
+			} `json:"float32"`
+			SignedInt8 struct {
+				Supported bool   `json:"supported_in_feasibility_builder"`
+				SHA       string `json:"topology_fixture_sha256"`
+			} `json:"signed_int8"`
+		} `json:"navigation_encodings"`
+		Search struct {
+			EntryPoint      bool `json:"single_logical_entry_point"`
+			Frontier        bool `json:"single_execution_wide_frontier"`
+			InnerProduct    bool `json:"inner_product_supported"`
+			Cosine          bool `json:"cosine_supported"`
+			SquaredL2       bool `json:"squared_l2_supported"`
+			Eligibility     bool `json:"eligibility_supported"`
+			Cancellation    bool `json:"context_cancellation_supported"`
+			CandidateBudget bool `json:"hard_candidate_budget_supported"`
+			ScoreAuthority  bool `json:"authoritative_score_source"`
+		} `json:"search_source"`
+		Memory struct {
+			Maximum           uint64 `json:"maximum_working_bytes"`
+			Workspace         uint64 `json:"reserved_workspace_bytes"`
+			Int8Reserved      uint64 `json:"million_vector_256_dimension_signed_int8_reserved_bytes"`
+			Int8WithWorkspace uint64 `json:"million_vector_256_dimension_signed_int8_with_workspace_bytes"`
+			Float32Reserved   uint64 `json:"million_vector_768_dimension_float32_reserved_bytes"`
+			Float32Admitted   bool   `json:"million_vector_768_dimension_float32_admitted"`
+			ResidentRecheck   bool   `json:"post_append_resident_recheck"`
+		} `json:"memory_admission"`
+		Invariants struct {
+			Float32Authority bool `json:"authoritative_float32_unchanged"`
+			ExactNavigation  bool `json:"exact_uses_global_navigation"`
+			NavigationPublic bool `json:"navigation_scores_public"`
+			CandidateRaised  bool `json:"candidate_ceiling_raised"`
+			MemoryRaised     bool `json:"memory_ceiling_raised"`
+			Generation       bool `json:"physical_generation_published"`
+			DefaultsEnabled  bool `json:"adaptive_defaults_enabled"`
+		} `json:"invariants"`
+		Validation struct {
+			SerialTests     bool     `json:"serial_make_test_passed"`
+			Race            bool     `json:"focused_race_passed"`
+			Docs            bool     `json:"docs_check_passed"`
+			Scenario        string   `json:"lab_scenario"`
+			ScenarioStatus  string   `json:"lab_scenario_status"`
+			ReportSHA       string   `json:"lab_report_sha256"`
+			ContractSHA     string   `json:"lab_contract_sha256"`
+			RedactionPassed bool     `json:"redaction_passed"`
+			OutputBounded   bool     `json:"output_bounded"`
+			CompletedChecks []string `json:"completed_checks"`
+		} `json:"validation"`
+		Decision struct {
+			BuilderComplete bool   `json:"global_builder_source_checkpoint_complete"`
+			Dimension       bool   `json:"projection_dimension_selected"`
+			Encoding        bool   `json:"navigation_encoding_selected"`
+			Format          bool   `json:"physical_format_selected"`
+			Serving         bool   `json:"serving_integration_authorized"`
+			Million         bool   `json:"million_vector_run_authorized"`
+			NextStep        string `json:"next_step"`
+		} `json:"decision"`
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	objectID := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	digest := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	if evidence.SchemaVersion != 1 || evidence.Phase != "6H.8A" || evidence.Classification != "source-qualified-packed-global-navigation-builder-search" || evidence.QualificationStatus != "passed_source_builder_checkpoint" || !evidence.SourceTreesClean || evidence.ServingChanged || evidence.FormatChanged || evidence.ProductionChanged {
+		t.Fatalf("invalid packed global navigation identity: %+v", evidence)
+	}
+	if len(evidence.SourceRevisions) != 2 {
+		t.Fatalf("packed global source revisions = %+v", evidence.SourceRevisions)
+	}
+	for name, revision := range evidence.SourceRevisions {
+		if name == "" || !objectID.MatchString(revision) {
+			t.Fatalf("invalid packed global source revision %q=%q", name, revision)
+		}
+	}
+	builder := evidence.Builder
+	if !builder.QualificationOnly || !builder.Streaming || !builder.StrictPopulation || builder.IdentityBytes != 16 || builder.LevelBytes != 1 || builder.OffsetBytes != 4 || builder.NeighborBytes != 4 || builder.LevelZeroSlots != 32 || builder.UpperSlots != 16 || !builder.CrossRange || !builder.Repair || builder.CandidateExtension || builder.NonDirectNavigation {
+		t.Fatalf("invalid packed global builder contract: %+v", builder)
+	}
+	if !evidence.Encodings.Float32.Supported || !evidence.Encodings.SignedInt8.Supported || !digest.MatchString(evidence.Encodings.Float32.SHA) || !digest.MatchString(evidence.Encodings.SignedInt8.SHA) || evidence.Encodings.Float32.SHA == evidence.Encodings.SignedInt8.SHA {
+		t.Fatalf("invalid packed global encoding fixtures: %+v", evidence.Encodings)
+	}
+	search := evidence.Search
+	if !search.EntryPoint || !search.Frontier || !search.InnerProduct || !search.Cosine || !search.SquaredL2 || !search.Eligibility || !search.Cancellation || !search.CandidateBudget || search.ScoreAuthority {
+		t.Fatalf("invalid packed global search source: %+v", search)
+	}
+	memory := evidence.Memory
+	if memory.Maximum != 512<<20 || memory.Workspace != 32<<20 || memory.Int8Reserved != 413266688 || memory.Int8WithWorkspace != memory.Int8Reserved+memory.Workspace || memory.Int8WithWorkspace > memory.Maximum || memory.Float32Reserved != 3225266688 || memory.Float32Admitted || !memory.ResidentRecheck {
+		t.Fatalf("invalid packed global memory admission: %+v", memory)
+	}
+	invariants := evidence.Invariants
+	if !invariants.Float32Authority || invariants.ExactNavigation || invariants.NavigationPublic || invariants.CandidateRaised || invariants.MemoryRaised || invariants.Generation || invariants.DefaultsEnabled {
+		t.Fatalf("packed global source weakened invariants: %+v", invariants)
+	}
+	validation := evidence.Validation
+	if !validation.SerialTests || !validation.Race || !validation.Docs || validation.Scenario != "SR-ANN-MATRIX-001" || validation.ScenarioStatus != "passed" || !digest.MatchString(validation.ReportSHA) || !digest.MatchString(validation.ContractSHA) || !validation.RedactionPassed || !validation.OutputBounded || len(validation.CompletedChecks) != 4 {
+		t.Fatalf("invalid packed global validation: %+v", validation)
+	}
+	checks := map[string]struct{}{
+		"ann-global-navigation-packed-builder-deterministic": {},
+		"ann-global-navigation-cross-range-topology":         {},
+		"ann-global-navigation-search-source-bounded":        {},
+		"ann-global-navigation-memory-admission-bounded":     {},
+	}
+	for _, check := range validation.CompletedChecks {
+		if _, ok := checks[check]; !ok {
+			t.Fatalf("unexpected packed global check %q", check)
+		}
+		delete(checks, check)
+	}
+	if len(checks) != 0 {
+		t.Fatalf("missing packed global checks: %+v", checks)
+	}
+	decision := evidence.Decision
+	if !decision.BuilderComplete || decision.Dimension || decision.Encoding || decision.Format || decision.Serving || decision.Million || decision.NextStep == "" {
+		t.Fatalf("invalid packed global decision: %+v", decision)
+	}
+}
+
 func TestPhase0DevelopmentBaselineArtifacts(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "docs", "implementation", "unreleased", "semantic-refactoring", "baselines")
 	reportPath := filepath.Join(root, "phase0-development-arm64.json")
