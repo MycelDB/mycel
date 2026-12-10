@@ -1,6 +1,6 @@
 # Phase 6H.8A global HNSW navigation feasibility plan
 
-Status: Implementation in progress — deterministic projection/encoding fixtures and segment-coverage oracles complete; global builder and production selection pending qualification
+Status: Implementation in progress — deterministic projection/encoding fixtures, segment-coverage oracles and a qualification-only packed global builder/search source are complete; the 100,000-vector matrix and production selection remain pending
 
 Prepared: 2026-12-09
 
@@ -296,16 +296,33 @@ The first delivery step is complete without changing serving behavior:
 - the rejected progressive diagnostic now reports how many exact Top-10 items
   and ranges its deepened segment set selected.
 
-These helpers are qualification-only. No reader, builder, retrieval policy,
-physical format or production default selects them. Clean-source contract
-evidence is pinned in
-[`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json).
+The second delivery step is also complete behind controlled tests only:
+
+- a streaming builder accepts strictly ordered identities and immediately packs
+  navigation values rather than retaining per-node vector slices;
+- identities, levels, offsets and all level adjacency use contiguous arrays with
+  fixed bounded `M0`/`M` slots and UInt32 global node ordinals;
+- Float32 and signed-int8 navigation sources share one logically global graph,
+  entry point, hierarchy and execution-wide search frontier;
+- level-zero repair and validation preserve bounded reachability without
+  creating isolated physical-range graphs;
+- unit fixtures pin deterministic topology digests for both encodings and prove
+  cross-range edges, all three metrics, eligibility, cancellation and the hard
+  candidate budget; and
+- the builder and search source remain unexported from the HNSW subsystem and
+  have no storage, read-view, retrieval-policy or daemon composition path.
+
+These helpers are qualification-only. No serving reader, physical format or
+production default selects them. Clean-source contract evidence for the first
+checkpoint is pinned in
+[`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json); the packed-builder checkpoint must be pinned after its clean Lab run.
 
 ## Delivery sequence
 
 1. **Complete:** add diagnostic segment-coverage oracles and deterministic
    projection/encoding unit fixtures without changing serving behavior.
-2. Add a packed global builder and search source behind controlled tests only.
+2. **Complete:** add a packed global builder and search source behind controlled
+   tests only.
 3. Run and record the 100,000-vector feasibility matrix.
 4. Select or reject navigation dimensions, encoding and effort from evidence.
 5. If selected, add the checksummed companion and aggregate-manifest version,

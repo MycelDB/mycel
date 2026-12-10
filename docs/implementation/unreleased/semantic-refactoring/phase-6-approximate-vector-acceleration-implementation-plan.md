@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and 6H.8A projection fixtures and segment-coverage oracles are complete before global builder work, AMD64 and operational qualification
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and 6H.8A projection fixtures, segment-coverage oracles and a qualification-only packed global builder/search source are complete before the 100,000-vector matrix, AMD64 and operational qualification
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -141,8 +141,9 @@ approval-bound.
   one logically global HNSW topology with compact deterministic navigation
   representations, bounded physical capture/build units and one execution-wide
   frontier; no projection dimension or encoding is preselected. Deterministic
-  projected Float32/signed-int8 fixtures and exact-range/progressive-selection
-  coverage oracles are now committed without changing serving behavior.
+  projected Float32/signed-int8 fixtures, exact-range/progressive-selection
+  coverage oracles and a packed cross-range global builder/search source are now
+  committed without changing serving behavior or physical formats.
 
 ## Fixed implementation decisions
 

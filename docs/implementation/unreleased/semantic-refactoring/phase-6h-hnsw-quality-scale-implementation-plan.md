@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and 6H.8A global-navigation projection fixtures and segment-coverage oracles are complete before global builder work, AMD64 and operational qualification
+Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist and progressive 6H.8 fan-out correction both failed, and 6H.8A now has qualification-only projection fixtures, segment-coverage oracles and a packed global builder/search source before the 100,000-vector matrix, AMD64 and operational qualification
 
 Prepared: 2026-12-06
 
@@ -655,9 +655,16 @@ and signed-int8 navigation fixtures and adds bounded exact-range/progressive
 selection coverage oracles to controlled evidence. They are qualification-only;
 serving behavior and physical formats remain unchanged.
 
-Exit: not achieved. A packed global builder and search source must precede the
-100,000-vector global-navigation matrix. No repeated release test is authorized
-until a selected candidate passes the cold native ARM64 stress gate.
+The qualification-only packed builder now streams strictly ordered identities
+into contiguous IDs, levels, offsets, navigation codes and bounded adjacency,
+and its single search source traverses cross-range edges under one candidate
+ledger. Float32 and signed-int8 topology digests, all metrics, eligibility,
+cancellation and hard-budget behavior are pinned in source tests. Serving and
+physical formats remain unchanged.
+
+Exit: not achieved. The 100,000-vector global-navigation matrix must select or
+reject the packed candidates. No repeated release test is authorized until a
+selected candidate passes the cold native ARM64 stress gate.
 
 ## Acceptance gates
 
