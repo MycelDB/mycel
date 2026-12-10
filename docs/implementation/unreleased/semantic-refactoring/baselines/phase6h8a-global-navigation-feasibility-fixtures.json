@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8A",
+  "classification": "source-qualified-global-navigation-feasibility-fixtures",
+  "qualification_status": "passed_source_feasibility_checkpoint",
+  "source_revisions": {
+    "mycel": "5fc539b685403eb9f9842199e78257a9aaf85c08",
+    "mycel_lab": "34d749efe4d29a476fd8f0ae6b8ee6c8941a8917"
+  },
+  "source_trees_clean": true,
+  "serving_behavior_changed": false,
+  "physical_format_changed": false,
+  "production_policy_changed": false,
+  "projection_fixture": {
+    "domain": "mycel/hnsw/global-navigation-projection/v1",
+    "algorithm": "deterministic-signed-hadamard-sampled-coordinates",
+    "canonical_accumulation": "FLOAT64_FIXED_ORDER",
+    "output_rounding": "IEEE754_FLOAT32_TIES_TO_EVEN",
+    "configuration_derived": true,
+    "cross_architecture_golden_sha256": "d7a3125140d2a94be2b2d117c73237e408bc9488534dee23e62a1815e6424d3a"
+  },
+  "signed_int8_fixture": {
+    "symmetric_minimum": -127,
+    "symmetric_maximum": 127,
+    "scale_format": "FLOAT32",
+    "rounding": "TIES_TO_EVEN",
+    "dot_accumulation": "EXACT_INT64",
+    "score_authority": false
+  },
+  "segment_coverage_oracles": {
+    "parameter_matrix_exact_top10_range_histogram": true,
+    "progressive_deepened_exact_top10_item_coverage": true,
+    "progressive_deepened_exact_range_coverage": true,
+    "bounded_aggregate_output": true,
+    "serving_routing_metadata": false
+  },
+  "invariants": {
+    "authoritative_float32_unchanged": true,
+    "exact_uses_graph_navigation": false,
+    "projected_scores_public": false,
+    "candidate_ceiling_raised": false,
+    "memory_ceiling_raised": false,
+    "adaptive_defaults_enabled": false
+  },
+  "validation": {
+    "serial_make_test_passed": true,
+    "focused_race_passed": true,
+    "docs_check_passed": true,
+    "lab_scenario": "SR-ANN-MATRIX-001",
+    "lab_scenario_status": "passed",
+    "lab_report_sha256": "f983d1526d8adff85b5d5d87dcb96eba8412b1ac89648c1f74d246d885be96ac",
+    "lab_contract_sha256": "c822755fadc7850a1a7738481e4ee0a8a40d24ac38c3942ed9fab33a19143e30",
+    "redaction_passed": true,
+    "output_bounded": true,
+    "completed_checks": [
+      "ann-global-navigation-projection-deterministic",
+      "ann-global-navigation-int8-bounded",
+      "ann-segment-coverage-oracles-bounded"
+    ]
+  },
+  "decision": {
+    "projection_dimension_selected": false,
+    "navigation_encoding_selected": false,
+    "global_builder_implemented": false,
+    "million_vector_run_authorized": false,
+    "next_step": "implement a packed global builder and search source behind controlled tests only"
+  }
+}

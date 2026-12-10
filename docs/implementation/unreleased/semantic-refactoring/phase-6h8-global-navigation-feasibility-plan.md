@@ -8,7 +8,7 @@ Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refa
 
 Parent plans: [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md) and [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
 
-Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json) and [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json)
+Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json) and [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json)
 
 ## Purpose
 
@@ -297,7 +297,9 @@ The first delivery step is complete without changing serving behavior:
   and ranges its deepened segment set selected.
 
 These helpers are qualification-only. No reader, builder, retrieval policy,
-physical format or production default selects them.
+physical format or production default selects them. Clean-source contract
+evidence is pinned in
+[`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json).
 
 ## Delivery sequence
 
