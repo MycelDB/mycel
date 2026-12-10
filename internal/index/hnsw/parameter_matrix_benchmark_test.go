@@ -38,53 +38,54 @@ const (
 )
 
 type parameterMatrixEvidence struct {
-	SchemaVersion            int                       `json:"schema_version"`
-	ConfigurationID          string                    `json:"configuration_id"`
-	DatasetID                string                    `json:"dataset_id"`
-	DatasetClass             string                    `json:"dataset_class"`
-	DatasetSHA256            string                    `json:"dataset_sha256"`
-	GroundTruthSHA256        string                    `json:"ground_truth_sha256"`
-	SourceRevision           string                    `json:"source_revision"`
-	SourceClean              bool                      `json:"source_clean"`
-	GOOS                     string                    `json:"goos"`
-	GOARCH                   string                    `json:"goarch"`
-	GoVersion                string                    `json:"go_version"`
-	CPU                      string                    `json:"cpu"`
-	LogicalCPUs              int                       `json:"logical_cpus"`
-	TotalMemoryBytes         uint64                    `json:"total_memory_bytes"`
-	AvailableDiskBytes       uint64                    `json:"available_disk_bytes"`
-	Population               int                       `json:"population"`
-	Dimensions               int                       `json:"dimensions"`
-	Metric                   string                    `json:"metric"`
-	MaximumConnections       uint32                    `json:"maximum_connections"`
-	MaximumBaseConnections   uint32                    `json:"maximum_base_connections"`
-	ConstructionEffort       uint32                    `json:"construction_effort"`
-	NeighborSelectionMode    string                    `json:"neighbor_selection_mode"`
-	CandidateExtension       bool                      `json:"candidate_extension"`
-	NavigationMode           string                    `json:"navigation_mode"`
-	SegmentEntries           int                       `json:"segment_entries"`
-	SegmentCount             int                       `json:"segment_count"`
-	CandidateBudget          uint64                    `json:"candidate_budget"`
-	ExactFilteredThreshold   int                       `json:"exact_filtered_candidate_threshold"`
-	ExactFallbackFilters     []uint32                  `json:"exact_fallback_selectivity_basis_points"`
-	BuildNanoseconds         int64                     `json:"build_nanoseconds"`
-	WriteNanoseconds         int64                     `json:"write_nanoseconds"`
-	OpenNanoseconds          int64                     `json:"open_nanoseconds"`
-	BuildTotalAllocatedBytes uint64                    `json:"build_total_allocated_bytes"`
-	PeakHeapAllocatedBytes   uint64                    `json:"peak_heap_allocated_bytes"`
-	PeakSystemMemoryBytes    uint64                    `json:"peak_system_memory_bytes"`
-	ArtifactBytes            uint64                    `json:"artifact_bytes"`
-	ArtifactSHA256           string                    `json:"artifact_sha256"`
-	VectorSectionBytes       uint64                    `json:"vector_section_bytes"`
-	MaximumMappedSearchBytes uint64                    `json:"maximum_mapped_search_bytes"`
-	NavigationMinimum        float64                   `json:"navigation_normalization_minimum"`
-	NavigationMaximum        float64                   `json:"navigation_normalization_maximum"`
-	Recall                   []tuningRecallEvidence    `json:"recall"`
-	SearchLatency            []tuningLatencyEvidence   `json:"search_latency"`
-	CandidatesExamined       []tuningCandidateEvidence `json:"candidates_examined"`
-	QualifiedEfforts         []int                     `json:"qualified_efforts"`
-	MinimumRecallAt10        float64                   `json:"minimum_recall_at_10"`
-	MaximumP95Nanoseconds    int64                     `json:"maximum_p95_nanoseconds"`
+	SchemaVersion            int                              `json:"schema_version"`
+	ConfigurationID          string                           `json:"configuration_id"`
+	DatasetID                string                           `json:"dataset_id"`
+	DatasetClass             string                           `json:"dataset_class"`
+	DatasetSHA256            string                           `json:"dataset_sha256"`
+	GroundTruthSHA256        string                           `json:"ground_truth_sha256"`
+	SourceRevision           string                           `json:"source_revision"`
+	SourceClean              bool                             `json:"source_clean"`
+	GOOS                     string                           `json:"goos"`
+	GOARCH                   string                           `json:"goarch"`
+	GoVersion                string                           `json:"go_version"`
+	CPU                      string                           `json:"cpu"`
+	LogicalCPUs              int                              `json:"logical_cpus"`
+	TotalMemoryBytes         uint64                           `json:"total_memory_bytes"`
+	AvailableDiskBytes       uint64                           `json:"available_disk_bytes"`
+	Population               int                              `json:"population"`
+	Dimensions               int                              `json:"dimensions"`
+	Metric                   string                           `json:"metric"`
+	MaximumConnections       uint32                           `json:"maximum_connections"`
+	MaximumBaseConnections   uint32                           `json:"maximum_base_connections"`
+	ConstructionEffort       uint32                           `json:"construction_effort"`
+	NeighborSelectionMode    string                           `json:"neighbor_selection_mode"`
+	CandidateExtension       bool                             `json:"candidate_extension"`
+	NavigationMode           string                           `json:"navigation_mode"`
+	SegmentEntries           int                              `json:"segment_entries"`
+	SegmentCount             int                              `json:"segment_count"`
+	CandidateBudget          uint64                           `json:"candidate_budget"`
+	ExactFilteredThreshold   int                              `json:"exact_filtered_candidate_threshold"`
+	ExactFallbackFilters     []uint32                         `json:"exact_fallback_selectivity_basis_points"`
+	BuildNanoseconds         int64                            `json:"build_nanoseconds"`
+	WriteNanoseconds         int64                            `json:"write_nanoseconds"`
+	OpenNanoseconds          int64                            `json:"open_nanoseconds"`
+	BuildTotalAllocatedBytes uint64                           `json:"build_total_allocated_bytes"`
+	PeakHeapAllocatedBytes   uint64                           `json:"peak_heap_allocated_bytes"`
+	PeakSystemMemoryBytes    uint64                           `json:"peak_system_memory_bytes"`
+	ArtifactBytes            uint64                           `json:"artifact_bytes"`
+	ArtifactSHA256           string                           `json:"artifact_sha256"`
+	VectorSectionBytes       uint64                           `json:"vector_section_bytes"`
+	MaximumMappedSearchBytes uint64                           `json:"maximum_mapped_search_bytes"`
+	NavigationMinimum        float64                          `json:"navigation_normalization_minimum"`
+	NavigationMaximum        float64                          `json:"navigation_normalization_maximum"`
+	Recall                   []tuningRecallEvidence           `json:"recall"`
+	SearchLatency            []tuningLatencyEvidence          `json:"search_latency"`
+	CandidatesExamined       []tuningCandidateEvidence        `json:"candidates_examined"`
+	QualifiedEfforts         []int                            `json:"qualified_efforts"`
+	MinimumRecallAt10        float64                          `json:"minimum_recall_at_10"`
+	MaximumP95Nanoseconds    int64                            `json:"maximum_p95_nanoseconds"`
+	SegmentCoverage          []releaseSegmentCoverageEvidence `json:"segment_coverage"`
 }
 
 type parameterMatrixConfiguration struct {
@@ -152,6 +153,14 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 	}
 	entries, indexByID := qualificationEntries(dataset.Population)
 	sort.Slice(entries, func(left, right int) bool { return entries[left].ID < entries[right].ID })
+	segmentByIndex, err := parameterMatrixSegmentByPopulationIndex(entries, indexByID, matrix.segmentEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentCoverage, err := summarizeReleaseSegmentCoverage(truth, segmentByIndex, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime.ReadMemStats(&beforeBuild)
 	index, buildElapsed, writeElapsed, openElapsed, err := buildParameterMatrixIndex(context.Background(), t.TempDir(), entries, matrix)
 	if err != nil {
@@ -178,7 +187,7 @@ func TestControlledANNParameterMatrixEvidence(t *testing.T) {
 		BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc), PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys,
 		ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, VectorSectionBytes: index.VectorSectionBytes(), MaximumMappedSearchBytes: MaximumMappedVectorSearchBytes, NavigationMinimum: index.normMin, NavigationMaximum: index.normMax,
 		Recall: recall, SearchLatency: latency, CandidatesExamined: candidates, QualifiedEfforts: qualifiedEfforts,
-		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond),
+		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), SegmentCoverage: segmentCoverage,
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {

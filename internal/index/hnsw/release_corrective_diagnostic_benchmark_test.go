@@ -41,41 +41,43 @@ type releaseCorrectiveSegmentEvidence struct {
 }
 
 type releaseCorrectiveResult struct {
-	Strategy   releaseCorrectiveStrategy          `json:"strategy"`
-	Recall     []tuningRecallEvidence             `json:"recall"`
-	Latency    tuningLatencyEvidence              `json:"latency"`
-	Candidates tuningCandidateEvidence            `json:"candidates"`
-	Segments   []releaseCorrectiveSegmentEvidence `json:"segments"`
-	Qualified  bool                               `json:"qualified"`
+	Strategy   releaseCorrectiveStrategy           `json:"strategy"`
+	Recall     []tuningRecallEvidence              `json:"recall"`
+	Latency    tuningLatencyEvidence               `json:"latency"`
+	Candidates tuningCandidateEvidence             `json:"candidates"`
+	Segments   []releaseCorrectiveSegmentEvidence  `json:"segments"`
+	Routing    []releaseProgressiveRoutingEvidence `json:"routing"`
+	Qualified  bool                                `json:"qualified"`
 }
 
 type releaseCorrectiveEvidence struct {
-	SchemaVersion            int                       `json:"schema_version"`
-	DatasetID                string                    `json:"dataset_id"`
-	DatasetSHA256            string                    `json:"dataset_sha256"`
-	GroundTruthSHA256        string                    `json:"ground_truth_sha256"`
-	SourceRevision           string                    `json:"source_revision"`
-	SourceClean              bool                      `json:"source_clean"`
-	GOOS                     string                    `json:"goos"`
-	GOARCH                   string                    `json:"goarch"`
-	GoVersion                string                    `json:"go_version"`
-	LogicalCPUs              int                       `json:"logical_cpus"`
-	Population               int                       `json:"population"`
-	Dimensions               int                       `json:"dimensions"`
-	Metric                   string                    `json:"metric"`
-	SegmentEntries           int                       `json:"segment_entries"`
-	SegmentCount             int                       `json:"segment_count"`
-	CandidateBudget          uint64                    `json:"candidate_budget"`
-	BuildNanoseconds         int64                     `json:"build_nanoseconds"`
-	WriteNanoseconds         int64                     `json:"write_nanoseconds"`
-	OpenNanoseconds          int64                     `json:"open_nanoseconds"`
-	ArtifactBytes            uint64                    `json:"artifact_bytes"`
-	ArtifactSHA256           string                    `json:"artifact_sha256"`
-	VectorSectionBytes       uint64                    `json:"vector_section_bytes"`
-	MaximumMappedSearchBytes uint64                    `json:"maximum_mapped_search_bytes"`
-	MinimumRecallAt10        float64                   `json:"minimum_recall_at_10"`
-	MaximumP95Nanoseconds    int64                     `json:"maximum_p95_nanoseconds"`
-	Results                  []releaseCorrectiveResult `json:"results"`
+	SchemaVersion            int                              `json:"schema_version"`
+	DatasetID                string                           `json:"dataset_id"`
+	DatasetSHA256            string                           `json:"dataset_sha256"`
+	GroundTruthSHA256        string                           `json:"ground_truth_sha256"`
+	SourceRevision           string                           `json:"source_revision"`
+	SourceClean              bool                             `json:"source_clean"`
+	GOOS                     string                           `json:"goos"`
+	GOARCH                   string                           `json:"goarch"`
+	GoVersion                string                           `json:"go_version"`
+	LogicalCPUs              int                              `json:"logical_cpus"`
+	Population               int                              `json:"population"`
+	Dimensions               int                              `json:"dimensions"`
+	Metric                   string                           `json:"metric"`
+	SegmentEntries           int                              `json:"segment_entries"`
+	SegmentCount             int                              `json:"segment_count"`
+	CandidateBudget          uint64                           `json:"candidate_budget"`
+	BuildNanoseconds         int64                            `json:"build_nanoseconds"`
+	WriteNanoseconds         int64                            `json:"write_nanoseconds"`
+	OpenNanoseconds          int64                            `json:"open_nanoseconds"`
+	ArtifactBytes            uint64                           `json:"artifact_bytes"`
+	ArtifactSHA256           string                           `json:"artifact_sha256"`
+	VectorSectionBytes       uint64                           `json:"vector_section_bytes"`
+	MaximumMappedSearchBytes uint64                           `json:"maximum_mapped_search_bytes"`
+	MinimumRecallAt10        float64                          `json:"minimum_recall_at_10"`
+	MaximumP95Nanoseconds    int64                            `json:"maximum_p95_nanoseconds"`
+	SegmentCoverage          []releaseSegmentCoverageEvidence `json:"segment_coverage"`
+	Results                  []releaseCorrectiveResult        `json:"results"`
 }
 
 type correctiveSegmentPassOutcome struct {
@@ -168,6 +170,14 @@ func TestControlledANNReleaseCorrectiveDiagnostic(t *testing.T) {
 	entries, indexByID := qualificationEntries(dataset.Population)
 	sort.Slice(entries, func(left, right int) bool { return entries[left].ID < entries[right].ID })
 	matrix := selectedReleaseMatrix(spec)
+	segmentByIndex, err := parameterMatrixSegmentByPopulationIndex(entries, indexByID, matrix.segmentEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentCoverage, err := summarizeReleaseSegmentCoverage(truth, segmentByIndex, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	deadline, _ := t.Deadline()
 	runCtx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
@@ -189,7 +199,7 @@ func TestControlledANNReleaseCorrectiveDiagnostic(t *testing.T) {
 	results := make([]releaseCorrectiveResult, 0, len(strategies))
 	qualified := false
 	for _, strategy := range strategies {
-		result := evaluateReleaseCorrectiveStrategy(t, runCtx, index, matrix.candidateBudget, strategy, spec, dataset, truth, indexByID, contract.MinimumRecallAt10)
+		result := evaluateReleaseCorrectiveStrategy(t, runCtx, index, matrix.candidateBudget, strategy, spec, dataset, truth, indexByID, segmentByIndex, contract.MinimumRecallAt10)
 		results = append(results, result)
 		qualified = qualified || result.Qualified
 	}
@@ -198,7 +208,7 @@ func TestControlledANNReleaseCorrectiveDiagnostic(t *testing.T) {
 		SourceRevision: preflight.revision, SourceClean: preflight.clean, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), LogicalCPUs: runtime.NumCPU(),
 		Population: spec.Population, Dimensions: spec.Dimensions, Metric: spec.Metric, SegmentEntries: matrix.segmentEntries, SegmentCount: len(index.readers), CandidateBudget: matrix.candidateBudget,
 		BuildNanoseconds: buildElapsed.Nanoseconds(), WriteNanoseconds: writeElapsed.Nanoseconds(), OpenNanoseconds: openElapsed.Nanoseconds(), ArtifactBytes: index.artifact.Bytes, ArtifactSHA256: index.artifact.SHA256, VectorSectionBytes: index.VectorSectionBytes(), MaximumMappedSearchBytes: MaximumMappedVectorSearchBytes,
-		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), Results: results,
+		MinimumRecallAt10: contract.MinimumRecallAt10, MaximumP95Nanoseconds: int64(50 * time.Millisecond), SegmentCoverage: segmentCoverage, Results: results,
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
@@ -210,19 +220,22 @@ func TestControlledANNReleaseCorrectiveDiagnostic(t *testing.T) {
 	}
 }
 
-func evaluateReleaseCorrectiveStrategy(t *testing.T, ctx context.Context, index *parameterMatrixIndex, candidateBudget uint64, strategy releaseCorrectiveStrategy, spec annqual.DatasetSpec, dataset annqual.Dataset, truth annqual.GroundTruth, indexByID map[string]uint32, minimumRecall float64) releaseCorrectiveResult {
+func evaluateReleaseCorrectiveStrategy(t *testing.T, ctx context.Context, index *parameterMatrixIndex, candidateBudget uint64, strategy releaseCorrectiveStrategy, spec annqual.DatasetSpec, dataset annqual.Dataset, truth annqual.GroundTruth, indexByID map[string]uint32, segmentByIndex []int, minimumRecall float64) releaseCorrectiveResult {
 	t.Helper()
 	type truthKey struct {
 		query       int
 		selectivity uint32
 	}
 	expected := make(map[truthKey]map[uint32]struct{}, len(truth.Records))
+	truthIndexes := make(map[truthKey][]uint32, len(truth.Records))
 	for _, record := range truth.Records {
 		values := make(map[uint32]struct{}, minInt(10, len(record.Indexes)))
 		for rank := 0; rank < len(record.Indexes) && rank < 10; rank++ {
 			values[record.Indexes[rank]] = struct{}{}
 		}
-		expected[truthKey{query: record.QueryIndex, selectivity: record.SelectivityBasisPoint}] = values
+		key := truthKey{query: record.QueryIndex, selectivity: record.SelectivityBasisPoint}
+		expected[key] = values
+		truthIndexes[key] = record.Indexes
 	}
 	type recallAggregate struct {
 		matches     int
@@ -242,6 +255,10 @@ func evaluateReleaseCorrectiveStrategy(t *testing.T, ctx context.Context, index 
 	var examined uint64
 	truncated := 0
 	segmentAggregates := make([]releaseCorrectiveSegmentEvidence, len(index.readers))
+	routingAggregates := make(map[uint32]*releaseProgressiveRoutingEvidence, len(spec.FilterSelectivityBasisPoints))
+	for _, selectivity := range spec.FilterSelectivityBasisPoints {
+		routingAggregates[selectivity] = &releaseProgressiveRoutingEvidence{SelectivityBasisPoints: selectivity}
+	}
 	for ordinal := range segmentAggregates {
 		segmentAggregates[ordinal].Ordinal = ordinal
 	}
@@ -251,7 +268,8 @@ func evaluateReleaseCorrectiveStrategy(t *testing.T, ctx context.Context, index 
 			eligible := eligibleIndexes[selectivity]
 			var searchResult correctiveSegmentSearchResult
 			var reranked []Candidate
-			if strategy.ExactFilteredThreshold != 0 && len(eligible) <= strategy.ExactFilteredThreshold {
+			usedANN := strategy.ExactFilteredThreshold == 0 || len(eligible) > strategy.ExactFilteredThreshold
+			if !usedANN {
 				reranked = exactParameterMatrixCandidates(query, spec.Metric, dataset.Population, eligible, idByIndex, 10)
 				searchResult.Examined = uint64(len(eligible))
 			} else {
@@ -267,6 +285,12 @@ func evaluateReleaseCorrectiveStrategy(t *testing.T, ctx context.Context, index 
 			examined += searchResult.Examined
 			if searchResult.Truncated {
 				truncated++
+			}
+			if usedANN {
+				key := truthKey{query: queryIndex, selectivity: selectivity}
+				if err := addReleaseProgressiveRoutingEvidence(routingAggregates[selectivity], truthIndexes[key], segmentByIndex, deepenedCorrectiveSegments(searchResult), 10); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, segment := range searchResult.segments {
 				aggregate := &segmentAggregates[segment.ordinal]
@@ -311,7 +335,7 @@ func evaluateReleaseCorrectiveStrategy(t *testing.T, ctx context.Context, index 
 	return releaseCorrectiveResult{
 		Strategy: strategy, Recall: recall, Latency: latency,
 		Candidates: tuningCandidateEvidence{Effort: strategy.DeepEffort, Examined: examined, TruncatedSearches: truncated},
-		Segments:   segmentAggregates, Qualified: qualified,
+		Segments:   segmentAggregates, Routing: finalizeReleaseProgressiveRoutingEvidence(routingAggregates, spec.FilterSelectivityBasisPoints), Qualified: qualified,
 	}
 }
 

@@ -1,6 +1,6 @@
 # Phase 6H.8A global HNSW navigation feasibility plan
 
-Status: Approved design checkpoint — implementation and production selection pending qualification
+Status: Implementation in progress — deterministic projection/encoding fixtures and segment-coverage oracles complete; global builder and production selection pending qualification
 
 Prepared: 2026-12-09
 
@@ -279,10 +279,30 @@ between a full-dimensional external/paged global builder, a different compact
 navigation representation within HNSW, or an explicit Technical Design Baseline
 amendment. It must not fall back to more independent-segment fan-out tuning.
 
+## Implementation checkpoint
+
+The first delivery step is complete without changing serving behavior:
+
+- a deterministic signed-Hadamard projection candidate uses immutable
+  configuration-derived signs and sampled coordinates, canonical Float64
+  accumulation and one Float32 rounding step;
+- a symmetric signed-int8 candidate uses a persisted Float32 scale, bounded
+  `[-127, 127]` codes and exact integer dot accumulation before deterministic
+  scale conversion;
+- cross-architecture golden fixtures pin projection coordinates, signs,
+  projected bytes, quantized bytes and scale;
+- the controlled parameter matrix now reports bounded histograms of how many
+  physical identity ranges contain each exact Top-10; and
+- the rejected progressive diagnostic now reports how many exact Top-10 items
+  and ranges its deepened segment set selected.
+
+These helpers are qualification-only. No reader, builder, retrieval policy,
+physical format or production default selects them.
+
 ## Delivery sequence
 
-1. Add diagnostic segment-coverage oracles and deterministic projection/encoding
-   unit fixtures without changing serving behavior.
+1. **Complete:** add diagnostic segment-coverage oracles and deterministic
+   projection/encoding unit fixtures without changing serving behavior.
 2. Add a packed global builder and search source behind controlled tests only.
 3. Run and record the 100,000-vector feasibility matrix.
 4. Select or reject navigation dimensions, encoding and effort from evidence.
