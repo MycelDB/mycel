@@ -69,6 +69,47 @@ func TestPackedGlobalBuilderIsDeterministicAndPacked(t *testing.T) {
 	}
 }
 
+func TestPackedGlobalFloat32TopologyMatchesObjectGraph(t *testing.T) {
+	configuration := packedFixtureConfiguration(indexmodel.MetricInnerProduct)
+	entries := make([]Entry, 128)
+	for index := range entries {
+		value := float32(index + 1)
+		entries[index] = Entry{ID: packedFixtureID(index + 1), Vector: []float32{value, float32(index%5) * 0.01, float32(index%7) * -0.01, 0.25}}
+	}
+	objectGraph, err := Build(entries, configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder, err := newPackedGlobalBuilder(configuration, packedGlobalBuildOptions{Encoding: packedNavigationFloat32, ExpectedEntries: len(entries)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if err := builder.Add(context.Background(), entry.ID, entry.Vector); err != nil {
+			t.Fatal(err)
+		}
+	}
+	packedGraph, err := builder.Finish(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packedGraph.entryPoint != objectGraph.entryPoint || packedGraph.maximumLevel != objectGraph.maximumLevel || len(packedGraph.ids) != len(objectGraph.nodes) {
+		t.Fatalf("packed topology header entry=%d/%d level=%d/%d count=%d/%d", packedGraph.entryPoint, objectGraph.entryPoint, packedGraph.maximumLevel, objectGraph.maximumLevel, len(packedGraph.ids), len(objectGraph.nodes))
+	}
+	for index, objectNode := range objectGraph.nodes {
+		if packedGraph.ids[index] != objectNode.id || packedGraph.levels[index] != objectNode.level {
+			t.Fatalf("packed node %d identity or level differs", index)
+		}
+		for level := 0; level <= int(objectNode.level); level++ {
+			packedNeighbors := packedGraph.neighbors(uint32(index), level)
+			objectNeighbors := objectNode.neighbors[level]
+			if fmt.Sprint(packedNeighbors) != fmt.Sprint(objectNeighbors) {
+				t.Fatalf("packed node %d level %d neighbors = %v, want %v", index, level, packedNeighbors, objectNeighbors)
+			}
+		}
+	}
+}
+
 func TestPackedGlobalBuilderConsumesProjectedNavigation(t *testing.T) {
 	projection, err := newNavigationProjection(8, 4, "packed-global-projection-fixture")
 	if err != nil {
