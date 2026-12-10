@@ -4,8 +4,8 @@
   "classification": "source-qualified-global-navigation-feasibility-fixtures",
   "qualification_status": "passed_source_feasibility_checkpoint",
   "source_revisions": {
-    "mycel": "5fc539b685403eb9f9842199e78257a9aaf85c08",
-    "mycel_lab": "34d749efe4d29a476fd8f0ae6b8ee6c8941a8917"
+    "mycel": "97d9cffbbe26cac4817cebaaee2a354ff7ab507f",
+    "mycel_lab": "8674222ec7e4592ad4bbf2ed2818c3fa5059703a"
   },
   "source_trees_clean": true,
   "serving_behavior_changed": false,
@@ -48,14 +48,15 @@
     "docs_check_passed": true,
     "lab_scenario": "SR-ANN-MATRIX-001",
     "lab_scenario_status": "passed",
-    "lab_report_sha256": "f983d1526d8adff85b5d5d87dcb96eba8412b1ac89648c1f74d246d885be96ac",
-    "lab_contract_sha256": "c822755fadc7850a1a7738481e4ee0a8a40d24ac38c3942ed9fab33a19143e30",
+    "lab_report_sha256": "9a3d0164b1e24648476cf63eccc7a0deeb96b8a6544bc9a6f6a4db502b0b4ef7",
+    "lab_contract_sha256": "133fbb1ecc019f3914e52edc9f54437268dd85cdb78544c593ba1230ae12e6f5",
     "redaction_passed": true,
     "output_bounded": true,
     "completed_checks": [
       "ann-global-navigation-projection-deterministic",
       "ann-global-navigation-int8-bounded",
-      "ann-segment-coverage-oracles-bounded"
+      "ann-segment-coverage-oracles-bounded",
+      "ann-global-navigation-fixture-evidence-pinned"
     ]
   },
   "decision": {

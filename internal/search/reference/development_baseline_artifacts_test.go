@@ -600,8 +600,23 @@ func TestPhase6H8AGlobalNavigationFeasibilityFixturesBaseline(t *testing.T) {
 		t.Fatalf("global navigation feasibility weakened invariants: %+v", invariants)
 	}
 	validation := evidence.Validation
-	if !validation.SerialTests || !validation.Race || !validation.Docs || validation.Scenario != "SR-ANN-MATRIX-001" || validation.ScenarioStatus != "passed" || !digest.MatchString(validation.ReportSHA) || !digest.MatchString(validation.ContractSHA) || !validation.RedactionPassed || !validation.OutputBounded || len(validation.CompletedChecks) != 3 {
+	if !validation.SerialTests || !validation.Race || !validation.Docs || validation.Scenario != "SR-ANN-MATRIX-001" || validation.ScenarioStatus != "passed" || !digest.MatchString(validation.ReportSHA) || !digest.MatchString(validation.ContractSHA) || !validation.RedactionPassed || !validation.OutputBounded || len(validation.CompletedChecks) != 4 {
 		t.Fatalf("invalid global navigation feasibility validation: %+v", validation)
+	}
+	expectedChecks := map[string]struct{}{
+		"ann-global-navigation-projection-deterministic": {},
+		"ann-global-navigation-int8-bounded":             {},
+		"ann-segment-coverage-oracles-bounded":           {},
+		"ann-global-navigation-fixture-evidence-pinned":  {},
+	}
+	for _, check := range validation.CompletedChecks {
+		if _, ok := expectedChecks[check]; !ok {
+			t.Fatalf("unexpected global navigation feasibility check %q", check)
+		}
+		delete(expectedChecks, check)
+	}
+	if len(expectedChecks) != 0 {
+		t.Fatalf("missing global navigation feasibility checks: %+v", expectedChecks)
 	}
 	if evidence.Decision.DimensionSelected || evidence.Decision.EncodingSelected || evidence.Decision.BuilderImplemented || evidence.Decision.MillionAuthorized || evidence.Decision.NextStep == "" {
 		t.Fatalf("invalid global navigation feasibility decision: %+v", evidence.Decision)
