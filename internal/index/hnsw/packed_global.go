@@ -173,6 +173,90 @@ func (graph *packedGlobalGraph) SearchContext(ctx context.Context, query []float
 	return search(ctx, source, query, options)
 }
 
+// searchContextWithUpperBeam is a Phase 6H.8A qualification-only search
+// variant. It retains one entry point and one execution-wide budget while
+// carrying a bounded candidate beam through upper layers instead of collapsing
+// every layer to one greedy node.
+func (graph *packedGlobalGraph) searchContextWithUpperBeam(ctx context.Context, query []float32, options SearchOptions, upperBeam int) (SearchResult, error) {
+	if upperBeam <= 1 {
+		return graph.SearchContext(ctx, query, options)
+	}
+	if graph == nil {
+		return SearchResult{}, errors.New("hnsw: packed global graph is nil")
+	}
+	source, err := graph.newSearchSource(query)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	configuration := source.searchConfiguration()
+	if options.Limit <= 0 {
+		return SearchResult{}, fmt.Errorf("%w: search limit must be positive", ErrInvalidConfiguration)
+	}
+	if options.Effort < options.Limit {
+		options.Effort = options.Limit
+	}
+	if options.Effort <= 0 || options.Effort > int(MaximumConstructionEffort) {
+		return SearchResult{}, fmt.Errorf("%w: search effort must be between 1 and %d", ErrInvalidConfiguration, MaximumConstructionEffort)
+	}
+	if upperBeam > int(MaximumConstructionEffort) {
+		return SearchResult{}, fmt.Errorf("%w: upper-layer beam must not exceed %d", ErrInvalidConfiguration, MaximumConstructionEffort)
+	}
+	if options.MaximumCandidates == 0 {
+		options.MaximumCandidates = uint64(options.Effort) * uint64(configuration.MaximumBaseConnections()+1)
+	}
+	if source.searchCount() == 0 {
+		return SearchResult{Candidates: []Candidate{}}, nil
+	}
+	entryPoint, ok, err := authorizedEntryPoint(ctx, source, options.Authorize)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	if !ok {
+		return SearchResult{Candidates: []Candidate{}}, nil
+	}
+	budget := searchBudget{maximum: options.MaximumCandidates, seen: make(map[uint32]struct{}, options.Effort*2)}
+	entryScore, err := source.searchScore(query, entryPoint, &budget)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	starts := []scoredNode{{index: entryPoint, score: entryScore}}
+	for level := int(source.searchMaximumLevel()); level > 0; level-- {
+		next, truncated, searchErr := searchLayer(ctx, source, query, starts, upperBeam, level, options.Authorize, &budget)
+		if searchErr != nil {
+			return SearchResult{}, searchErr
+		}
+		if truncated {
+			return SearchResult{Candidates: []Candidate{}, Examined: budget.examined, UniqueNodes: budget.unique, Truncated: true}, nil
+		}
+		starts = next
+		if len(starts) == 0 {
+			return SearchResult{Candidates: []Candidate{}, Examined: budget.examined, UniqueNodes: budget.unique}, nil
+		}
+	}
+	reservoir, truncated, err := searchLayer(ctx, source, query, starts, options.Effort, 0, options.Authorize, &budget)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	candidates := make([]Candidate, 0, minInt(options.Limit, len(reservoir)))
+	for _, item := range reservoir {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
+		id := source.searchID(item.index)
+		if options.Eligible != nil && !options.Eligible(id) {
+			continue
+		}
+		candidates = append(candidates, Candidate{ID: id, Score: item.score})
+		if len(candidates) == options.Limit {
+			break
+		}
+	}
+	return SearchResult{Candidates: candidates, Examined: budget.examined, UniqueNodes: budget.unique, Truncated: truncated}, nil
+}
+
 func (graph *packedGlobalGraph) Count() uint64 {
 	if graph == nil {
 		return 0

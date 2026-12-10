@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist, progressive 6H.8 fan-out correction and initial 6H.8A packed-global 100,000-vector stress candidates all failed, so representation/topology review, AMD64 and operational qualification remain pending
+Status: In progress — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope; the native ARM64 million-vector finalist, progressive 6H.8 fan-out correction and initial 6H.8A packed-global 100,000-vector stress candidates all failed, so a qualification-only full-dimensional topology upper-bound review is in progress while AMD64 and operational qualification remain pending
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 

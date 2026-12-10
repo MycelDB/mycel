@@ -276,6 +276,37 @@ func TestPackedGlobalSearchSourceSupportsMetricsAndEligibility(t *testing.T) {
 	}
 }
 
+func TestPackedGlobalUpperLayerBeamIsBoundedAndDeterministic(t *testing.T) {
+	graph := buildPackedGlobalFixture(t, packedNavigationFloat32, 256)
+	query := []float32{200, 0.02, -0.03, 0.25}
+	options := SearchOptions{Limit: 32, Effort: 64, MaximumCandidates: 10_000}
+	regular, err := graph.SearchContext(context.Background(), query, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beamOne, err := graph.searchContextWithUpperBeam(context.Background(), query, options, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(regular) != fmt.Sprint(beamOne) {
+		t.Fatalf("upper beam one changed regular search: regular=%+v beam=%+v", regular, beamOne)
+	}
+	first, err := graph.searchContextWithUpperBeam(context.Background(), query, options, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := graph.searchContextWithUpperBeam(context.Background(), query, options, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(first) != fmt.Sprint(second) || first.Truncated || first.Examined > options.MaximumCandidates || first.UniqueNodes > first.Examined || len(first.Candidates) != options.Limit {
+		t.Fatalf("bounded upper beam results first=%+v second=%+v", first, second)
+	}
+	if _, err := graph.searchContextWithUpperBeam(context.Background(), query, options, int(MaximumConstructionEffort)+1); err == nil {
+		t.Fatal("packed upper beam accepted an oversized beam")
+	}
+}
+
 func TestPackedGlobalReservationPreservesWorkingMemoryCeiling(t *testing.T) {
 	int8Configuration := DefaultConfiguration(256, indexmodel.MetricInnerProduct).Normalized()
 	int8Bytes, err := estimatePackedGlobalReservedBytes(1_000_000, int8Configuration, packedNavigationSignedInt8)

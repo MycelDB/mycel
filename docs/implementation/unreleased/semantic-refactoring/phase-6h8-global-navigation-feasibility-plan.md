@@ -1,6 +1,6 @@
 # Phase 6H.8A global HNSW navigation feasibility plan
 
-Status: Initial 100,000-vector stress matrix failed — the packed global source and runner remain qualification-only; projected Float32, projected signed-int8 and the full-dimensional control all missed the 0.98 advancement gate, so representative runs, storage integration and another million-vector run remain blocked pending a corrective review
+Status: Corrective topology upper-bound diagnostic in progress — the initial projected Float32, projected signed-int8 and greedy full-dimensional controls missed the 0.98 advancement gate; a qualification-only bounded upper-layer beam is authorized before the final denser-topology control, while representative runs, storage integration and another million-vector run remain blocked
 
 Prepared: 2026-12-09
 
@@ -361,6 +361,22 @@ largest compact candidate already failed the stress gate by a wide margin. The
 results and redaction-checked evidence are pinned in
 [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json).
 
+The approved corrective review begins with two topology upper bounds rather
+than another representation sweep:
+
+1. retain full-dimensional Float32, `M=16`, `M0=32` and
+   `efConstruction=200`, but carry a bounded beam through upper layers under the
+   same single entry point, global topology, frontier semantics and candidate
+   ledger; and
+2. only if that fails, run one final full-dimensional `M=32`, `M0=64`,
+   `efConstruction=400` diagnostic before deciding whether HNSW remains viable
+   for the stress contract.
+
+The upper beam is qualification-only, capped at 128, uses the unchanged
+500,000-candidate budget and does not create multiple entry points or serving
+policy. Full-dimensional controls remain development upper bounds rather than
+million-vector memory candidates.
+
 These helpers are qualification-only. No serving reader, physical format or
 production default selects them. Clean-source contract evidence for the first
 checkpoint is pinned in
@@ -374,7 +390,7 @@ checkpoint is pinned in
 2. **Complete:** add a packed global builder and search source behind controlled
    tests only.
 3. **Stress screen complete and failed:** run and record the bounded 100,000-vector stress matrix; stop dominated smaller/representative runs after the 256-dimensional and full-dimensional controls miss the gate.
-4. **Initial candidates rejected:** no navigation dimension, encoding or effort advances; conduct the corrective representation/topology review required by the rejection section.
+4. **Corrective review in progress:** run the full-dimensional bounded upper-layer-beam control, followed only on failure by the final denser-topology control; no navigation dimension or encoding advances meanwhile.
 5. If selected, add the checksummed companion and aggregate-manifest version,
    preserving versions 1–3 and predecessor rollback.
 6. Add opt-in retrieval integration, current-security traversal coverage,

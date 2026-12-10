@@ -25,6 +25,9 @@ const (
 	annGlobalNavigationDatasetEnv            = "MYCEL_ANN_GLOBAL_NAVIGATION_DATASET"
 	annGlobalNavigationDimensionsEnv         = "MYCEL_ANN_GLOBAL_NAVIGATION_DIMENSIONS"
 	annGlobalNavigationEncodingEnv           = "MYCEL_ANN_GLOBAL_NAVIGATION_ENCODING"
+	annGlobalNavigationMaximumConnectionsEnv = "MYCEL_ANN_GLOBAL_NAVIGATION_M"
+	annGlobalNavigationConstructionEffortEnv = "MYCEL_ANN_GLOBAL_NAVIGATION_EF_CONSTRUCTION"
+	annGlobalNavigationUpperBeamEnv          = "MYCEL_ANN_GLOBAL_NAVIGATION_UPPER_BEAM"
 	annGlobalNavigationEffortsEnv            = "MYCEL_ANN_GLOBAL_NAVIGATION_EFFORTS"
 	annGlobalNavigationExactThresholdEnv     = "MYCEL_ANN_GLOBAL_NAVIGATION_EXACT_THRESHOLD"
 	annGlobalNavigationRequireAdvancementEnv = "MYCEL_ANN_GLOBAL_NAVIGATION_REQUIRE_ADVANCEMENT"
@@ -43,6 +46,9 @@ type globalNavigationMatrixConfiguration struct {
 	datasetID              string
 	outputDimensions       int
 	encoding               packedNavigationEncoding
+	maximumConnections     int
+	constructionEffort     int
+	upperBeam              int
 	efforts                []int
 	exactFilteredThreshold int
 }
@@ -76,6 +82,7 @@ type globalNavigationMatrixEvidence struct {
 	NeighborSelectionMode         string                              `json:"neighbor_selection_mode"`
 	CandidateExtension            bool                                `json:"candidate_extension"`
 	NavigationMode                string                              `json:"navigation_mode"`
+	UpperLayerBeam                int                                 `json:"upper_layer_beam"`
 	CandidateBudget               uint64                              `json:"candidate_budget"`
 	ExactFilteredThreshold        int                                 `json:"exact_filtered_candidate_threshold"`
 	ExactFallbackFilters          []uint32                            `json:"exact_fallback_selectivity_basis_points"`
@@ -239,11 +246,11 @@ func TestControlledANNGlobalNavigationMatrixEvidence(t *testing.T) {
 	}
 
 	configuration := DefaultConfiguration(uint32(matrix.outputDimensions), qualificationMetric(t, spec.Metric))
-	configuration.MaximumConnections = 16
-	configuration.ConstructionEffort = 200
+	configuration.MaximumConnections = uint32(matrix.maximumConnections)
+	configuration.ConstructionEffort = uint32(matrix.constructionEffort)
 	configuration.NeighborSelectionMode = NeighborSelectionDiversified
 	configuration.NavigationMode = NavigationModeDirectMetric
-	configuration = configuration.WithMaximumBaseConnections(32).Normalized()
+	configuration = configuration.WithMaximumBaseConnections(uint32(matrix.maximumConnections * 2)).Normalized()
 	if err := configuration.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +337,7 @@ func TestControlledANNGlobalNavigationMatrixEvidence(t *testing.T) {
 		TotalMemoryBytes: preflight.memory, AvailableDiskBytes: preflight.disk, Population: spec.Population, AuthoritativeDimensions: spec.Dimensions,
 		NavigationDimensions: matrix.outputDimensions, Metric: spec.Metric, Projection: projectionName, ProjectionConfigurationSHA256: globalNavigationStringSHA256(fingerprint), Encoding: string(matrix.encoding),
 		MaximumConnections: configuration.MaximumConnections, MaximumBaseConnections: configuration.MaximumBaseConnections(), ConstructionEffort: configuration.ConstructionEffort,
-		NeighborSelectionMode: string(configuration.NeighborSelectionMode), CandidateExtension: configuration.CandidateExtension, NavigationMode: string(configuration.NavigationMode),
+		NeighborSelectionMode: string(configuration.NeighborSelectionMode), CandidateExtension: configuration.CandidateExtension, NavigationMode: string(configuration.NavigationMode), UpperLayerBeam: matrix.upperBeam,
 		CandidateBudget: annGlobalNavigationCandidateBudget, ExactFilteredThreshold: matrix.exactFilteredThreshold, ExactFallbackFilters: globalNavigationExactFallbackFilters(spec, matrix.exactFilteredThreshold), Efforts: append([]int(nil), matrix.efforts...),
 		TransformNanoseconds: transformElapsed.Nanoseconds(), InsertNanoseconds: insertElapsed.Nanoseconds(), FinishNanoseconds: finishElapsed.Nanoseconds(), BuildNanoseconds: buildElapsed.Nanoseconds(), DigestNanoseconds: digestElapsed.Nanoseconds(),
 		BuildTotalAllocatedBytes: positiveDelta(afterBuild.TotalAlloc, beforeBuild.TotalAlloc), PeakHeapAllocatedBytes: peaks.heap, PeakSystemMemoryBytes: peaks.sys,
@@ -360,6 +367,7 @@ func resolveGlobalNavigationMatrixConfiguration(t *testing.T) globalNavigationMa
 	t.Helper()
 	matrix := globalNavigationMatrixConfiguration{
 		datasetID: "ann-stress-random-ip-100k-768-v1", outputDimensions: 256, encoding: packedNavigationSignedInt8,
+		maximumConnections: 16, constructionEffort: 200, upperBeam: 1,
 		efforts: []int{200, 400, 800, 1_600}, exactFilteredThreshold: annGlobalNavigationExactThresholdDefault,
 	}
 	if value := strings.TrimSpace(os.Getenv(annGlobalNavigationDatasetEnv)); value != "" {
@@ -374,6 +382,27 @@ func resolveGlobalNavigationMatrixConfiguration(t *testing.T) globalNavigationMa
 	}
 	if value := strings.TrimSpace(os.Getenv(annGlobalNavigationEncodingEnv)); value != "" {
 		matrix.encoding = packedNavigationEncoding(strings.ToUpper(value))
+	}
+	if value := strings.TrimSpace(os.Getenv(annGlobalNavigationMaximumConnectionsEnv)); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 4 || parsed > 64 {
+			t.Fatalf("%s must be between 4 and 64", annGlobalNavigationMaximumConnectionsEnv)
+		}
+		matrix.maximumConnections = parsed
+	}
+	if value := strings.TrimSpace(os.Getenv(annGlobalNavigationConstructionEffortEnv)); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < matrix.maximumConnections || parsed > 4_096 {
+			t.Fatalf("%s must be between maximum connections and 4096", annGlobalNavigationConstructionEffortEnv)
+		}
+		matrix.constructionEffort = parsed
+	}
+	if value := strings.TrimSpace(os.Getenv(annGlobalNavigationUpperBeamEnv)); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 || parsed > 128 {
+			t.Fatalf("%s must be between 1 and 128", annGlobalNavigationUpperBeamEnv)
+		}
+		matrix.upperBeam = parsed
 	}
 	if value := strings.TrimSpace(os.Getenv(annGlobalNavigationEffortsEnv)); value != "" {
 		matrix.efforts = parseGlobalNavigationEfforts(t, value)
@@ -449,7 +478,7 @@ func globalNavigationStringSHA256(value string) string {
 }
 
 func globalNavigationConfigurationID(matrix globalNavigationMatrixConfiguration) string {
-	return fmt.Sprintf("global-%s-d%d-xf%d", strings.ToLower(string(matrix.encoding)), matrix.outputDimensions, matrix.exactFilteredThreshold)
+	return fmt.Sprintf("global-%s-d%d-m%d-efc%d-ub%d-xf%d", strings.ToLower(string(matrix.encoding)), matrix.outputDimensions, matrix.maximumConnections, matrix.constructionEffort, matrix.upperBeam, matrix.exactFilteredThreshold)
 }
 
 func projectGlobalNavigationQueries(queries [][]float32, projection *navigationProjection) ([][]float32, []time.Duration, error) {
@@ -526,10 +555,10 @@ func evaluateGlobalNavigationSearch(ctx context.Context, t *testing.T, graph *pa
 					aggregate.exact++
 				} else {
 					started := time.Now()
-					result, searchErr := graph.SearchContext(ctx, queryNavigation[queryIndex], SearchOptions{
+					result, searchErr := graph.searchContextWithUpperBeam(ctx, queryNavigation[queryIndex], SearchOptions{
 						Limit: effort, Effort: effort, MaximumCandidates: annGlobalNavigationCandidateBudget,
 						Eligible: func(id string) bool { return annqual.Eligible(seed, int(indexByID[id]), selectivity) },
-					})
+					}, matrix.upperBeam)
 					discoveryElapsed = time.Since(started)
 					if searchErr != nil {
 						t.Fatal(searchErr)
@@ -730,10 +759,13 @@ func globalNavigationBoolEnv(t *testing.T, name string, fallback bool) bool {
 func TestGlobalNavigationMatrixConfigurationIsBounded(t *testing.T) {
 	t.Setenv(annGlobalNavigationDimensionsEnv, "256")
 	t.Setenv(annGlobalNavigationEncodingEnv, "SIGNED_INT8")
+	t.Setenv(annGlobalNavigationMaximumConnectionsEnv, "32")
+	t.Setenv(annGlobalNavigationConstructionEffortEnv, "400")
+	t.Setenv(annGlobalNavigationUpperBeamEnv, "64")
 	t.Setenv(annGlobalNavigationEffortsEnv, "1600,200,800,400,1600")
 	t.Setenv(annGlobalNavigationExactThresholdEnv, "256")
 	matrix := resolveGlobalNavigationMatrixConfiguration(t)
-	if matrix.datasetID != "ann-stress-random-ip-100k-768-v1" || matrix.outputDimensions != 256 || matrix.encoding != packedNavigationSignedInt8 || matrix.exactFilteredThreshold != 256 {
+	if matrix.datasetID != "ann-stress-random-ip-100k-768-v1" || matrix.outputDimensions != 256 || matrix.encoding != packedNavigationSignedInt8 || matrix.maximumConnections != 32 || matrix.constructionEffort != 400 || matrix.upperBeam != 64 || matrix.exactFilteredThreshold != 256 {
 		t.Fatalf("global navigation matrix = %+v", matrix)
 	}
 	wantEfforts := []int{200, 400, 800, 1_600}

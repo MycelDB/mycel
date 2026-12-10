@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist, progressive 6H.8 fan-out correction and initial 6H.8A packed-global 100,000-vector stress candidates all failed, so representation/topology review, AMD64 and operational qualification remain pending
+Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist, progressive 6H.8 fan-out correction and initial 6H.8A packed-global 100,000-vector stress candidates all failed, so a qualification-only full-dimensional topology upper-bound review is in progress while AMD64 and operational qualification remain pending
 
 Prepared: 2026-12-06
 
