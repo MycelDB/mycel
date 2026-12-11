@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: spherical IVF-PQ scale control authorized — the 256-list candidate passed 100k and `MYCLIVP1`, but a 1,024-list augmented-L2 screen still needed 95.789% of the population without reaching 0.98 recall; one deterministic spherical inner-product routing control is next before accepting or rejecting million-vector feasibility
+Status: Phase 6H.8B exhausted without a million-vector finalist — Vamana failed the 100k gate; IVF-PQ passed 100k latency/recall and format checks, but augmented-L2 routing required 95.789% of the population and spherical routing reached only 0.479 recall at 25.3% work, so no cold million-vector run or serving advancement is authorized
 
 Prepared: 2026-12-11
 
@@ -209,12 +209,13 @@ Go SDK → Rust SDK → Console → Mycel Lab.
    `nprobe=512` reached only `0.964 / 0.971 / 0.977 / 1.000` recall while
    examining up to 95,789 of 100,000 vectors. This cannot satisfy the
    million-vector hard ledger by linear projection.
-10. Run one deterministic spherical inner-product coarse-routing control with
-    compact residual PQ. If it cannot pass recall while examining below half of
-    the 100k population, reject IVF-PQ million-vector feasibility.
-11. Only if that control passes, run one cold native ARM64 million-vector stress qualification before
-    representative, repeated ARM64, AMD64 or destructive operational
-    qualification.
+10. **Complete and failed:** deterministic spherical inner-product routing made
+    list populations balanced, but at `nprobe=256` examined 25,328 vectors and
+    reached only `0.479 / 0.432 / 0.384 / 1.000` recall. Quality tracked probe
+    fraction rather than semantic locality.
+11. **Blocked:** no cold million-vector, serving, representative, repeated ARM64,
+    AMD64 or destructive operational qualification is authorized. Return to an
+    explicit ANN architecture review without weakening any gate.
 
 ## Source checkpoint
 
@@ -320,14 +321,18 @@ The first compact scale screen is pinned in
 `baselines/phase6h8b-ivf-pq-1024-list-scale-screen-arm64.json`. Increasing the
 augmented-L2 coarse vocabulary from 256 to 1,024 lists did not create usable
 routing selectivity: at 512 probes it still scanned 95.789% of the population
-and missed recall. A final bounded control therefore uses deterministic
-spherical inner-product assignment/routing while retaining residual-PQ codes,
-authoritative Float32 reranking, security filtering and every existing gate.
+and missed recall. The final deterministic spherical inner-product control
+retained residual-PQ codes, authoritative Float32 reranking, security filtering
+and every existing gate. Its evidence is pinned in
+`baselines/phase6h8b-ivf-pq-spherical-scale-upper-bound-arm64.json`; balanced
+lists did not create semantic locality, and recall remained far below the gate
+at candidate-ledger-safe probe fractions.
 
 ## Current authorization boundary
 
-This document now authorizes a bounded scale-oriented 100k IVF-PQ list/probe
-screen and, only after it identifies a hard-ledger-safe candidate, one cold
-native ARM64 million-vector stress run. It does not authorize serving integration, a
-production adaptive default, representative data, AMD64, cloud provisioning
-without separate approval, or destructive qualification.
+This review authorizes no further Vamana or IVF construction, routing,
+quantization, format, million-vector or serving work. The qualification-only
+source and `MYCLIVP1` tests remain as reproducible evidence, not a selected
+physical family. Any next ANN candidate requires a new explicit architecture
+review. Production defaults, representative data, AMD64, cloud provisioning and
+destructive qualification remain blocked.

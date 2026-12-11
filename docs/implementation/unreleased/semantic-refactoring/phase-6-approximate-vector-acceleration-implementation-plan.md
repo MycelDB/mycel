@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress with a final IVF-PQ routing control — the 100k/format candidate passes, but 1,024-list augmented-L2 routing still scans 95.789% without reaching 0.98 recall; deterministic spherical inner-product routing is the last authorized scale control before million-vector feasibility is accepted or rejected
+Status: Blocked with no million-vector ANN finalist — HNSW and Vamana failed quality; IVF-PQ passed 100k and format checks but both augmented-L2 and spherical routing failed candidate-ledger-safe scale feasibility, so cold million-vector, serving and operational advancement require a new architecture review
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -166,7 +166,10 @@ approval-bound.
   untruncated at ten times the population. The first 1,024-list augmented-L2
   screen failed that projection: `nprobe=512` missed recall while examining
   95,789 vectors. One deterministic spherical inner-product routing control is
-  authorized; failure returns to architecture review without a million run.
+  authorized. It produced balanced lists but reached only `0.479 / 0.432 /
+  0.384 / 1.000` recall at 25,328 examined vectors. IVF-PQ million-vector
+  feasibility is therefore rejected without a dominated million run, and Phase
+  6 returns to architecture review with every gate unchanged.
 
 ## Fixed implementation decisions
 

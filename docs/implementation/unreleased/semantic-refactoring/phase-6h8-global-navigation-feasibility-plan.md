@@ -401,9 +401,9 @@ checkpoint is pinned in
 4. **Corrective review complete and failed:** the full-dimensional bounded upper-layer-beam and final denser-topology controls both missed the gate; no HNSW navigation dimension, encoding or topology advances.
 5. **Replacement-family review advanced:** Technical Design Baseline 2.1 is accepted; Vamana failed, IVF-Flat passed routing but failed scan latency, and residual IVF-PQ passed every 100,000-vector advancement gate at `nprobe=160`.
 6. **Complete:** define and validate the replacement candidate's checksummed `MYCLIVP1` companion format and recovery contract while preserving HNSW versions 1–3 and predecessor rollback.
-7. **Augmented-L2 screen failed:** 1,024 lists still missed recall while examining 95.789% of the 100k population. Run one final deterministic spherical inner-product routing control.
-8. Only if that control passes candidate-fraction, recall and latency gates, run one fresh cold native ARM64 million-vector stress qualification.
-9. Only on success add opt-in retrieval integration, current-security traversal coverage and serving corruption/restart tests, followed by representative datasets, repeated ARM64, native AMD64 and approved operational qualification.
+7. **Augmented-L2 screen failed:** 1,024 lists still missed recall while examining 95.789% of the 100k population.
+8. **Spherical control failed:** balanced lists reached only 0.479 unfiltered recall at 25.3% work.
+9. No cold million-vector, retrieval integration, representative, repeated ARM64, AMD64 or operational qualification is authorized. Return to explicit ANN architecture review.
 
 Each step must leave the existing source tests functional. Production `New()`
 and adaptive policy remain conservative until the Phase 6 exit review.

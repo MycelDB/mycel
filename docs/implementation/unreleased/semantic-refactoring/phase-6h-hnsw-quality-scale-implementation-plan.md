@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: HNSW corrective work exhausted without a stress-qualified finalist — Tranches 6H.1 through 6H.7 complete at their approved scope, but the native ARM64 million-vector finalist, progressive fan-out, compact packed-global candidates and final full-dimensional topology upper bounds all failed; Phase 6 now requires an explicit ANN-family design review while AMD64 and operational qualification remain blocked
+Status: HNSW corrective work exhausted without a stress-qualified finalist — the Baseline 2.1 replacement-family review also exhausted Vamana and IVF-PQ without a million-vector candidate, so Phase 6 remains blocked pending a new architecture review while AMD64 and operational qualification remain blocked
 
 Prepared: 2026-12-06
 
@@ -682,8 +682,9 @@ admission were preserved. The evidence is pinned in
 Exit: not achieved. No HNSW candidate advances, representative HNSW runs are
 stopped as dominated, and no repeated HNSW release test is authorized. Under
 the unchanged gates, HNSW is rejected for the random high-dimensional
-inner-product stress contract. The next review must compare a different ANN
-family under an explicit Technical Design Baseline amendment.
+inner-product stress contract. Baseline 2.1 subsequently evaluated Vamana and
+IVF-PQ; neither produced a million-vector finalist. A new explicit architecture
+review is required before any additional ANN family work.
 
 ## Acceptance gates
 

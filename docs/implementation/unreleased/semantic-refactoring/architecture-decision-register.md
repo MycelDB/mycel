@@ -288,8 +288,10 @@ format/recovery validation passes. A bounded scale-oriented list/probe screen is
 required before the cold million-vector run because the first 256-list finalist
 examines almost the entire 100k population. A 1,024-list augmented-L2 screen
 also failed, reaching only 0.977 minimum recall while examining 95.789% of the
-population. One deterministic spherical inner-product routing control is
-authorized; serving and representative qualification remain blocked.
+population. Deterministic spherical routing balanced lists but reached only
+0.479 unfiltered recall at 25.3% work. IVF-PQ million-vector feasibility is
+rejected without a dominated million run. No ANN family is selected; a new
+explicit architecture review is required.
 
 ## Approval and change control
 
