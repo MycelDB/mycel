@@ -69,6 +69,10 @@ service ClusterBackendService {
   // are daemon-internal protobuf or JSON envelopes selected by operation.
   rpc ForwardClientRequest(ForwardClientRequestRequest) returns (ForwardClientRequestResponse);
 
+  // ForwardCreateBlobNode relays one upload to its transaction home. The first
+  // frame must be a start, followed only by chunks and a clean half-close.
+  rpc ForwardCreateBlobNode(stream ForwardCreateBlobNodeRequest) returns (ForwardCreateBlobNodeResponse);
+
   // GetLocalGraphConsistency collects local latest-state graph consistency
   // diagnostics from a peer. The payload is a daemon-internal JSON-encoded
   // LocalGraphStats envelope produced by the graph subsystem.
@@ -396,6 +400,29 @@ message ForwardClientRequestResponse {
   ClusterProtocolVersion protocol_version = 1;
   string payload_type = 2;
   bytes payload = 3;
+}
+
+message ForwardCreateBlobNodeStart {
+  ClusterProtocolVersion protocol_version = 1;
+  string cluster_id = 2;
+  uint64 requester_node_id = 3;
+  uint64 target_node_id = 4;
+  ForwardedPrincipal principal = 5;
+  // Serialized mycel.client.v1.CreateBlobNodeMetadata, never file content.
+  bytes metadata = 6;
+}
+
+message ForwardCreateBlobNodeRequest {
+  oneof part {
+    ForwardCreateBlobNodeStart start = 1;
+    bytes chunk = 2;
+  }
+}
+
+message ForwardCreateBlobNodeResponse {
+  ClusterProtocolVersion protocol_version = 1;
+  // Serialized mycel.client.v1.CreateBlobNodeResponse.
+  bytes payload = 2;
 }
 
 message GetLocalGraphConsistencyRequest {

@@ -3,6 +3,7 @@ package graphstorage
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -25,6 +26,11 @@ const (
 	valueMap
 
 	maxEncodedMapEntries = 1_000_000
+	// Count containers, including the outer field map, on each value path.
+	maxEncodedValueNesting = 64
+	// Grow with decoded elements rather than trusting a declared count as an
+	// allocation hint, even when that count could fit in the remaining bytes.
+	maxInitialCollectionCapacity = 64
 )
 
 func encodeNode(node graph.Node) ([]byte, error) {
@@ -133,11 +139,11 @@ func writeStringSlice(b *bytes.Buffer, values []string) {
 }
 
 func readStringSlice(r *bytes.Reader) ([]string, error) {
-	var n uint32
-	if err := binary.Read(r, binary.BigEndian, &n); err != nil {
+	n, err := readCollectionCount(r, 4, "string slice") // length prefix per string
+	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, n)
+	out := make([]string, 0, min(n, maxInitialCollectionCapacity))
 	for i := uint32(0); i < n; i++ {
 		value, err := readString(r)
 		if err != nil {
@@ -252,6 +258,10 @@ func decodeNode(payload []byte) (graph.Node, error) {
 					return graph.Node{ID: graph.NodeID(id), DomainID: domainID, Labels: labels, Properties: properties, Payload: payload, Meta: meta, BlobRef: blobRef, Content: content, Props: props, CreatedAt: createdAt, UpdatedAt: updatedAt, EntityRevision: entityRevision, DataRevisions: dataRevisions, CanonicalFields: canonicalFields}, nil
 				}
 			}
+		} else if errors.Is(err, ErrUnsupported) {
+			// Preserve the explicit codec-limit error rather than retrying the
+			// timestamped record as a legacy map.
+			return graph.Node{}, err
 		}
 	}
 
@@ -416,14 +426,49 @@ func readString(r *bytes.Reader) (string, error) {
 	if err := binary.Read(r, binary.BigEndian, &l); err != nil {
 		return "", err
 	}
+	if uint64(l) > uint64(r.Len()) {
+		return "", fmt.Errorf("%w: string length exceeds remaining bytes: %w", ErrInvalidRecord, io.ErrUnexpectedEOF)
+	}
+	if l == 0 {
+		return "", nil
+	}
 	buf := make([]byte, l)
-	_, err := r.Read(buf)
-	return string(buf), err
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+// A declared count cannot exceed the number of elements that could fit. Do
+// the division before comparing so the check cannot overflow on large counts.
+func readCollectionCount(r *bytes.Reader, minElementBytes int, kind string) (uint32, error) {
+	var n uint32
+	if err := binary.Read(r, binary.BigEndian, &n); err != nil {
+		return 0, err
+	}
+	if uint64(n) > uint64(r.Len()/minElementBytes) {
+		return 0, fmt.Errorf("%w: %s count exceeds remaining bytes: %w", ErrInvalidRecord, kind, io.ErrUnexpectedEOF)
+	}
+	return n, nil
+}
+
+func checkValueNesting(depth int) error {
+	if depth > maxEncodedValueNesting {
+		return fmt.Errorf("%w: graph value nesting exceeds %d containers", ErrUnsupported, maxEncodedValueNesting)
+	}
+	return nil
 }
 
 func writeMap(b *bytes.Buffer, m map[string]any) error {
-	if m == nil {
-		m = map[string]any{}
+	return writeMapAtDepth(b, m, 1)
+}
+
+func writeMapAtDepth(b *bytes.Buffer, m map[string]any, depth int) error {
+	if err := checkValueNesting(depth); err != nil {
+		return err
+	}
+	if len(m) > maxEncodedMapEntries {
+		return fmt.Errorf("%w: encoded map has too many entries: %d", ErrUnsupported, len(m))
 	}
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -433,27 +478,35 @@ func writeMap(b *bytes.Buffer, m map[string]any) error {
 	binary.Write(b, binary.BigEndian, uint32(len(keys)))
 	for _, k := range keys {
 		writeString(b, k)
-		if err := writeValue(b, m[k]); err != nil {
+		if err := writeValue(b, m[k], depth); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
 func readMap(r *bytes.Reader) (map[string]any, error) {
-	var n uint32
-	if err := binary.Read(r, binary.BigEndian, &n); err != nil {
+	return readMapAtDepth(r, 1)
+}
+
+func readMapAtDepth(r *bytes.Reader, depth int) (map[string]any, error) {
+	if err := checkValueNesting(depth); err != nil {
+		return nil, err
+	}
+	n, err := readCollectionCount(r, 5, "map") // key length prefix and value tag
+	if err != nil {
 		return nil, err
 	}
 	if n > maxEncodedMapEntries {
 		return nil, fmt.Errorf("%w: encoded map has too many entries: %d", ErrUnsupported, n)
 	}
-	out := make(map[string]any, n)
+	out := make(map[string]any, min(n, maxInitialCollectionCapacity))
 	for i := uint32(0); i < n; i++ {
 		k, err := readString(r)
 		if err != nil {
 			return nil, err
 		}
-		v, err := readValue(r)
+		v, err := readValue(r, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -462,7 +515,7 @@ func readMap(r *bytes.Reader) (map[string]any, error) {
 	return out, nil
 }
 
-func writeValue(b *bytes.Buffer, v any) error {
+func writeValue(b *bytes.Buffer, v any, depth int) error {
 	switch x := v.(type) {
 	case nil:
 		b.WriteByte(valueNil)
@@ -516,31 +569,37 @@ func writeValue(b *bytes.Buffer, v any) error {
 		b.WriteByte(valueFloat)
 		binary.Write(b, binary.BigEndian, x)
 	case []any:
+		if err := checkValueNesting(depth + 1); err != nil {
+			return err
+		}
 		b.WriteByte(valueArray)
 		binary.Write(b, binary.BigEndian, uint32(len(x)))
 		for _, item := range x {
-			if err := writeValue(b, item); err != nil {
+			if err := writeValue(b, item, depth+1); err != nil {
 				return err
 			}
 		}
 	case []string:
+		if err := checkValueNesting(depth + 1); err != nil {
+			return err
+		}
 		b.WriteByte(valueArray)
 		binary.Write(b, binary.BigEndian, uint32(len(x)))
 		for _, item := range x {
-			if err := writeValue(b, item); err != nil {
+			if err := writeValue(b, item, depth+1); err != nil {
 				return err
 			}
 		}
 	case map[string]any:
 		b.WriteByte(valueMap)
-		return writeMap(b, x)
+		return writeMapAtDepth(b, x, depth+1)
 	default:
 		return fmt.Errorf("%w: %T", ErrUnsupported, v)
 	}
 	return nil
 }
 
-func readValue(r *bytes.Reader) (any, error) {
+func readValue(r *bytes.Reader, depth int) (any, error) {
 	kind, err := r.ReadByte()
 	if err != nil {
 		return nil, err
@@ -562,13 +621,16 @@ func readValue(r *bytes.Reader) (any, error) {
 		err := binary.Read(r, binary.BigEndian, &v)
 		return v, err
 	case valueArray:
-		var n uint32
-		if err := binary.Read(r, binary.BigEndian, &n); err != nil {
+		if err := checkValueNesting(depth + 1); err != nil {
 			return nil, err
 		}
-		out := make([]any, 0, n)
+		n, err := readCollectionCount(r, 1, "array") // value tag per element
+		if err != nil {
+			return nil, err
+		}
+		out := make([]any, 0, min(n, maxInitialCollectionCapacity))
 		for i := uint32(0); i < n; i++ {
-			v, err := readValue(r)
+			v, err := readValue(r, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -576,7 +638,7 @@ func readValue(r *bytes.Reader) (any, error) {
 		}
 		return out, nil
 	case valueMap:
-		return readMap(r)
+		return readMapAtDepth(r, depth+1)
 	default:
 		return nil, ErrInvalidRecord
 	}

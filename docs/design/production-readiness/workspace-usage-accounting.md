@@ -1400,6 +1400,53 @@ covers usage snapshots, list/health diagnostics, and hard-limit management under
 `mycel admin usage limits`. Future work can add richer tabular output and
 operator playbooks for application-specific policy choices.
 
+## Retained semantic vector usage
+
+`semantic.live_vector_record_count` v1 is an explicit space/domain snapshot
+metric. Its unit is `COUNT`, its authority is `STATE_MACHINE_EXACT`, and it is
+quota-safe only for a verified result. It is not a Raft-committed delta or a
+hard-limit metric. The name has no product or billing meaning. It sums the
+persisted `live_record_count` of every retained binding of each retained rule in
+the scope, without filtering by rule/binding enablement or search purpose. This
+is not a distinct source-node count. Deleted/detached rules and bindings and
+superseded generations are not live inventory. The metric does not estimate
+pending graph work or count query embeddings. Stored UUID domains, including
+hidden and read-only ones, are retained non-system domains; there is no separate
+system domain classification for semantic rules. A domain must belong to the
+requested space.
+
+The daemon verifies the count against the local index artifact and current live
+publication identities in the durable vector segment under a publication fence.
+It checks the binding, generation, rebuild epoch, and complete catalog; an
+incomplete publication or the same count with different live IDs is not a match.
+This is a read-only reconciliation of existing semantic state, not a second
+incremental usage counter or a graph scan. It does not query a provider or repair
+an index. A stale count, missing or degraded index, rebuild in progress, failed
+audit, or catalog transition withholds the metric for the entire requested scope.
+A populated legacy index without a verifiable rule binding or an unsupported
+vector backend is unavailable, not zero. An explicitly built and verified empty
+binding (or an existing scope with no retained indexes) can contribute zero.
+
+In Raft mode, a space and its domains use one partition owner. The daemon
+requires quorum read barriers for the partition and system catalogs and the
+current leader's local projection lease for every contributing binding. It does
+not combine replicas or use old lease evidence on takeover. During a mixed-version
+rollout an owner without the usage read operation cannot serve the metric. Until
+lease recovery or a completed rebuild verifies a retained binding on the current
+owner, snapshots for that scope are not quota-safe. Disabled retained bindings are
+not rebuilt as a side effect of reading usage.
+
+Verification is synchronous and bounded to five seconds, 100,000 examined record
+entries (including history), 256 MiB of vector-state/artifact bytes, and 10,000
+bindings per scope. It can also refuse verification during active publication or
+when a Raft catalog changes during the read. Limit exhaustion returns unavailable,
+never a sampled or truncated total; large deployments may need an incremental
+verification design before using this metric for admission. The semantic metric
+carries its own opaque revision and observation time. Scoped health runs the same
+semantic verification and reports metric-specific blockers alongside graph/blob
+health; the reconciliation option does not repair semantic state. Existing usage
+restore and overall accounting readiness gates remain in effect.
+
 ## Authority classes
 
 Usage fields should be explicitly classified so integrating applications know
@@ -1409,8 +1456,9 @@ Suggested classes:
 
 - `RAFT_COMMITTED_EXACT`: deterministic logical counters derived from committed
   state and safe for quota decisions.
-- `STATE_MACHINE_EXACT`: exact local materialized values that are persisted in
-  snapshots/checkpoints and recoverable from the committed log.
+- `STATE_MACHINE_EXACT`: exact local materialized values recoverable from the
+  subsystem's durable state and publications. For semantic vector usage, this
+  does not imply that the vector payloads are replicated by Raft.
 - `OBSERVED_APPROXIMATE`: operational observations such as physical disk usage,
   object-store physical bytes, or index file bytes.
 - `REBUILDABLE_OPERATIONAL`: derived state such as lexical/semantic index size
@@ -1435,8 +1483,8 @@ Production deployments with billing or throttling should require:
 - Finalize pending-delete backend behavior and whether a durable pending-delete
   queue is required for blob cleanup/accounting.
 - Gather production history for `graph.logical_bytes` before making it hard-limit eligible.
-- Decide whether semantic vectors count as graph-derived logical usage,
-  operational index usage, or a separate quota dimension.
+- Evaluate incremental semantic usage verification for deployments that exceed
+  the bounded synchronous verification budget.
 - Define broader reconciliation repair semantics beyond backfill-eligible newly introduced metrics.
 - Narrow the first hard-limit enforcement slice and solve any required
   cross-partition reservation semantics.

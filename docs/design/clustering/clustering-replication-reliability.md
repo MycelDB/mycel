@@ -477,6 +477,7 @@ Implemented guarantees:
 
 - raft-mode session IDs and transaction IDs encode a home node (`s.<node>.<uuid>` and `tx.<node>.<uuid>`);
 - unary session, transaction, graph, query, and metadata-catalog requests route to the encoded home node through the daemon-internal backend forwarding RPC;
+- `CreateBlobNode` forwards chunks to the exact transaction home using a dedicated authenticated stream; the home checks ownership and runs the same upload adapter as a direct request. Neither daemon replays the stream or falls back to another destination;
 - missing, legacy, malformed, conflicting, or unreachable route metadata fails closed instead of using local fallback state;
 - in-flight sessions and transaction overlays remain home-node local in V1;
 - home-node loss returns retryable route errors or documented session-lost/not-found errors; committed state remains safe and can be accessed through a new session;
@@ -487,7 +488,7 @@ Implemented guarantees:
 
 Remaining boundaries:
 
-- streaming `CreateBlobNode` and import/export streams fail closed for remote-home transaction IDs in V1;
+- other client streams, including import/export, still fail closed for remote-home transaction IDs;
 - non-session subsystem writes remain Phase D fail-closed or explicitly raft-owned rather than generally forwarded;
 - Phase F is complete for the V1 formal read-index/linearizable-read model;
 - Phase G is complete for V1 divergence diagnostics, forensic tooling, manual repair workflows, and focused/destructive gates.

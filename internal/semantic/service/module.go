@@ -91,6 +91,7 @@ type Module struct {
 	raftNodeAddrs                    []string
 	raftBackendClient                backend.Client
 	projectionRegistries             *projection.RegistryManager
+	usageSpaceCatalog                UsageSpaceCatalog
 	conditionalRuleSupportProbe      func(context.Context, consensus.NodeID, domainspace.SpaceID) error
 	semanticLeadershipProbe          func(domainspace.SpaceID) (consensus.NodeID, uint64, bool, error)
 	raftAppliedCommands              map[string]struct{}

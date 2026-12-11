@@ -133,7 +133,7 @@ func TestMycelFileBackendFaultBeforeManifestPublishPreservesPreviousManifest(t *
 	if err := backend.writeLatestSearchIndex(second); !errors.Is(err, injected) {
 		t.Fatalf("writeLatestSearchIndex() error = %v, want injected failure", err)
 	}
-	stored, err := backend.readLatestSearchIndex(key)
+	stored, err := backend.readLatestSearchIndex(context.Background(), key)
 	if err != nil {
 		t.Fatal(err)
 	}

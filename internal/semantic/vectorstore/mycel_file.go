@@ -162,6 +162,8 @@ func (b MycelFileBackend) Upsert(ctx context.Context, rec domainsemantic.Advance
 		rec.TargetNodeID = rec.NodeID
 	}
 	rec.EmbeddingBindingKey = strings.TrimSpace(rec.EmbeddingBindingKey)
+	unlockUsage := b.beginUsageMutation(rec.SpaceID)
+	defer unlockUsage()
 	publicationLock := semanticPublicationLock(b.pendingRecordPath(rec))
 	publicationLock.Lock()
 	defer publicationLock.Unlock()
@@ -190,6 +192,8 @@ func (b MycelFileBackend) Delete(ctx context.Context, in DeleteInput) (domainsem
 	if in.SpaceID == uuid.Nil || in.DomainID == uuid.Nil || in.SemanticIndexID == uuid.Nil || in.NodeID == uuid.Nil {
 		return domainsemantic.AdvancedEmbeddingRecord{}, fmt.Errorf("space_id, domain_id, semantic_index_id, and node_id are required")
 	}
+	unlockUsage := b.beginUsageMutation(in.SpaceID)
+	defer unlockUsage()
 	publicationLock := semanticPublicationLock(b.pendingRecordPath(latestRecordProbe(LatestRecordInput{SpaceID: in.SpaceID, DomainID: in.DomainID, SemanticRuleID: in.SemanticRuleID, EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID, NodeID: in.NodeID, SourceMode: in.SourceMode, VectorStoreID: in.VectorStoreID})))
 	publicationLock.Lock()
 	defer publicationLock.Unlock()
@@ -429,6 +433,8 @@ func (b MycelFileBackend) LatestRecord(ctx context.Context, in LatestRecordInput
 }
 
 func (b MycelFileBackend) EnsureSearchIndexRecord(ctx context.Context, record domainsemantic.AdvancedEmbeddingRecord) error {
+	unlockUsage := b.beginUsageMutation(record.SpaceID)
+	defer unlockUsage()
 	publicationLock := semanticPublicationLock(b.pendingRecordPath(record))
 	publicationLock.Lock()
 	defer publicationLock.Unlock()
@@ -467,6 +473,8 @@ func (b MycelFileBackend) PurgeIndex(ctx context.Context, spaceID uuid.UUID, sem
 	if spaceID == uuid.Nil || semanticIndexID == uuid.Nil {
 		return fmt.Errorf("space_id and semantic_index_id are required")
 	}
+	unlockUsage := b.beginUsageMutation(spaceID)
+	defer unlockUsage()
 	return os.RemoveAll(filepath.Join(b.GraphsDir, spaceID.String(), "semantic", "indexes", semanticIndexID.String()))
 }
 
@@ -554,6 +562,8 @@ func (b MycelFileBackend) RebuildSearchIndex(ctx context.Context, key SearchInde
 	if key.SpaceID == uuid.Nil || key.SemanticRuleID == uuid.Nil || strings.TrimSpace(key.EmbeddingBindingKey) == "" {
 		return domainsemantic.SemanticSearchIndexState{}, fmt.Errorf("space_id, semantic_rule_id, and embedding_binding_key are required")
 	}
+	unlockUsage := b.beginUsageMutation(key.SpaceID)
+	defer unlockUsage()
 	if limit.MaxBytes > 0 {
 		path := filepath.Join(b.GraphsDir, key.SpaceID.String(), "semantic", "indexes", key.SemanticRuleID.String(), recordsDir, activeSegment)
 		if info, statErr := os.Stat(path); statErr == nil && info.Size() > limit.MaxBytes {
@@ -610,7 +620,7 @@ func (b MycelFileBackend) RebuildSearchIndex(ctx context.Context, key SearchInde
 
 func (b MycelFileBackend) searchPhysicalIndex(ctx context.Context, in SearchInput) ([]SearchResult, error) {
 	key := SearchIndexKey{SpaceID: in.SpaceID, DomainID: in.DomainID, SemanticRuleID: in.SemanticRuleID, EmbeddingBindingKey: strings.TrimSpace(in.EmbeddingBindingKey), VectorStoreID: in.VectorStoreID, VectorSpaceKey: strings.TrimSpace(in.VectorSpaceKey)}
-	file, err := b.readLatestSearchIndex(key)
+	file, err := b.readLatestSearchIndex(ctx, key)
 	if err != nil {
 		return nil, fmt.Errorf("semantic physical search index unavailable for rule %s binding %q: %w", in.SemanticRuleID, in.EmbeddingBindingKey, err)
 	}
@@ -657,7 +667,7 @@ func (b MycelFileBackend) upsertPhysicalSearchRecord(ctx context.Context, rec do
 		return err
 	}
 	key := searchIndexKeyFromRecord(rec)
-	file, err := b.readLatestSearchIndex(key)
+	file, err := b.readLatestSearchIndex(ctx, key)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return err
@@ -693,7 +703,7 @@ func (b MycelFileBackend) tombstonePhysicalSearchRecord(ctx context.Context, rec
 		return err
 	}
 	key := searchIndexKeyFromRecord(rec)
-	file, err := b.readLatestSearchIndex(key)
+	file, err := b.readLatestSearchIndex(ctx, key)
 	if err != nil {
 		if os.IsNotExist(err) {
 			_, err = b.writeSearchIndexState(key, "ready", 0, "")
@@ -703,19 +713,7 @@ func (b MycelFileBackend) tombstonePhysicalSearchRecord(ctx context.Context, rec
 	liveKey := physicalLiveKey(rec)
 	filtered := file.Records[:0]
 	for _, existing := range file.Records {
-		remove := false
-		if sameSemanticGenerationEpoch(rec, existing.Record) && existing.Record.SourceGraphRevision > rec.SourceGraphRevision {
-			filtered = append(filtered, existing)
-			continue
-		}
-		if rec.DeleteTargetRecordID != uuid.Nil && existing.Record.ID == rec.DeleteTargetRecordID {
-			remove = true
-		} else if physicalLiveKey(existing.Record) == liveKey {
-			remove = true
-		} else if strings.TrimSpace(rec.VectorSpaceKey) == "" && physicalLiveKeyWithoutVectorSpace(existing.Record) == physicalLiveKeyWithoutVectorSpace(rec) {
-			remove = true
-		}
-		if !remove {
+		if !physicalTombstoneRemoves(rec, existing.Record, liveKey) {
 			filtered = append(filtered, existing)
 		}
 	}
@@ -726,6 +724,15 @@ func (b MycelFileBackend) tombstonePhysicalSearchRecord(ctx context.Context, rec
 	}
 	_, err = b.writeSearchIndexState(key, "ready", int64(len(file.Records)), "")
 	return err
+}
+
+func physicalTombstoneRemoves(tombstone, existing domainsemantic.AdvancedEmbeddingRecord, liveKey string) bool {
+	if sameSemanticGenerationEpoch(tombstone, existing) && existing.SourceGraphRevision > tombstone.SourceGraphRevision {
+		return false
+	}
+	return (tombstone.DeleteTargetRecordID != uuid.Nil && existing.ID == tombstone.DeleteTargetRecordID) ||
+		physicalLiveKey(existing) == liveKey ||
+		(strings.TrimSpace(tombstone.VectorSpaceKey) == "" && physicalLiveKeyWithoutVectorSpace(existing) == physicalLiveKeyWithoutVectorSpace(tombstone))
 }
 
 func semanticRecordSupersedes(candidate, current domainsemantic.AdvancedEmbeddingRecord) bool {
@@ -757,8 +764,8 @@ func sameSemanticGenerationEpoch(left, right domainsemantic.AdvancedEmbeddingRec
 	return left.SemanticGeneration == right.SemanticGeneration && left.RebuildEpoch == right.RebuildEpoch
 }
 
-func (b MycelFileBackend) readLatestSearchIndex(key SearchIndexKey) (latestSearchIndexFile, error) {
-	raw, err := b.readMaybeEncrypted(context.Background(), b.searchLatestPath(key))
+func (b MycelFileBackend) readLatestSearchIndex(ctx context.Context, key SearchIndexKey) (latestSearchIndexFile, error) {
+	raw, err := b.readMaybeEncrypted(ctx, b.searchLatestPath(key))
 	if err != nil {
 		return latestSearchIndexFile{}, err
 	}

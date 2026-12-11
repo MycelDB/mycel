@@ -21,6 +21,7 @@ const (
 	MetricBlobObjectActiveCount         = "blob.object_store_active_count"
 	MetricBlobPendingDeleteLogicalBytes = "blob.pending_delete_logical_bytes"
 	MetricBlobPendingDeleteCount        = "blob.pending_delete_count"
+	MetricSemanticLiveVectorRecordCount = "semantic.live_vector_record_count"
 
 	MetricDiagnosticLocalScopePhysicalBytes   = "diagnostic.local_scope_physical_bytes"
 	MetricDiagnosticLocalGraphStoreBytes      = "diagnostic.local_graph_store_bytes"
@@ -30,6 +31,21 @@ const (
 	MetricDiagnosticLocalSemanticStoreBytes   = "diagnostic.local_semantic_store_bytes"
 	MetricDiagnosticLocalProjectionStoreBytes = "diagnostic.local_projection_store_bytes"
 )
+
+// SemanticUsageReader verifies the durable semantic projection for exactly one
+// scope. A value is usable only when the reading is Ready; a verification
+// failure must not return an estimate or a partial count.
+type SemanticUsageReader interface {
+	ReadSemanticUsage(context.Context, Scope, DomainInclusionMode) (SemanticUsageReading, error)
+}
+
+type SemanticUsageReading struct {
+	Value      uint64
+	ObservedAt time.Time
+	Revision   string
+	State      AccountingState
+	Message    string
+}
 
 type Unit string
 

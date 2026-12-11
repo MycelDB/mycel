@@ -418,7 +418,8 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			},
 		},
 	})
-	semanticService.WithAuthorizationRevisionSink(automationService)
+	semanticService.WithAuthorizationRevisionSink(automationService).WithUsageSpaceCatalog(spaceService)
+	usageService.WithSemanticUsageReader(semanticService)
 	phase4Services, err := newPhase4DataServices(cfg, spaceService, graphService, schemaService, catalogService)
 	if err != nil {
 		_ = rt.Close()

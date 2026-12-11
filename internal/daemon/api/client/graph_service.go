@@ -1,13 +1,10 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -172,78 +169,6 @@ func (s *GraphService) CreateNode(ctx context.Context, req *clientv1.CreateNodeR
 	timing.Total = time.Since(traceStart)
 	s.logGraphRPCWriteTiming("create_node", req.GetTransactionId(), map[string]int{"labels": len(node.Labels), "properties": len(node.Properties), "payload_fields": len(node.Payload)}, timing)
 	return res, nil
-}
-
-func (s *GraphService) CreateBlobNode(stream clientv1.GraphService_CreateBlobNodeServer) error {
-	if s.blobs == nil {
-		return status.Error(codes.Unimplemented, "blob node creation is not configured")
-	}
-	ctx := stream.Context()
-	var meta *clientv1.CreateBlobNodeMetadata
-	var buf bytes.Buffer
-	for {
-		req, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if m := req.GetMetadata(); m != nil {
-			if meta != nil {
-				return status.Error(codes.InvalidArgument, "blob node metadata must be sent once")
-			}
-			if s.router != nil {
-				if err := s.router.EnsureLocalTransaction(ctx, m.GetTransactionId()); err != nil {
-					return err
-				}
-			}
-			meta = m
-			continue
-		}
-		chunk := req.GetChunk()
-		if meta == nil {
-			return status.Error(codes.InvalidArgument, "blob node metadata must be sent before chunks")
-		}
-		if len(chunk) > 0 {
-			if _, err := buf.Write(chunk); err != nil {
-				return err
-			}
-		}
-	}
-	if meta == nil {
-		return status.Error(codes.InvalidArgument, "blob node metadata is required")
-	}
-	tx, err := s.transaction(ctx, meta.GetTransactionId())
-	if err != nil {
-		return err
-	}
-	if tx.Mode != sessionmodel.TransactionModeReadWrite {
-		return mapGraphError(daegraph.ErrReadOnly, "create blob node")
-	}
-	blob, err := s.blobs.UploadBlob(ctx, daemonblob.UploadInput{SpaceID: tx.SpaceID, DomainID: tx.DomainID, DeclaredMimeType: meta.GetDeclaredMimeType(), OriginalFilename: meta.GetOriginalFilename(), Reader: bytes.NewReader(buf.Bytes())})
-	if err != nil {
-		return mapBlobError(err, "upload blob node content")
-	}
-	properties := structMap(meta.GetProperties())
-	payload := structMap(meta.GetPayload())
-	if payload == nil {
-		payload = map[string]any{}
-	}
-	payload["blob_id"] = blob.BlobID
-	payload["mime_type"] = blob.MimeType
-	payload["size_bytes"] = blob.SizeBytes
-	if blob.DeclaredMimeType != "" {
-		payload["declared_mime_type"] = blob.DeclaredMimeType
-	}
-	if blob.OriginalFilename != "" {
-		payload["original_filename"] = filepath.Base(blob.OriginalFilename)
-	}
-	node, err := s.graphs.CreateNode(ctx, tx, domaingraph.NodeInput{NodeID: meta.GetNodeId(), Labels: meta.GetLabels(), BlobID: blob.BlobID, Properties: properties, Payload: payload})
-	if err != nil {
-		return mapGraphError(err, "create blob node")
-	}
-	return stream.SendAndClose(&clientv1.CreateBlobNodeResponse{Node: mapProtoNode(node), Blob: mapProtoBlob(blob)})
 }
 
 func (s *GraphService) UpdateNode(ctx context.Context, req *clientv1.UpdateNodeRequest) (*clientv1.UpdateNodeResponse, error) {
