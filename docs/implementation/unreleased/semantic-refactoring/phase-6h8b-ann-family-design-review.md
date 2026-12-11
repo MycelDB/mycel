@@ -289,6 +289,16 @@ not immutable logical-index structure. The immutable candidate structure is the
 256-list augmented-L2 coarse routing contract plus 96 residual-PQ byte codes,
 with authoritative Float32 reranking.
 
+The qualification-only `MYCLIVP1` version-1 companion format now serializes an
+explicit little-endian header, immutable construction fields, aggregate binding,
+list offsets, identities, routing centroids, codebooks and byte codes followed
+by one SHA-256 trailer. Writes use a same-directory temporary file, file sync,
+atomic rename and directory sync. The reader validates exact lengths, version,
+flags, binding, shape, finite values, list ordering, identity uniqueness,
+checksum and transient/final memory admission before returning a complete graph;
+missing, truncated, corrupt, incompatible or unexpected files fail closed. This
+format is not connected to serving readers or manifests yet.
+
 ## Current authorization boundary
 
 This document now authorizes a qualification-only checksummed IVF-PQ physical
