@@ -177,6 +177,23 @@ MYCELD_GRAPH_TRANSACTION_MAX_AGE=10m
 
 Limits are checked while mutations are staged and again before Raft/WAL proposal. Rejections use gRPC `ResourceExhausted` with an `ErrorInfo` reason such as `GRAPH_TRANSACTION_COMMAND_BYTES`; rejected mutations do not enter the commit path. Clients that do not require one atomic commit should chunk work explicitly and commit each chunk separately.
 
+## Vector index support
+
+Flat exact vector indexing is the only vector index family that has been fully
+vetted and is supported for production use. It is the default when an index
+version does not explicitly select another permitted algorithm.
+
+The HNSW implementation is available for explicit experimental and
+qualification work, but it did not pass the complete Phase 6 production gates
+and carries no production guarantees for recall, latency, scale, recovery, or
+upgrade compatibility. The Vamana and IVF-Flat/IVF-PQ implementations under
+`internal/index/` are qualification-only research prototypes and are not
+connected to production serving. Do not enable approximate vector indexing for
+production workloads.
+
+The qualification results and current limitations are recorded in the
+[semantic-refactoring implementation documentation](docs/implementation/unreleased/semantic-refactoring/README.md).
+
 ## Search tuning
 
 Hybrid search uses daemon-side weighted reciprocal-rank fusion. The RRF rank constant defaults to `60` and can be tuned system-wide:
