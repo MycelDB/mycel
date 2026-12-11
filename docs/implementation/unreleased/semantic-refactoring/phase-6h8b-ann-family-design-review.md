@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: Vamana rejected; IVF routing upper bound authorized — full-dimensional `R=64` construction-`L=200` and `L=400` stress controls both missed the fixed advancement gate, so compressed Vamana is blocked and the qualification-only IVF-Flat routing control precedes any PQ work
+Status: IVF routing source checkpoint ready — Vamana is rejected, and a qualification-only full-dimensional IVF-Flat matrix now tests deterministic MIPS routing before any PQ codebook or serving work
 
 Prepared: 2026-12-11
 
@@ -223,11 +223,33 @@ qualification searches do not allocate a population-sized visited array on the
 measured hot path. This optimization does not change graph topology, candidate
 ordering, accounting or serving behavior.
 
-The environment-gated matrix runner records clean provenance, exact Top-100
-recall@1/10/100 at every selectivity, discovery/rerank latency, examined and
-unique candidates, authoritative vectors scored, truncation, build/memory
+The environment-gated Vamana matrix runner records clean provenance, exact
+Top-100 recall@1/10/100 at every selectivity, discovery/rerank latency, examined
+and unique candidates, authoritative vectors scored, truncation, build/memory
 measurements and deterministic graph/result digests. It publishes only bounded
 JSON evidence and never vectors or query values.
+
+`internal/index/ivf` adds the qualification-only routing upper bound:
+
+- deterministic bounded-sample coarse-centroid training with fixed initialization,
+  Float64 accumulation, one Float32 serialization step and explicit empty-list
+  recovery;
+- augmented-L2 routing for inner product, preserving exact inner-product order
+  before coarse approximation;
+- in-place deterministic list packing so full-dimensional navigation scans are
+  contiguous without a second population-sized vector copy;
+- exact Float32 navigation scoring inside selected lists, one execution-wide
+  candidate ledger, authorization before scoring, eligibility filtering,
+  cancellation and deterministic identity tie-breaking;
+- fixed 512 MiB admission and explicit rejection of the full-dimensional
+  million-vector form; and
+- a controlled matrix over `nprobe` that records list populations, routing
+  recall, contiguous-scan latency, candidate work, authoritative reranking and
+  deterministic centroid/list/result digests.
+
+This IVF-Flat representation is intentionally a quality and routing upper bound.
+PQ codebooks and codes remain unauthorized unless it passes every advancement
+gate.
 
 ## Current authorization boundary
 
