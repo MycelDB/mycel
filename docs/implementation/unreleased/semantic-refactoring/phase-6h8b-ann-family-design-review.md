@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: Source checkpoint ready for controlled stress execution — Technical Design Baseline 2.1 permits algorithm-tagged ANN generations; deterministic full-dimensional Vamana construction/search and a bounded matrix runner remain qualification-only, with no serving integration or physical format selected
+Status: Final Vamana topology upper bound in progress — the first full-dimensional `R=64`, construction-`L=200` stress run missed recall and latency gates; one construction-`L=400` control remains authorized before the IVF-PQ comparator, with no serving integration or physical format selected
 
 Prepared: 2026-12-11
 
@@ -179,14 +179,18 @@ Go SDK → Rust SDK → Console → Mycel Lab.
 1. **Complete:** accept the bounded Technical Design Baseline 2.1 amendment.
 2. **Complete:** add qualification-only deterministic full-dimensional Vamana
    construction, search and source tests without storage or serving integration.
-3. Run the bounded 100,000-vector stress upper-bound matrix.
-4. If Vamana fails decisively, run the bounded IVF-PQ comparator; if both fail,
+3. **Initial upper bound complete and failed:** `R=64`, construction `L=200`,
+   alpha `1.2` and two passes reached at best `0.924 / 0.883 / 0.843 / 1.000`
+   recall@10 at search effort 1,600, with `136.115083 ms` unfiltered p95.
+4. Run one final `R=64`, construction-`L=400` control after removing
+   qualification-runner search-workspace allocation from the measured hot path.
+5. If Vamana still fails, run the bounded IVF-PQ comparator; if both fail,
    return to architecture review rather than weakening gates.
-5. If one family passes, evaluate compact navigation and projected
+6. If one family passes, evaluate compact navigation and projected
    million-vector admission.
-6. Only then define a checksummed companion format, aggregate binding, recovery
+7. Only then define a checksummed companion format, aggregate binding, recovery
    contract and opt-in retrieval integration.
-7. Run cold native ARM64 million-vector stress evidence before representative,
+8. Run cold native ARM64 million-vector stress evidence before representative,
    repeated ARM64, AMD64 or destructive operational qualification.
 
 ## Source checkpoint
@@ -205,6 +209,11 @@ Go SDK → Rust SDK → Console → Mycel Lab.
 - pre-reservation and post-build 512 MiB qualification admission; and
 - deterministic topology digests plus bounded configuration, reachability,
   authorization, eligibility, cancellation and candidate-budget tests.
+
+Search workspaces are reused through a concurrency-safe pool so repeated
+qualification searches do not allocate a population-sized visited array on the
+measured hot path. This optimization does not change graph topology, candidate
+ordering, accounting or serving behavior.
 
 The environment-gated matrix runner records clean provenance, exact Top-100
 recall@1/10/100 at every selectivity, discovery/rerank latency, examined and

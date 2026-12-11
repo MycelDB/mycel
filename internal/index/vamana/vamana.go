@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync"
 
 	"github.com/google/uuid"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
@@ -106,6 +107,7 @@ type graph struct {
 	degrees       []uint16
 	mandatory     []uint32
 	entryPoint    uint32
+	searchPool    sync.Pool
 }
 
 type candidate struct {
@@ -248,6 +250,9 @@ func (value *builder) finish(ctx context.Context) (*graph, error) {
 		adjacency:     make([]uint32, value.expected*int(value.configuration.Degree)),
 		degrees:       make([]uint16, value.expected),
 		mandatory:     make([]uint32, value.expected),
+	}
+	result.searchPool.New = func() any {
+		return newTraversalScratch(len(result.ids), maximumConstructionListSize*2)
 	}
 	if err := result.build(ctx, value.progress); err != nil {
 		value.failed = err
@@ -527,8 +532,9 @@ func (value *graph) searchContext(ctx context.Context, query []float32, options 
 	if options.MaximumCandidates == 0 {
 		options.MaximumCandidates = uint64(options.Effort) * uint64(value.configuration.Degree+1)
 	}
-	budget := &searchBudget{maximum: options.MaximumCandidates, seen: make(map[uint32]struct{}, options.Effort*2)}
-	scratch := newTraversalScratch(len(value.ids), options.Effort*2)
+	budget := &searchBudget{maximum: options.MaximumCandidates}
+	scratch := value.searchPool.Get().(*traversalScratch)
+	defer value.searchPool.Put(scratch)
 	pool, truncated, err := value.traverse(ctx, query, options.Effort, options.Authorize, budget, scratch)
 	if err != nil {
 		return searchResult{}, err
@@ -890,10 +896,9 @@ type searchBudget struct {
 	maximum  uint64
 	examined uint64
 	unique   uint64
-	seen     map[uint32]struct{}
 }
 
-func (value *searchBudget) charge(index uint32) error {
+func (value *searchBudget) charge(_ uint32) error {
 	if value == nil {
 		return nil
 	}
@@ -901,10 +906,10 @@ func (value *searchBudget) charge(index uint32) error {
 		return errCandidateLimit
 	}
 	value.examined++
-	if _, ok := value.seen[index]; !ok {
-		value.seen[index] = struct{}{}
-		value.unique++
-	}
+	// Traversal marks every node before scoring it, so each charged operation is
+	// unique. If a future search variant permits repeat scoring, it must restore
+	// explicit per-node accounting rather than weakening the examined ledger.
+	value.unique++
 	return nil
 }
 
