@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: Accepted for source-only qualification — Technical Design Baseline 2.1 permits algorithm-tagged ANN generations and authorizes the deterministic full-dimensional Vamana quality upper bound; no serving integration or physical format is selected
+Status: Source checkpoint ready for controlled stress execution — Technical Design Baseline 2.1 permits algorithm-tagged ANN generations; deterministic full-dimensional Vamana construction/search and a bounded matrix runner remain qualification-only, with no serving integration or physical format selected
 
 Prepared: 2026-12-11
 
@@ -177,8 +177,8 @@ Go SDK → Rust SDK → Console → Mycel Lab.
 ## Bounded delivery sequence
 
 1. **Complete:** accept the bounded Technical Design Baseline 2.1 amendment.
-2. Add qualification-only deterministic full-dimensional Vamana construction,
-   search and source tests; do not add storage or serving integration.
+2. **Complete:** add qualification-only deterministic full-dimensional Vamana
+   construction, search and source tests without storage or serving integration.
 3. Run the bounded 100,000-vector stress upper-bound matrix.
 4. If Vamana fails decisively, run the bounded IVF-PQ comparator; if both fail,
    return to architecture review rather than weakening gates.
@@ -188,6 +188,29 @@ Go SDK → Rust SDK → Console → Mycel Lab.
    contract and opt-in retrieval integration.
 7. Run cold native ARM64 million-vector stress evidence before representative,
    repeated ARM64, AMD64 or destructive operational qualification.
+
+## Source checkpoint
+
+`internal/index/vamana` now contains a qualification-only packed Float32 graph:
+
+- strictly ordered stable UUID identities and contiguous vectors, norms,
+  adjacency, degree and mandatory-connectivity arrays;
+- deterministic medoid selection, construction permutation, bounded random
+  initialization, greedy candidate collection and two-pass robust pruning;
+- bounded batch reverse-edge insertion and one protected deterministic cycle so
+  every node remains reachable from the single entry point;
+- direct inner-product, cosine and squared-L2 navigation, current-authorization
+  exclusion before traversal/scoring, eligibility filtering, cancellation and
+  one execution-wide hard candidate ledger;
+- pre-reservation and post-build 512 MiB qualification admission; and
+- deterministic topology digests plus bounded configuration, reachability,
+  authorization, eligibility, cancellation and candidate-budget tests.
+
+The environment-gated matrix runner records clean provenance, exact Top-100
+recall@1/10/100 at every selectivity, discovery/rerank latency, examined and
+unique candidates, authoritative vectors scored, truncation, build/memory
+measurements and deterministic graph/result digests. It publishes only bounded
+JSON evidence and never vectors or query values.
 
 ## Current authorization boundary
 
