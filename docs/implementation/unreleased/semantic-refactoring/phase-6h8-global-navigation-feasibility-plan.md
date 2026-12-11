@@ -4,7 +4,7 @@ Status: HNSW feasibility rejected for the random high-dimensional inner-product 
 
 Prepared: 2026-12-09
 
-Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, especially sections 6, 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/011/012
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, especially sections 6, 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/011/012
 
 Parent plans: [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md) and [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
 

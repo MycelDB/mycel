@@ -4,7 +4,7 @@ Status: HNSW corrective work exhausted without a stress-qualified finalist — T
 
 Prepared: 2026-12-06
 
-Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, especially sections 7, 9, 10, 18, 19, 27, 31 and 32, plus the accepted Phase 6 architecture gates
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, especially sections 7, 9, 10, 18, 19, 27, 31 and 32, plus the accepted Phase 6 architecture gates
 
 Parent plan: [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md)
 

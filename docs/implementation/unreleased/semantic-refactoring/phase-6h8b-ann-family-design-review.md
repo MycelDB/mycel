@@ -1,10 +1,10 @@
 # Phase 6H.8B ANN-family design review
 
-Status: Proposed — HNSW is rejected for the random high-dimensional inner-product stress contract; Technical Design Baseline 2.0 remains authoritative until this review is accepted as an explicit amendment
+Status: Accepted for source-only qualification — Technical Design Baseline 2.1 permits algorithm-tagged ANN generations and authorizes the deterministic full-dimensional Vamana quality upper bound; no serving integration or physical format is selected
 
 Prepared: 2026-12-11
 
-Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.0, plus the unchanged Phase 6 security, score-authority, coverage, memory, candidate and release gates
+Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1 and ADR-SR-013, plus the unchanged Phase 6 security, score-authority, coverage, memory, candidate and release gates
 
 Predecessor: [`phase-6h8-global-navigation-feasibility-plan.md`](phase-6h8-global-navigation-feasibility-plan.md)
 
@@ -22,8 +22,8 @@ The recommended order is:
 2. IVF-PQ as the bounded comparator and fallback.
 
 No replacement family becomes a serving default, public API contract or
-physical format until it passes the 100,000-vector stress gate and its design is
-accepted as a Technical Design Baseline amendment.
+physical format until it passes the 100,000-vector stress gate and receives a
+separate serving-integration review.
 
 ## Why HNSW no longer advances
 
@@ -152,9 +152,9 @@ Stress-first screening stops a family after a decisive quality, latency or
 memory failure. Representative manifold and clustered datasets run only after a
 stress candidate advances.
 
-## Proposed Technical Design Baseline amendment
+## Accepted Technical Design Baseline amendment
 
-Acceptance of this review would amend Baseline 2.0 only as follows:
+Technical Design Baseline 2.1 amends Baseline 2.0 only as follows:
 
 - replace statements that large vector partitions use specifically HNSW with an
   approved-family policy permitting Flat plus one qualified replica-local ANN
@@ -176,7 +176,7 @@ Go SDK → Rust SDK → Console → Mycel Lab.
 
 ## Bounded delivery sequence
 
-1. Review and accept or reject this proposed baseline amendment.
+1. **Complete:** accept the bounded Technical Design Baseline 2.1 amendment.
 2. Add qualification-only deterministic full-dimensional Vamana construction,
    search and source tests; do not add storage or serving integration.
 3. Run the bounded 100,000-vector stress upper-bound matrix.
@@ -191,7 +191,7 @@ Go SDK → Rust SDK → Console → Mycel Lab.
 
 ## Current authorization boundary
 
-This document authorizes design review and source-only qualification work only
-after the baseline amendment is accepted. It does not authorize a serving
-reader, physical-format selection, production adaptive default, representative
-run, cloud resource, million-vector run or destructive qualification.
+This document authorizes source-only qualification work. It does not authorize
+a serving reader, physical-format selection, production adaptive default,
+representative run, cloud resource, million-vector run or destructive
+qualification.

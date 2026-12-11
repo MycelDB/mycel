@@ -244,21 +244,43 @@ resource boundary, fixed datasets/seeds and reproducible regression reports.
 The accepted ADRs permit replica-local projected or quantized navigation data
 when it remains rebuildable and never becomes score authority. Release-scale
 evidence rejected searching identity-ordered physical HNSW segments as isolated
-graphs. The approved feasibility direction therefore treats bounded capture and
-storage segments as physical units beneath one logically global HNSW topology
-with cross-boundary adjacency and one execution-wide frontier.
-
-This is an implementation clarification, not a Technical Design Baseline
-amendment: authoritative Float32 bytes, canonical public scoring, current
-security, exact behavior, hard resource ceilings, corruption fencing and
-qualification gates remain unchanged. Projection dimension, encoding and runtime
-policy are not accepted defaults until the Phase 6H.8A matrix and
-cross-architecture release gates select them. See
+graphs. Phase 6H.8A therefore evaluated bounded capture and storage segments
+beneath one logically global HNSW topology with cross-boundary adjacency and one
+execution-wide frontier. Projected, quantized, full-dimensional, upper-beam and
+dense-topology candidates all failed the fixed stress advancement gate. See
 [`phase-6h8-global-navigation-feasibility-plan.md`](phase-6h8-global-navigation-feasibility-plan.md).
+
+## ADR-SR-013 — Algorithm-tagged ANN generations and Vamana-first qualification
+
+**Decision.** Large homogeneous vector partitions may use a qualification-approved
+ANN family rather than being structurally restricted to HNSW. The ANN family and
+family-specific construction contract are immutable logical-index-version fields;
+runtime effort remains bounded replica-local policy. HNSW versions 1–3 remain
+readable predecessor artifacts. The next source-only quality upper bound is a
+deterministic full-dimensional Vamana/DiskANN-style global graph, with IVF-PQ as
+the bounded comparator if Vamana fails.
+
+**Rejected.** Further HNSW density, effort, projection or quantization sweeps;
+weakening recall, latency, candidate or memory gates; selecting an ANN family
+from representative data after stress failure; treating compact navigation
+scores as public authority.
+
+**Consequences.** Physical generation lifecycle, read-view compatibility,
+corruption fencing and recovery become algorithm-tagged while authoritative
+Float32 scoring, exact behavior, security populations and execution-wide budgets
+remain unchanged. Qualification-only source does not create a serving format or
+public API. A serving family that requires caller-visible immutable construction
+fields resumes the full public delivery sequence.
+
+**Validation.** Fixed 100,000-vector stress ground truth and advancement gates;
+deterministic graph/codebook and result digests on ARM64 and AMD64; bounded
+construction/search memory and candidates; cancellation, corruption, current
+revocation/erasure and authoritative reranking; cold million-vector evidence
+before representative, repeated-load or operational qualification.
 
 ## Approval and change control
 
-All twelve ADRs are accepted through Technical Design Baseline 2.0. A change to
+All thirteen ADRs are accepted through Technical Design Baseline 2.1. A change to
 an invariant, public contract, performance threshold or security/durability gate
 requires an explicit design-baseline amendment. Implementation details may be
 resolved without reopening the ADR only when they preserve the stated decision,
