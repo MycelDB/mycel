@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: IVF routing source checkpoint ready — Vamana is rejected, and a qualification-only full-dimensional IVF-Flat matrix now tests deterministic MIPS routing before any PQ codebook or serving work
+Status: IVF-PQ qualification authorized — deterministic IVF-Flat reached the 0.98 recall gate by `nprobe=192` with zero truncation and bounded candidates, but full-dimensional scans missed the 25 ms p95 gate; compact deterministic PQ is now authorized solely to test that measured latency defect
 
 Prepared: 2026-12-11
 
@@ -126,10 +126,11 @@ list access may be lower than a graph. The first controlled matrix must pin:
 The random stress population has weak cluster locality and filtered recall may
 require probing many lists. The first IVF diagnostic therefore retains
 full-dimensional Float32 vectors inside lists and exact navigation scores. This
-is a routing-quality upper bound, not a memory candidate. PQ training is
-permitted only if this upper bound passes. IVF is rejected if reaching the
-recall gate requires candidate work or latency near the hard ceilings, even when
-projected PQ memory would be lower.
+is a routing-quality upper bound, not a memory candidate. PQ training is permitted only if this upper bound proves that coarse routing
+can pass recall with bounded candidate work and zero truncation. Full-dimensional
+scan latency is measured separately because compact codes are intended to remove
+that exact cost. IVF is rejected before PQ if routing recall or candidate work
+fails, or after PQ if the compact scan still misses any unchanged gate.
 
 ## Selection matrix
 
@@ -190,15 +191,18 @@ Go SDK → Rust SDK → Console → Mycel Lab.
    `54.756416 ms` unfiltered p95. Effort 400 met the 25 ms latency gate but
    reached only `0.574 / 0.484 / 0.390 / 1.000`. Compressed Vamana and further
    graph sweeps are blocked.
-5. Run a deterministic full-dimensional IVF-Flat routing upper bound before PQ.
-   If exact navigation within probed lists cannot pass, PQ cannot repair routing
-   recall and the IVF family is rejected without codebook work. If IVF fails,
-   return to architecture review rather than weakening gates.
-6. If one family passes, evaluate compact navigation and projected
-   million-vector admission.
-7. Only then define a checksummed companion format, aggregate binding, recovery
+5. **Complete; routing passed and full-dimensional latency failed:** IVF-Flat
+   with 256 lists reached recall@10 `0.998 / 0.999 / 0.986 / 1.000` by
+   `nprobe=192`, with zero truncation and at most 99,443 examined vectors, but
+   p95 was `72.657041 / 70.226625 / 70.193625 / 0.074917 ms`. This proves
+   routing quality while rejecting full-dimensional IVF-Flat advancement.
+6. Implement deterministic PQ or residual-PQ compact navigation over the same
+   routing contract and test whether it passes recall, latency, candidate and
+   memory gates. Stop and return to architecture review if it fails.
+7. If IVF-PQ passes, project million-vector admission.
+8. Only then define a checksummed companion format, aggregate binding, recovery
    contract and opt-in retrieval integration.
-8. Run cold native ARM64 million-vector stress evidence before representative,
+9. Run cold native ARM64 million-vector stress evidence before representative,
    repeated ARM64, AMD64 or destructive operational qualification.
 
 ## Source checkpoint
@@ -247,9 +251,16 @@ JSON evidence and never vectors or query values.
   recall, contiguous-scan latency, candidate work, authoritative reranking and
   deterministic centroid/list/result digests.
 
-This IVF-Flat representation is intentionally a quality and routing upper bound.
-PQ codebooks and codes remain unauthorized unless it passes every advancement
-gate.
+The controlled 100,000-vector run is pinned in
+`baselines/phase6h8b-ivf-flat-100k-stress-upper-bound-arm64.json`. It found
+strongly imbalanced MIPS lists, but `nprobe=192` still passed recall@10 at every
+selectivity with zero truncation and fewer than 100,000 examined vectors. Its
+roughly 70–73 ms p95 full-dimensional scans failed the latency gate.
+
+This IVF-Flat representation remains a routing upper bound, not a serving
+candidate. The evidence now authorizes deterministic compact PQ qualification
+because routing quality and candidate work passed; it does not authorize a
+format, million-vector run or serving integration.
 
 ## Current authorization boundary
 

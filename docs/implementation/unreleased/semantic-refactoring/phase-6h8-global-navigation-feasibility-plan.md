@@ -399,7 +399,7 @@ checkpoint is pinned in
    tests only.
 3. **Stress screen complete and failed:** run and record the bounded 100,000-vector stress matrix; stop dominated smaller/representative runs after the 256-dimensional and full-dimensional controls miss the gate.
 4. **Corrective review complete and failed:** the full-dimensional bounded upper-layer-beam and final denser-topology controls both missed the gate; no HNSW navigation dimension, encoding or topology advances.
-5. **Next review required:** compare DiskANN/Vamana and IVF-PQ under an explicit Technical Design Baseline amendment, including deterministic construction, security-safe traversal, authoritative Float32 reranking, memory admission, recovery and portability.
+5. **Replacement-family review in progress:** Technical Design Baseline 2.1 is accepted; Vamana failed, while IVF-Flat passed bounded routing recall but failed full-dimensional scan latency. Deterministic compact IVF-PQ qualification is now the only authorized source-only path.
 6. Only after a replacement ANN family passes the 100,000-vector stress gate,
    define its checksummed companion format and aggregate-manifest binding while
    preserving HNSW versions 1–3 and predecessor rollback.

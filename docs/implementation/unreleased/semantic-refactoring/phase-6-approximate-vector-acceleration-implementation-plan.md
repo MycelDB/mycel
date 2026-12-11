@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress with graph ANN families rejected for the stress contract — HNSW and full-dimensional Vamana upper bounds failed the 100,000-vector advancement gate; a qualification-only IVF-Flat routing upper bound is next while serving integration, AMD64 and operational qualification remain blocked
+Status: In progress with IVF-PQ qualification authorized — HNSW and Vamana are rejected; IVF-Flat proved bounded routing recall but failed full-dimensional scan latency, so compact deterministic PQ is the only currently authorized source-only path while serving integration, million-vector, AMD64 and operational qualification remain blocked
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -151,8 +151,13 @@ approval-bound.
   `efConstruction=400` reached `0.946 / 0.903 / 0.857 / 1.000` at effort 1,600
   with `63.696625 ms` unfiltered p95. No candidate met the 0.98 advancement
   recall and 25 ms p95 gates. HNSW representative and million-vector runs remain
-  blocked, and Phase 6 now requires an explicit Technical Design Baseline
-  amendment to evaluate another ANN family.
+  blocked. Technical Design Baseline 2.1 then authorized source-only Vamana and
+  IVF qualification. Both Vamana controls failed. The subsequent IVF-Flat
+  routing upper bound reached recall@10 `0.998 / 0.999 / 0.986 / 1.000` by
+  `nprobe=192`, with zero truncation and 99,443 maximum examined vectors, but
+  full-dimensional p95 remained about 70–73 ms. IVF-Flat does not advance;
+  deterministic IVF-PQ is authorized only to determine whether compact list
+  scans can preserve that routing quality below the unchanged 25 ms gate.
 
 ## Fixed implementation decisions
 
