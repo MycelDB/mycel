@@ -358,7 +358,15 @@ func matrixConfigurationID(value matrixConfiguration) string {
 	return fmt.Sprintf("ivf-flat-f32-d768-nl%d-ts%d-ti%d-cl%d-xf%d", value.lists, value.trainingSamples, value.trainingIterations, value.candidateLimit, value.exactThreshold)
 }
 
+type matrixSearchFunction func(context.Context, []float32, int, int, uint64, func(string) bool) (searchResult, error)
+
 func evaluateMatrix(ctx context.Context, t *testing.T, graph *graph, matrix matrixConfiguration, spec annqual.DatasetSpec, dataset annqual.Dataset, truth annqual.GroundTruth, indexByID map[string]uint32) ([]matrixRecall, []matrixSearchLatency, []matrixCandidateEvidence, string) {
+	return evaluateSearchMatrix(ctx, t, matrix, spec, dataset, truth, indexByID, func(ctx context.Context, query []float32, nprobe, candidateLimit int, maximumCandidates uint64, eligible func(string) bool) (searchResult, error) {
+		return graph.searchContext(ctx, query, searchOptions{Limit: candidateLimit, CandidateLimit: candidateLimit, NProbe: nprobe, MaximumCandidates: maximumCandidates, Eligible: eligible})
+	})
+}
+
+func evaluateSearchMatrix(ctx context.Context, t *testing.T, matrix matrixConfiguration, spec annqual.DatasetSpec, dataset annqual.Dataset, truth annqual.GroundTruth, indexByID map[string]uint32, search matrixSearchFunction) ([]matrixRecall, []matrixSearchLatency, []matrixCandidateEvidence, string) {
 	t.Helper()
 	type truthKey struct {
 		query       int
@@ -410,7 +418,7 @@ func evaluateMatrix(ctx context.Context, t *testing.T, graph *graph, matrix matr
 					aggregate.exact++
 				} else {
 					started := time.Now()
-					result, searchErr := graph.searchContext(ctx, query, searchOptions{Limit: matrix.candidateLimit, CandidateLimit: matrix.candidateLimit, NProbe: nprobe, MaximumCandidates: matrixCandidateBudget, Eligible: func(id string) bool { return annqual.Eligible(seed, int(indexByID[id]), selectivity) }})
+					result, searchErr := search(ctx, query, nprobe, matrix.candidateLimit, matrixCandidateBudget, func(id string) bool { return annqual.Eligible(seed, int(indexByID[id]), selectivity) })
 					discoveryElapsed = time.Since(started)
 					if searchErr != nil {
 						t.Fatal(searchErr)

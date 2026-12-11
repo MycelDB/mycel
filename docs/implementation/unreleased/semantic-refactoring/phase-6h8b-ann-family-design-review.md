@@ -262,6 +262,23 @@ candidate. The evidence now authorizes deterministic compact PQ qualification
 because routing quality and candidate work passed; it does not authorize a
 format, million-vector run or serving integration.
 
+The source-only IVF-PQ checkpoint now adds deterministic residual product
+quantization over that exact coarse-routing contract:
+
+- 256 codewords per subquantizer, deterministic bounded-sample initialization,
+  Float64 accumulation and one Float32 codebook serialization step;
+- deterministic empty-codeword recovery, byte codes and immutable codebook/code
+  digests;
+- ADC inner-product navigation that adds coarse-centroid and residual-code
+  contributions, while every published candidate is still reranked from
+  authoritative Float32 vectors;
+- authorization before candidate charging or approximate scoring, bounded
+  eligibility filtering, cancellation and one execution-wide candidate ledger;
+- final resident-memory and million-vector projections under the unchanged
+  512 MiB admission ceiling; and
+- a controlled `nprobe` matrix recording coarse/PQ build time, recall, latency,
+  candidate work, memory and deterministic result provenance.
+
 ## Current authorization boundary
 
 This document authorizes source-only qualification work. It does not authorize
