@@ -1,0 +1,344 @@
+{
+  "schemaVersion": 1,
+  "module": "github.com/myceldb/mycel",
+  "trackedZones": [
+    "daemon-api",
+    "generated",
+    "graph",
+    "lexical",
+    "query",
+    "semantic"
+  ],
+  "edges": [
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/admin/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/client/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/common/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/service",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/analyzer",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/analyzer/catalog",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/index",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/service",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/backfill",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/model",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/service",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/admin",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/storage",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/automationview",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/common/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/client/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/common/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/change",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/notification",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/service",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/graph/writetrace",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/query/application",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/query/engine",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/query/gql",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/query/gql/analysis",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/query/logical",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/query/physical",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/index",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/parser",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/service",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/diagnostics",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/model",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/search",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/semantic/service",
+      "toZone": "semantic"
+    },
+    {
+      "from": "internal/daemon/api/lexicalstatus",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/service",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/structured",
+      "fromZone": "daemon-api",
+      "to": "internal/gen/mycel/common/v1",
+      "toZone": "generated"
+    },
+    {
+      "from": "internal/query/engine",
+      "fromZone": "query",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/query/engine",
+      "fromZone": "query",
+      "to": "internal/graph/query",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/query/execution",
+      "fromZone": "query",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/query/physical",
+      "fromZone": "query",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/search/lexical/analyzer",
+      "fromZone": "lexical",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/search/lexical/service",
+      "fromZone": "lexical",
+      "to": "internal/graph/change",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/search/lexical/service",
+      "fromZone": "lexical",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/backfill",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/connectors",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/maintenance",
+      "fromZone": "semantic",
+      "to": "internal/graph/change",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/maintenance",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/model",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/model",
+      "fromZone": "semantic",
+      "to": "internal/query/gql",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/semantic/model",
+      "fromZone": "semantic",
+      "to": "internal/query/gql/analysis",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/semantic/model",
+      "fromZone": "semantic",
+      "to": "internal/query/gql/planning/model",
+      "toZone": "query"
+    },
+    {
+      "from": "internal/semantic/search",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/service",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/storage",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/semantic/vectorstore",
+      "fromZone": "semantic",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    }
+  ]
+}

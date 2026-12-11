@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,65 @@ func (s *AuthService) WhoAmI(ctx context.Context, req *commonv1.WhoAmIRequest) (
 		return nil, err
 	}
 	return &commonv1.WhoAmIResponse{Principal: &commonv1.AuthPrincipal{PrincipalId: principal.PrincipalID, Username: principal.Username}}, nil
+}
+
+func (s *AuthService) GetServerCompatibility(ctx context.Context, _ *commonv1.GetServerCompatibilityRequest) (*commonv1.GetServerCompatibilityResponse, error) {
+	if _, err := authenticatedPrincipalFromContext(ctx); err != nil {
+		return nil, err
+	}
+	return &commonv1.GetServerCompatibilityResponse{Compatibility: &commonv1.ServerCompatibility{
+		DaemonBuildVersion: daemonBuildVersion(),
+		ApiContractId:      "myceldb-semantic-refactoring-2.0",
+		FeatureContractVersions: map[string]string{
+			"common.revision":              "v1",
+			"common.error":                 "v1",
+			"common.operation":             "v1",
+			"graph.mvcc":                   "phase2-v1",
+			"schema.stable_ids":            "phase2-v1",
+			"derived.dependencies":         "phase2-v1",
+			"catalog.embedding_type":       "phase3-v1",
+			"catalog.embedding_definition": "phase3-v1",
+			"catalog.analyzer":             "phase3-v1",
+			"schema.planning":              "phase3-v1",
+			"inference.catalog":            "phase3-v1",
+			"inference.profile":            "phase3-v1",
+			"inference.budget":             "phase3-v1",
+			"inference.credential":         "phase3-v1",
+		},
+		EnabledServices: []string{
+			"mycel.common.v1.AuthService",
+			"mycel.client.v1.GraphService",
+			"mycel.client.v1.QueryService",
+			"mycel.client.v1.SearchService",
+			"mycel.client.v1.SemanticService",
+			"mycel.admin.v1.AdminEmbeddingTypeService",
+			"mycel.admin.v1.AdminEmbeddingDefinitionService",
+			"mycel.admin.v1.AdminAnalyzerService",
+			"mycel.admin.v1.AdminSchemaService",
+			"mycel.admin.v1.AdminInferenceCatalogService",
+			"mycel.admin.v1.AdminInferenceProfileService",
+			"mycel.admin.v1.AdminInferenceBudgetService",
+			"mycel.admin.v1.AdminInferenceCredentialService",
+			"mycel.admin.v1.AdminInferenceAuthorizationService",
+			"mycel.admin.v1.AdminInferenceAttemptService",
+		},
+		GqlRetrievalExtensionVersion: "legacy-semantic-similar-v1",
+		PlannerResourcePolicyVersion: "planner-resource-policy-v1",
+	}}, nil
+}
+
+func daemonBuildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if strings.TrimSpace(info.Main.Version) != "" && info.Main.Version != "(devel)" {
+			return info.Main.Version
+		}
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" && strings.TrimSpace(setting.Value) != "" {
+				return "devel+" + setting.Value
+			}
+		}
+	}
+	return "devel"
 }
 
 func (s *AuthService) GetMyAccess(ctx context.Context, req *commonv1.GetMyAccessRequest) (*commonv1.GetMyAccessResponse, error) {

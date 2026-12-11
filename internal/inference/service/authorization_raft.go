@@ -20,10 +20,11 @@ type globalAuthorizationAssertion struct {
 }
 
 type inferenceSystemSnapshot struct {
-	Version              uint32              `json:"version"`
-	BudgetScopeHighWater uint64              `json:"budget_scope_high_water"`
-	BudgetScopes         []model.BudgetScope `json:"budget_scopes"`
-	UsageEvents          []model.UsageEvent  `json:"usage_events"`
+	Version              uint32                `json:"version"`
+	BudgetScopeHighWater uint64                `json:"budget_scope_high_water"`
+	BudgetScopes         []model.BudgetScope   `json:"budget_scopes"`
+	UsageEvents          []model.UsageEvent    `json:"usage_events"`
+	ControlPlane         inferenceControlState `json:"control_plane"`
 }
 
 // AuthorizationRaftStateMachine validates global Intelligence Access state and
@@ -35,7 +36,7 @@ type AuthorizationRaftStateMachine struct {
 func (AuthorizationRaftStateMachine) RaftStateMachineName() string { return "inference.authorization" }
 
 func (AuthorizationRaftStateMachine) SupportsRaftCommandRecord(scope consensus.CommandScope, recordType wal.RecordType) bool {
-	return scope == consensus.CommandScopeSystem && (recordType == recordTypeInferenceGlobalAuthorizationAssert || recordType == recordTypeInferenceBudget || recordType == recordTypeInferenceUsage)
+	return scope == consensus.CommandScopeSystem && (recordType == recordTypeInferenceGlobalAuthorizationAssert || recordType == recordTypeInferenceBudget || recordType == recordTypeInferenceUsage || recordType == recordTypeInferenceControlPlane)
 }
 
 func (s AuthorizationRaftStateMachine) ApplyCommand(ctx context.Context, _ consensus.ApplyContext, cmd consensus.RaftCommand) error {
@@ -43,6 +44,18 @@ func (s AuthorizationRaftStateMachine) ApplyCommand(ctx context.Context, _ conse
 		return consensus.NewFatalApplyError(fmt.Errorf("inference authorization state machine is not configured"))
 	}
 	switch cmd.RecordType {
+	case recordTypeInferenceControlPlane:
+		record := wal.Record{Type: cmd.RecordType, SchemaVersion: cmd.SchemaVersion, Encoding: cmd.Encoding, Payload: cmd.Payload}
+		err := s.Module.applyInferenceControlRecord(ctx, record)
+		if err == nil {
+			return nil
+		}
+		switch status.Code(err) {
+		case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
+			return consensus.NewCommandRejection(err)
+		default:
+			return consensus.NewFatalApplyError(err)
+		}
 	case recordTypeInferenceBudget, recordTypeInferenceUsage:
 		s.Module.budgetApplyMu.Lock()
 		defer s.Module.budgetApplyMu.Unlock()
@@ -91,6 +104,8 @@ func (s AuthorizationRaftStateMachine) Snapshot() ([]byte, error) {
 	}
 	s.Module.budgetApplyMu.Lock()
 	defer s.Module.budgetApplyMu.Unlock()
+	s.Module.controlApplyMu.Lock()
+	defer s.Module.controlApplyMu.Unlock()
 	s.Module.mu.Lock()
 	ledger := s.Module.usageBase
 	s.Module.mu.Unlock()
@@ -110,7 +125,13 @@ func (s AuthorizationRaftStateMachine) Snapshot() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(inferenceSystemSnapshot{Version: 1, BudgetScopeHighWater: highWater, BudgetScopes: scopes, UsageEvents: usageEvents})
+	s.Module.controlMu.RLock()
+	control, err := cloneInferenceControlState(s.Module.controlState)
+	s.Module.controlMu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(inferenceSystemSnapshot{Version: 2, BudgetScopeHighWater: highWater, BudgetScopes: scopes, UsageEvents: usageEvents, ControlPlane: control})
 }
 
 func (s AuthorizationRaftStateMachine) RestoreSnapshot(data []byte) error {
@@ -122,12 +143,22 @@ func (s AuthorizationRaftStateMachine) RestoreSnapshot(data []byte) error {
 	}
 	s.Module.budgetApplyMu.Lock()
 	defer s.Module.budgetApplyMu.Unlock()
+	s.Module.controlApplyMu.Lock()
+	defer s.Module.controlApplyMu.Unlock()
 	var snapshot inferenceSystemSnapshot
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return fmt.Errorf("decode inference system snapshot: %w", err)
 	}
-	if snapshot.Version != 1 {
+	if snapshot.Version != 1 && snapshot.Version != 2 {
 		return fmt.Errorf("unsupported inference system snapshot version %d", snapshot.Version)
+	}
+	if snapshot.Version == 1 {
+		snapshot.ControlPlane = newInferenceControlState()
+	} else {
+		normalizeInferenceControlState(&snapshot.ControlPlane)
+		if err := validateInferenceControlState(snapshot.ControlPlane); err != nil {
+			return fmt.Errorf("validate inference control-plane snapshot: %w", err)
+		}
 	}
 	s.Module.mu.Lock()
 	ledger := s.Module.usageBase
@@ -135,7 +166,17 @@ func (s AuthorizationRaftStateMachine) RestoreSnapshot(data []byte) error {
 	if ledger == nil {
 		return fmt.Errorf("inference budget ledger is not configured")
 	}
-	return ledger.ReplaceInferenceSnapshot(context.Background(), snapshot.BudgetScopes, snapshot.BudgetScopeHighWater, snapshot.UsageEvents)
+	ctx := context.Background()
+	if err := s.Module.persistInferenceControlState(ctx, snapshot.ControlPlane); err != nil {
+		return err
+	}
+	if err := ledger.ReplaceInferenceSnapshot(ctx, snapshot.BudgetScopes, snapshot.BudgetScopeHighWater, snapshot.UsageEvents); err != nil {
+		return err
+	}
+	s.Module.controlMu.Lock()
+	s.Module.controlState = snapshot.ControlPlane
+	s.Module.controlMu.Unlock()
+	return nil
 }
 
 func (m *Module) EnableExperimentalAuthorizationRaft(groups *consensus.MultiGroup) {

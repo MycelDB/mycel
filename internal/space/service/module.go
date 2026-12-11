@@ -2,15 +2,12 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -390,47 +387,82 @@ func (m *Module) DomainEffectiveAccess(ctx context.Context, principalID string, 
 	return m.EffectiveAccess(ctx, principalID, sp)
 }
 
-func (m *Module) ReadVisibilityRevisions(ctx context.Context, principalID string, spaceID string, domainID string) (uint64, uint64, error) {
+// AuthorizeDomainCapability evaluates one capability against an exact domain
+// scope. Direct scoped services use this path instead of inferring mutation
+// authority from resource visibility alone.
+func (m *Module) AuthorizeDomainCapability(ctx context.Context, principalID, spaceID, domainID, capability string) error {
+	uid, err := parsePrincipalID(principalID)
+	if err != nil {
+		return err
+	}
 	sp, err := m.GetSpace(ctx, spaceID)
 	if err != nil {
-		return 0, 0, err
+		return err
+	}
+	domain, err := m.GetDomain(ctx, domainID)
+	if err != nil || domain.SpaceID != sp.SpaceID {
+		return ErrSpaceNotFound
+	}
+	if uid == sp.OwnerID {
+		for _, allowed := range ownerCapabilities() {
+			if allowed == capability {
+				return nil
+			}
+		}
+		return ErrUnauthorized
+	}
+	if m.authorizer == nil {
+		return ErrUnauthorized
+	}
+	if err := m.authorizer.Authorize(ctx, string(uid), capability, principalservice.AccessScope{Type: "domain", SpaceID: sp.SpaceID.String(), DomainID: domain.ID.String()}); err != nil {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+func (m *Module) ReadSecurityRevisions(ctx context.Context, principalID string, authSessionID string, spaceID string, domainID string) (uint64, uint64, uint64, uint64, error) {
+	sp, err := m.GetSpace(ctx, spaceID)
+	if err != nil {
+		return 0, 0, 0, 0, err
 	}
 	domain, err := m.GetDomain(ctx, domainID)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, 0, err
 	}
-	var authorizationRevision uint64
+	if domain.SpaceID != sp.SpaceID {
+		return 0, 0, 0, 0, ErrSpaceNotFound
+	}
+	var principalRevision uint64
 	if provider, ok := m.authorizer.(principalservice.AuthorizationRevisionProvider); ok {
-		authorizationRevision, err = provider.AuthorizationRevision(ctx, principalID)
+		principalRevision, err = provider.AuthorizationRevision(ctx, principalID)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, 0, err
 		}
 	}
-	access, err := m.EffectiveAccess(ctx, principalID, sp)
+	var sessionRevision uint64
+	if strings.TrimSpace(authSessionID) != "" {
+		provider, ok := m.authorizer.(principalservice.AuthSessionAuthorizationRevisionProvider)
+		if !ok {
+			return 0, 0, 0, 0, fmt.Errorf("auth session authorization revision provider is unavailable")
+		}
+		sessionRevision, err = provider.AuthSessionAuthorizationRevision(ctx, principalID, authSessionID)
+		if err != nil {
+			return 0, 0, 0, 0, err
+		}
+	}
+	principal, err := parsePrincipalID(principalID)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, 0, err
 	}
-	sort.Strings(access.Roles)
-	sort.Strings(access.Capabilities)
-	canonical := struct {
-		PrincipalID           string            `json:"principal_id"`
-		SpaceID               string            `json:"space_id"`
-		DomainID              string            `json:"domain_id"`
-		Space                 domainspace.Space `json:"space"`
-		Domain                graph.Domain      `json:"domain"`
-		Access                EffectiveAccess   `json:"access"`
-		AuthorizationRevision uint64            `json:"authorization_revision"`
-	}{PrincipalID: principalID, SpaceID: spaceID, DomainID: domainID, Space: sp, Domain: domain, Access: access, AuthorizationRevision: authorizationRevision}
-	raw, err := json.Marshal(canonical)
-	if err != nil {
-		return 0, 0, err
+	if err := m.authorize(ctx, principal, sp, "space.read"); err != nil {
+		return 0, 0, 0, 0, ErrSpaceNotFound
 	}
-	sum := sha256.Sum256(raw)
-	visibilityRevision := binary.BigEndian.Uint64(sum[:8])
-	if visibilityRevision == 0 {
-		visibilityRevision = 1
-	}
-	return authorizationRevision, visibilityRevision, nil
+	return principalRevision, sessionRevision, sp.SecurityRevision, domain.SecurityRevision, nil
+}
+
+func (m *Module) ReadVisibilityRevisions(ctx context.Context, principalID string, spaceID string, domainID string) (uint64, uint64, error) {
+	principalRevision, _, _, domainRevision, err := m.ReadSecurityRevisions(ctx, principalID, "", spaceID, domainID)
+	return principalRevision, domainRevision, err
 }
 
 func (m *Module) ListDomains(ctx context.Context, spaceID string, includeSystem bool) ([]graph.Domain, error) {
@@ -719,6 +751,13 @@ func (m *Module) UpdateDomain(ctx context.Context, principalID string, input Upd
 	}
 	if input.ReadOnly != nil {
 		updated.ReadOnly = *input.ReadOnly
+	}
+	if updated.Name == domain.Name && updated.Description == domain.Description && updated.DiscoveryMode == domain.DiscoveryMode && updated.SearchMode == domain.SearchMode && updated.SemanticMode == domain.SemanticMode && updated.ReadOnly == domain.ReadOnly {
+		return domain, nil
+	}
+	updated.SecurityRevision = domain.SecurityRevision + 1
+	if updated.SecurityRevision == 0 {
+		return graph.Domain{}, fmt.Errorf("%w: domain security revision exhausted", ErrInvalidInput)
 	}
 	updated.UpdatedAt = time.Now().UTC()
 	record := updateDomainRecord{Domain: updated}

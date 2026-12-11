@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "phase": "6H.1",
+  "classification": "controlled-clean-source-development-tuning",
+  "qualification_status": "evidence-complete-recall-gates-not-met",
+  "source_revisions": {
+    "mycel": "5ec70af53f0ad4df7b3a8a169fe750d20c649484",
+    "mycel_lab": "00f0856657525e80ff7b8c4011e6068c60b05ae4"
+  },
+  "source_trees_clean": true,
+  "contract_sha256": "sha256:ab53fbf4b597bf538612f6485ca7ab2885d91080a5059ba4e470901b74fb5537",
+  "report_sha256": "sha256:edb74e56e080973faf3a0a736e712134a967b6c6a3da3c623e9895c95cb91e24",
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "memory_bytes": 68719476736
+  },
+  "configuration": {
+    "dimensions": 768,
+    "population": 100000,
+    "queries": 100,
+    "top_k_ground_truth": 100,
+    "maximum_connections": 16,
+    "construction_effort": 200,
+    "search_efforts": [200, 400, 800, 1600, 3200, 4096],
+    "filter_selectivity_basis_points": [10000, 1000, 100, 10],
+    "minimum_recall_at_10": 0.95
+  },
+  "datasets": [
+    {
+      "dataset_id": "ann-stress-random-ip-100k-768-v1",
+      "dataset_class": "STRESS",
+      "dataset_sha256": "b68ce6d28d9761ef0accb1a1967e1a467415ba83bdfe48354e3fc74ab6ff765b",
+      "ground_truth_sha256": "3481c0697ed24178bc649eb26c7bb1a09139ef40823fdc94243ad42f525ef549",
+      "build_nanoseconds": 283145366041,
+      "write_nanoseconds": 162876652458,
+      "build_total_allocated_bytes": 17475290488,
+      "peak_heap_allocated_bytes": 1280224856,
+      "peak_system_memory_bytes": 1334566456,
+      "artifact_bytes": 316462384,
+      "artifact_sha256": "6b63d26bd0ccb9f745e5ae409b70f78b4711be3dbd43b35fe6046f299e46187a",
+      "recall_at_10_effort_200": {"10000": 0.094, "1000": 0.066, "100": 0.062, "10": 0.014},
+      "recall_at_10_effort_4096": {"10000": 0.703, "1000": 0.659, "100": 0.611, "10": 0.336},
+      "p95_nanoseconds_effort_200": 3544042,
+      "p95_nanoseconds_effort_4096": 43274583
+    },
+    {
+      "dataset_id": "ann-representative-manifold-100k-768-v1",
+      "dataset_class": "REPRESENTATIVE",
+      "dataset_sha256": "818b7ec304ac8aa55a5ec52c83b0a07ad19e4b10450ac971026ae56ad4bdf5a6",
+      "ground_truth_sha256": "0a72c59e53bc564433dada9137b5dbf2be0228584eb9e8b32eaa50b9479f590b",
+      "build_nanoseconds": 230515466500,
+      "write_nanoseconds": 154115950417,
+      "build_total_allocated_bytes": 14512267976,
+      "peak_heap_allocated_bytes": 1282880960,
+      "peak_system_memory_bytes": 1338367544,
+      "artifact_bytes": 316462377,
+      "artifact_sha256": "0865429155ef48c32139f9915f2d7bea818e32457664abd08b3bec658851b136",
+      "recall_at_10_effort_200": {"10000": 0.937, "1000": 0.855, "100": 0.216, "10": 0.024},
+      "recall_at_10_effort_4096": {"10000": 0.998, "1000": 0.999, "100": 0.994, "10": 0.496},
+      "p95_nanoseconds_effort_200": 2710500,
+      "p95_nanoseconds_effort_4096": 32231666
+    },
+    {
+      "dataset_id": "ann-representative-clustered-100k-768-v1",
+      "dataset_class": "REPRESENTATIVE",
+      "dataset_sha256": "a556945583321763c32598416d0235555593e7a4f9e57294d5b40e13983874c8",
+      "ground_truth_sha256": "fd0354a680f850804bf094a3a783f3ff9f5dc4c3f285e0485f352617ec344eb9",
+      "build_nanoseconds": 88049814833,
+      "write_nanoseconds": 167718344125,
+      "build_total_allocated_bytes": 7158862792,
+      "peak_heap_allocated_bytes": 1288277640,
+      "peak_system_memory_bytes": 1363304520,
+      "artifact_bytes": 316462377,
+      "artifact_sha256": "4081088763c063f04e7c9e673ec8ca43117918c65c5ee0d406618042481c38e6",
+      "recall_at_10_effort_200": {"10000": 0.454, "1000": 0.404, "100": 0.155, "10": 0.014},
+      "recall_at_10_effort_4096": {"10000": 0.559, "1000": 0.528, "100": 0.584, "10": 0.376},
+      "p95_nanoseconds_effort_200": 2214292,
+      "p95_nanoseconds_effort_4096": 23080084
+    }
+  ],
+  "decision": {
+    "tranche_6h1_complete": true,
+    "production_adaptive_defaults_enabled": false,
+    "next_tranche": "6H.2 physical format and topology rules",
+    "notes": "The normalized-manifold unfiltered case approaches the gate at effort 200 and exceeds it at effort 400, while filtered, clustered and random-inner-product cases confirm the need for graph and segmented filtered-search improvements."
+  }
+}

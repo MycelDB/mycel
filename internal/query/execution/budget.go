@@ -10,52 +10,58 @@ import (
 )
 
 const (
-	defaultMaxCandidates         int64 = 50_000
-	defaultMaxIndexEntries       int64 = 50_000
-	defaultMaxStartNodes         int64 = 1_000
-	defaultMaxNodesLoaded        int64 = 50_000
-	defaultMaxEdgesLoaded        int64 = 50_000
-	defaultMaxAdjacencyCalls     int64 = 10_000
-	defaultMaxIntermediateRows   int64 = 10_000
-	defaultMaxOutputRows         int64 = 10_000
-	defaultMaxSemanticCandidates int64 = 1_000
-	defaultMaxMemoryBytes        int64 = 64 << 20
-	defaultMaxTraversalDepth           = 8
+	defaultMaxCandidates               int64 = 50_000
+	defaultMaxIndexEntries             int64 = 50_000
+	defaultMaxStartNodes               int64 = 1_000
+	defaultMaxNodesLoaded              int64 = 50_000
+	defaultMaxEdgesLoaded              int64 = 50_000
+	defaultMaxAdjacencyCalls           int64 = 10_000
+	defaultMaxIntermediateRows         int64 = 10_000
+	defaultMaxOutputRows               int64 = 10_000
+	defaultMaxSemanticCandidates       int64 = 1_000
+	defaultMaxVectorsScored            int64 = 100_000
+	defaultMaxAuthoritativeVectorBytes int64 = 512 << 20
+	defaultMaxMemoryBytes              int64 = 64 << 20
+	defaultMaxTraversalDepth                 = 8
 )
 
 // Budget is resolved before execution. Zero input fields are replaced with
 // finite defaults; no operator interprets zero as an unbounded allowance.
 type Budget struct {
-	MaxCandidates         int64
-	MaxIndexEntries       int64
-	MaxStartNodes         int64
-	MaxNodesLoaded        int64
-	MaxEdgesLoaded        int64
-	MaxAdjacencyCalls     int64
-	MaxIntermediateRows   int64
-	MaxOutputRows         int64
-	MaxSemanticCandidates int64
-	MaxMemoryBytes        int64
-	MaxTraversalDepth     int
-	BatchSize             int
+	MaxCandidates               int64
+	MaxIndexEntries             int64
+	MaxStartNodes               int64
+	MaxNodesLoaded              int64
+	MaxEdgesLoaded              int64
+	MaxAdjacencyCalls           int64
+	MaxIntermediateRows         int64
+	MaxOutputRows               int64
+	MaxSemanticCandidates       int64
+	MaxVectorsScored            int64
+	MaxAuthoritativeVectorBytes int64
+	MaxMemoryBytes              int64
+	MaxTraversalDepth           int
+	BatchSize                   int
 }
 
 // ResolveBudget applies finite defaults and optionally tightens caller bounds
 // with static physical-plan limits. Negative limits are rejected by NewTracker.
 func ResolveBudget(requested Budget, static Budget) Budget {
 	resolved := Budget{
-		MaxCandidates:         resolveLimit(requested.MaxCandidates, defaultMaxCandidates),
-		MaxIndexEntries:       resolveLimit(requested.MaxIndexEntries, defaultMaxIndexEntries),
-		MaxStartNodes:         resolveLimit(requested.MaxStartNodes, defaultMaxStartNodes),
-		MaxNodesLoaded:        resolveLimit(requested.MaxNodesLoaded, defaultMaxNodesLoaded),
-		MaxEdgesLoaded:        resolveLimit(requested.MaxEdgesLoaded, defaultMaxEdgesLoaded),
-		MaxAdjacencyCalls:     resolveLimit(requested.MaxAdjacencyCalls, defaultMaxAdjacencyCalls),
-		MaxIntermediateRows:   resolveLimit(requested.MaxIntermediateRows, defaultMaxIntermediateRows),
-		MaxOutputRows:         resolveLimit(requested.MaxOutputRows, defaultMaxOutputRows),
-		MaxSemanticCandidates: resolveLimit(requested.MaxSemanticCandidates, defaultMaxSemanticCandidates),
-		MaxMemoryBytes:        resolveLimit(requested.MaxMemoryBytes, defaultMaxMemoryBytes),
-		MaxTraversalDepth:     resolveIntLimit(requested.MaxTraversalDepth, defaultMaxTraversalDepth),
-		BatchSize:             resolveIntLimit(requested.BatchSize, DefaultBatchSize),
+		MaxCandidates:               resolveLimit(requested.MaxCandidates, defaultMaxCandidates),
+		MaxIndexEntries:             resolveLimit(requested.MaxIndexEntries, defaultMaxIndexEntries),
+		MaxStartNodes:               resolveLimit(requested.MaxStartNodes, defaultMaxStartNodes),
+		MaxNodesLoaded:              resolveLimit(requested.MaxNodesLoaded, defaultMaxNodesLoaded),
+		MaxEdgesLoaded:              resolveLimit(requested.MaxEdgesLoaded, defaultMaxEdgesLoaded),
+		MaxAdjacencyCalls:           resolveLimit(requested.MaxAdjacencyCalls, defaultMaxAdjacencyCalls),
+		MaxIntermediateRows:         resolveLimit(requested.MaxIntermediateRows, defaultMaxIntermediateRows),
+		MaxOutputRows:               resolveLimit(requested.MaxOutputRows, defaultMaxOutputRows),
+		MaxSemanticCandidates:       resolveLimit(requested.MaxSemanticCandidates, defaultMaxSemanticCandidates),
+		MaxVectorsScored:            resolveLimit(requested.MaxVectorsScored, defaultMaxVectorsScored),
+		MaxAuthoritativeVectorBytes: resolveLimit(requested.MaxAuthoritativeVectorBytes, defaultMaxAuthoritativeVectorBytes),
+		MaxMemoryBytes:              resolveLimit(requested.MaxMemoryBytes, defaultMaxMemoryBytes),
+		MaxTraversalDepth:           resolveIntLimit(requested.MaxTraversalDepth, defaultMaxTraversalDepth),
+		BatchSize:                   resolveIntLimit(requested.BatchSize, DefaultBatchSize),
 	}
 	resolved.MaxCandidates = tighten(resolved.MaxCandidates, static.MaxCandidates)
 	resolved.MaxIndexEntries = tighten(resolved.MaxIndexEntries, static.MaxIndexEntries)
@@ -66,6 +72,8 @@ func ResolveBudget(requested Budget, static Budget) Budget {
 	resolved.MaxIntermediateRows = tighten(resolved.MaxIntermediateRows, static.MaxIntermediateRows)
 	resolved.MaxOutputRows = tighten(resolved.MaxOutputRows, static.MaxOutputRows)
 	resolved.MaxSemanticCandidates = tighten(resolved.MaxSemanticCandidates, static.MaxSemanticCandidates)
+	resolved.MaxVectorsScored = tighten(resolved.MaxVectorsScored, static.MaxVectorsScored)
+	resolved.MaxAuthoritativeVectorBytes = tighten(resolved.MaxAuthoritativeVectorBytes, static.MaxAuthoritativeVectorBytes)
 	resolved.MaxMemoryBytes = tighten(resolved.MaxMemoryBytes, static.MaxMemoryBytes)
 	resolved.MaxTraversalDepth = tightenInt(resolved.MaxTraversalDepth, static.MaxTraversalDepth)
 	resolved.BatchSize = tightenInt(resolved.BatchSize, static.BatchSize)
@@ -102,21 +110,23 @@ func tightenInt(value int, cap int) int {
 
 // Usage is a deterministic snapshot of work consumed by one execution.
 type Usage struct {
-	CandidatesExamined int64
-	IndexEntries       int64
-	StartNodes         int64
-	NodesLoaded        int64
-	EdgesLoaded        int64
-	AdjacencyCalls     int64
-	NodeReadCalls      int64
-	IntermediateRows   int64
-	OutputRows         int64
-	SemanticCandidates int64
-	RetainedMemory     int64
-	PeakRetainedMemory int64
-	TraversalDepth     int
-	Truncated          bool
-	TruncationReason   string
+	CandidatesExamined       int64
+	IndexEntries             int64
+	StartNodes               int64
+	NodesLoaded              int64
+	EdgesLoaded              int64
+	AdjacencyCalls           int64
+	NodeReadCalls            int64
+	IntermediateRows         int64
+	OutputRows               int64
+	SemanticCandidates       int64
+	VectorsScored            int64
+	AuthoritativeVectorBytes int64
+	RetainedMemory           int64
+	PeakRetainedMemory       int64
+	TraversalDepth           int
+	Truncated                bool
+	TruncationReason         string
 }
 
 // Tracker is shared by all operators in one execution.
@@ -147,6 +157,8 @@ func validateBudget(b Budget) error {
 		{"max intermediate rows", b.MaxIntermediateRows},
 		{"max output rows", b.MaxOutputRows},
 		{"max semantic candidates", b.MaxSemanticCandidates},
+		{"max vectors scored", b.MaxVectorsScored},
+		{"max authoritative vector bytes", b.MaxAuthoritativeVectorBytes},
 		{"max memory bytes", b.MaxMemoryBytes},
 		{"max traversal depth", int64(b.MaxTraversalDepth)},
 		{"batch size", int64(b.BatchSize)},
@@ -250,6 +262,14 @@ func (t *Tracker) ProduceOutput(delta int64) error {
 
 func (t *Tracker) UseSemanticCandidates(delta int64) error {
 	return t.add("semantic candidate", delta, &t.usage.SemanticCandidates, t.limits.MaxSemanticCandidates)
+}
+
+func (t *Tracker) ScoreVectors(delta int64) error {
+	return t.add("vector score", delta, &t.usage.VectorsScored, t.limits.MaxVectorsScored)
+}
+
+func (t *Tracker) ReadAuthoritativeVectorBytes(delta int64) error {
+	return t.add("authoritative vector byte", delta, &t.usage.AuthoritativeVectorBytes, t.limits.MaxAuthoritativeVectorBytes)
 }
 
 func (t *Tracker) ObserveTraversalDepth(depth int) error {

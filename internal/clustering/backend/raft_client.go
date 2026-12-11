@@ -2,12 +2,15 @@ package backend
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sync"
 	"time"
 
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
+	raftpb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
 )
 
@@ -70,13 +73,19 @@ type RaftMessageSender struct {
 }
 
 func (s RaftMessageSender) SendRaftMessage(ctx context.Context, env consensus.MessageEnvelope) error {
+	decoded, err := consensus.DecodeMessage(env)
+	if err != nil {
+		return err
+	}
+	if decoded.Type == raftpb.MsgSnap && len(env.Message) > RaftSnapshotTransferChunkSize {
+		return s.sendRaftSnapshotChunks(ctx, env)
+	}
 	timeout := s.Timeout
 	if timeout <= 0 {
 		timeout = DefaultRaftMessageSendTimeout
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	conn, closeConn, err := s.conn(sendCtx)
 	if err != nil {
 		return err
@@ -86,13 +95,54 @@ func (s RaftMessageSender) SendRaftMessage(ctx context.Context, env consensus.Me
 	}
 	_, err = clusterpb.NewClusterBackendServiceClient(conn).DeliverRaftMessages(s.Client.authContext(sendCtx), &clusterpb.DeliverRaftMessagesRequest{
 		ProtocolVersion: clusterpb.ClusterProtocolVersion_CLUSTER_PROTOCOL_VERSION_V1,
-		Messages: []*clusterpb.RaftMessageEnvelope{{
-			GroupId:    string(env.GroupID),
-			FromNodeId: uint64(env.From),
-			Message:    append([]byte(nil), env.Message...),
-		}},
-	})
+		Messages:        []*clusterpb.RaftMessageEnvelope{{GroupId: string(env.GroupID), FromNodeId: uint64(env.From), Message: append([]byte(nil), env.Message...)}},
+	}, grpc.MaxCallSendMsgSize(16*1024*1024))
 	return err
+}
+
+func (s RaftMessageSender) sendRaftSnapshotChunks(ctx context.Context, env consensus.MessageEnvelope) error {
+	connCtx, cancel := context.WithTimeout(ctx, DefaultRaftSnapshotChunkSendTimeout)
+	conn, closeConn, err := s.conn(connCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if closeConn != nil {
+		defer closeConn()
+	}
+	transferID, chunks := raftSnapshotTransferChunks(env)
+	started := time.Now()
+	var sent uint64
+	client := clusterpb.NewClusterBackendServiceClient(conn)
+	for index, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		digest := sha256.Sum256(chunk)
+		chunkCtx, chunkCancel := context.WithTimeout(ctx, DefaultRaftSnapshotChunkSendTimeout)
+		_, err := client.DeliverRaftMessages(s.Client.authContext(chunkCtx), &clusterpb.DeliverRaftMessagesRequest{
+			ProtocolVersion: clusterpb.ClusterProtocolVersion_CLUSTER_PROTOCOL_VERSION_V1,
+			Messages: []*clusterpb.RaftMessageEnvelope{{
+				GroupId:        string(env.GroupID),
+				FromNodeId:     uint64(env.From),
+				Message:        append([]byte(nil), chunk...),
+				TransferId:     transferID,
+				ChunkIndex:     uint32(index),
+				ChunkCount:     uint32(len(chunks)),
+				TotalSizeBytes: uint64(len(env.Message)),
+				ChunkSha256:    hex.EncodeToString(digest[:]),
+			}},
+		}, grpc.MaxCallSendMsgSize(16*1024*1024))
+		chunkCancel()
+		if err != nil {
+			return err
+		}
+		sent += uint64(len(chunk))
+		if err := limitRaftSnapshotTransferRate(ctx, started, sent); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s RaftMessageSender) conn(ctx context.Context) (*grpc.ClientConn, func(), error) {

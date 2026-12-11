@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	daegraph "github.com/myceldb/mycel/internal/graph/service"
 	queryapplication "github.com/myceldb/mycel/internal/query/application"
@@ -22,6 +23,7 @@ import (
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	daemonsession "github.com/myceldb/mycel/internal/session/service"
 	daemonspace "github.com/myceldb/mycel/internal/space/service"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -106,20 +108,30 @@ func (s *QueryService) ExecuteQuery(ctx context.Context, req *clientv1.ExecuteQu
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	statement := querylogical.ReadStatement(logicalQueryFromStructured(req.GetQuery(), req.GetPageSize(), req.GetPageToken()))
+	if tx.Mode == sessionmodel.TransactionModeReadWrite && statementUsesRetrieval(statement) {
+		return nil, transactionLocalRetrievalUnsupported()
+	}
 	prepared, err := s.queryEngine.Prepare(ctx, s.queryEnginePlanningContext(tx, domain, schemaCtx), statement)
 	if err != nil {
 		return nil, mapQueryEngineError(err)
 	}
 	readCtx, recorder := withReadMetadataRecorder(ctx, s.graphs)
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	daegraph.RecordReadPredicate(readCtx)
 	result, err := s.queryEngine.Execute(readCtx, queryengine.ExecutionContext{Transaction: tx}, prepared)
 	if err != nil {
 		return nil, mapQueryEngineError(err)
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	mapped := protoNeutralQueryResult(result)
 	return &clientv1.ExecuteQueryResponse{
@@ -149,6 +161,9 @@ func (s *QueryService) ExecuteGQL(ctx context.Context, req *clientv1.ExecuteGQLR
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	params := gqlParamsFromProto(req.GetParams())
 	plan, err := gql.CompileWithSchemaAndParams(req.GetQuery(), schemaCtx, params)
 	if err != nil {
@@ -161,6 +176,9 @@ func (s *QueryService) ExecuteGQL(ctx context.Context, req *clientv1.ExecuteGQLR
 	if !ok {
 		return nil, status.Error(codes.Unimplemented, "GQL statement is not supported by the query engine")
 	}
+	if tx.Mode == sessionmodel.TransactionModeReadWrite && statementUsesRetrieval(statement) {
+		return nil, transactionLocalRetrievalUnsupported()
+	}
 	planning := s.queryEnginePlanningContext(tx, domain, schemaCtx)
 	planning.Parameters = logicalQueryParameters(params)
 	prepared, err := s.queryEngine.Prepare(ctx, planning, statement)
@@ -169,13 +187,17 @@ func (s *QueryService) ExecuteGQL(ctx context.Context, req *clientv1.ExecuteGQLR
 	}
 	readCtx, recorder := withReadMetadataRecorder(ctx, s.graphs)
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	daegraph.RecordReadPredicate(readCtx)
 	result, err := s.queryEngine.Execute(readCtx, queryengine.ExecutionContext{Transaction: tx}, prepared)
 	if err != nil {
 		return nil, mapQueryEngineError(err)
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.ExecuteGQLResponse{
 		Result: protoNeutralQueryResult(result), ReadMetadata: protoReadMetadata(recorder.Summary()), Diagnostics: protoQueryDiagnostics(result.Diagnostics),
@@ -196,6 +218,9 @@ func (s *QueryService) ExplainQuery(ctx context.Context, req *clientv1.ExplainQu
 	start := time.Now()
 	tx, domain, schemaCtx, err := s.explainContext(ctx, req.GetTransactionId())
 	if err != nil {
+		return nil, err
+	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
 		return nil, err
 	}
 	if req.GetQuery() == nil || req.GetQuery().GetMatch() == nil || req.GetQuery().GetMatch().GetStart() == nil {
@@ -229,6 +254,9 @@ func (s *QueryService) ExplainGQL(ctx context.Context, req *clientv1.ExplainGQLR
 	start := time.Now()
 	tx, domain, schemaCtx, err := s.explainContext(ctx, req.GetTransactionId())
 	if err != nil {
+		return nil, err
+	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
 		return nil, err
 	}
 	params := gqlParamsFromProto(req.GetParams())
@@ -277,9 +305,25 @@ func (s *QueryService) ExecuteGQLScript(ctx context.Context, req *clientv1.Execu
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
+	if tx.Mode == sessionmodel.TransactionModeReadWrite {
+		compiledScript, compileErr := gql.CompileScriptWithSchemaAndParams(req.GetScript(), schemaCtx, params)
+		if compileErr != nil {
+			return nil, status.Error(codes.InvalidArgument, compileErr.Error())
+		}
+		for _, planned := range compiledScript.Statements {
+			statement, ok := querylogical.StatementFromGQLPlan(planned.Plan)
+			if ok && statementUsesRetrieval(statement) {
+				return nil, transactionLocalRetrievalUnsupported()
+			}
+		}
+	}
 	readCtx, recorder := withReadMetadataRecorder(ctx, s.graphs)
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	daegraph.RecordReadPredicate(readCtx)
@@ -314,6 +358,9 @@ func (s *QueryService) ExecuteGQLScript(ctx context.Context, req *clientv1.Execu
 			out.Error = mapQueryEngineError(statement.Err).Error()
 		}
 		statementResults = append(statementResults, out)
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.ExecuteGQLScriptResponse{Statements: statementResults, Result: protoNeutralQueryResult(scriptResult.Result), ReadMetadata: metadata}, nil
 }
@@ -350,6 +397,59 @@ func (s *QueryService) visibleTransactionDomain(ctx context.Context, principalID
 		return domaingraph.Domain{}, mapDomainError(err, "query domain")
 	}
 	return domain, nil
+}
+
+func statementUsesRetrieval(statement querylogical.Statement) bool {
+	var query *querylogical.Query
+	if statement.Read != nil {
+		query = statement.Read
+	} else if statement.Mutation != nil {
+		query = statement.Mutation.Match
+	}
+	if query == nil {
+		return false
+	}
+	var predicateUsesRetrieval func(*querylogical.Predicate) bool
+	predicateUsesRetrieval = func(predicate *querylogical.Predicate) bool {
+		if predicate == nil {
+			return false
+		}
+		if predicate.Leaf != nil && (predicate.Leaf.Kind == querylogical.LeafSemantic || predicate.Leaf.Kind == querylogical.LeafText) {
+			return true
+		}
+		for i := range predicate.Terms {
+			if predicateUsesRetrieval(&predicate.Terms[i]) {
+				return true
+			}
+		}
+		return false
+	}
+	if predicateUsesRetrieval(query.Predicate) {
+		return true
+	}
+	for _, leaf := range query.PredicatePlan.PushdownEligible {
+		if leaf.Kind == querylogical.LeafSemantic || leaf.Kind == querylogical.LeafText {
+			return true
+		}
+	}
+	for _, leaf := range query.PredicatePlan.Residual {
+		if leaf.Kind == querylogical.LeafSemantic || leaf.Kind == querylogical.LeafText {
+			return true
+		}
+	}
+	return false
+}
+
+func transactionLocalRetrievalUnsupported() error {
+	st := status.New(codes.FailedPrecondition, "retrieval-backed execution is not supported in read-write transactions")
+	withDetails, err := st.WithDetails(
+		&errdetails.ErrorInfo{Reason: "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED", Domain: "myceldb.io"},
+		&commonv1.MycelErrorDetail{Reason: "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE},
+	)
+	if err != nil {
+		return st.Err()
+	}
+	return withDetails.Err()
 }
 
 func (s *QueryService) requestContext(ctx context.Context, transactionID string, operation string) (sessionmodel.GraphTransaction, domaingraph.Domain, analysis.SchemaContext, error) {

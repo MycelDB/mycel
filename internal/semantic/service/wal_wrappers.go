@@ -20,11 +20,12 @@ const (
 )
 
 type semanticMutationRecord struct {
-	Kind                 string                                 `json:"kind"`
-	SpaceID              domainspace.SpaceID                    `json:"space_id,omitempty"`
-	Payload              json.RawMessage                        `json:"payload,omitempty"`
-	Flag                 bool                                   `json:"flag,omitempty"`
-	ExpectedSemanticRule *domainsemantic.SemanticGenerationRule `json:"expected_semantic_rule,omitempty"`
+	Kind                  string                                 `json:"kind"`
+	SpaceID               domainspace.SpaceID                    `json:"space_id,omitempty"`
+	Payload               json.RawMessage                        `json:"payload,omitempty"`
+	Flag                  bool                                   `json:"flag,omitempty"`
+	AuthorizationRevision uint64                                 `json:"authorization_revision,omitempty"`
+	ExpectedSemanticRule  *domainsemantic.SemanticGenerationRule `json:"expected_semantic_rule,omitempty"`
 }
 
 type semanticCommandRejection struct{ err error }
@@ -117,6 +118,24 @@ func (m *Module) applyAndMarkSemanticWALLocked(ctx context.Context, lsn wal.LSN,
 }
 
 func (m *Module) commitSemanticMutation(ctx context.Context, typ wal.RecordType, rec semanticMutationRecord) error {
+	// Revision assignment and proposal/append are serialized so each accepted
+	// semantic mutation carries one deterministic, replay-stable security revision.
+	m.authorizationRevisionMu.Lock()
+	defer m.authorizationRevisionMu.Unlock()
+	if m.raftGroups == nil {
+		m.globalMutationMu.Lock()
+		defer m.globalMutationMu.Unlock()
+		if err := m.retrySemanticWALFailureLocked(ctx); err != nil {
+			return err
+		}
+	}
+	if rec.AuthorizationRevision == 0 {
+		revision, err := m.nextSemanticAuthorizationRevision(ctx, typ, rec.SpaceID)
+		if err != nil {
+			return err
+		}
+		rec.AuthorizationRevision = revision
+	}
 	payload, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -138,13 +157,7 @@ func (m *Module) commitSemanticMutation(ctx context.Context, typ wal.RecordType,
 		}
 	}
 	// The semantic WAL uses one applied-LSN frontier across global, space, and
-	// maintenance records. Serialize local append/apply/progress so a later
-	// record cannot advance past an unresolved credential lifecycle intent.
-	m.globalMutationMu.Lock()
-	defer m.globalMutationMu.Unlock()
-	if err := m.retrySemanticWALFailureLocked(ctx); err != nil {
-		return err
-	}
+	// maintenance records. No later record advances past an unresolved apply.
 	lsn, err := m.wal.Append(ctx, wal.PendingRecord{Type: typ, SchemaVersion: 1, Encoding: wal.PayloadEncodingJSON, Payload: payload})
 	if err != nil {
 		return err
@@ -167,6 +180,9 @@ func (m *Module) applySemanticGlobal(ctx context.Context, rec wal.Record) error 
 	if err := applySemanticGlobalMutation(ctx, m.globalBase, r); err != nil {
 		return classifySemanticMutationError(err)
 	}
+	if err := applySemanticAuthorizationRevision(ctx, m.globalBase, r.AuthorizationRevision, "global"); err != nil {
+		return err
+	}
 	return m.projectSemanticGlobalMutation(ctx, r)
 }
 func (m *Module) applySemanticSpace(ctx context.Context, rec wal.Record) error {
@@ -181,7 +197,69 @@ func (m *Module) applySemanticSpace(ctx context.Context, rec wal.Record) error {
 	if err := applySemanticSpaceMutation(ctx, mgr, r); err != nil {
 		return classifySemanticMutationError(err)
 	}
+	if err := applySemanticAuthorizationRevision(ctx, mgr, r.AuthorizationRevision, "space"); err != nil {
+		return err
+	}
 	return m.projectSemanticSpaceMutation(ctx, r)
+}
+
+func (m *Module) nextSemanticAuthorizationRevision(ctx context.Context, typ wal.RecordType, spaceID domainspace.SpaceID) (uint64, error) {
+	var manager storesemantic.AuthorizationRevisionManager
+	switch typ {
+	case recordTypeSemanticGlobal:
+		var ok bool
+		manager, ok = m.globalBase.(storesemantic.AuthorizationRevisionManager)
+		if !ok {
+			return 0, fmt.Errorf("semantic global authorization revision counter is unavailable")
+		}
+	case recordTypeSemanticSpace, recordTypeSemanticSpaceConditional:
+		space := storesemantic.NewSpaceManager()
+		if err := space.Init(ctx, m.spaceSemanticDir(spaceID), spaceID); err != nil {
+			return 0, err
+		}
+		var ok bool
+		manager, ok = space.(storesemantic.AuthorizationRevisionManager)
+		if !ok {
+			return 0, fmt.Errorf("semantic space authorization revision counter is unavailable")
+		}
+	default:
+		return 0, fmt.Errorf("unsupported semantic authorization revision record type %s", typ)
+	}
+	current, err := manager.AuthorizationRevision(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if current == ^uint64(0) {
+		return 0, fmt.Errorf("semantic authorization revision exhausted")
+	}
+	return current + 1, nil
+}
+
+func applySemanticAuthorizationRevision(ctx context.Context, value any, target uint64, scope string) error {
+	counter, ok := value.(storesemantic.AuthorizationRevisionManager)
+	if !ok {
+		return fmt.Errorf("semantic %s authorization revision counter is unavailable", scope)
+	}
+	current, err := counter.AuthorizationRevision(ctx)
+	if err != nil {
+		return err
+	}
+	if target == 0 {
+		if current == ^uint64(0) {
+			return fmt.Errorf("semantic %s authorization revision exhausted", scope)
+		}
+		target = current + 1
+	}
+	if target < current || (current == ^uint64(0) && target != current) || (current != ^uint64(0) && target > current+1) {
+		return fmt.Errorf("semantic %s authorization revision discontinuity: current=%d target=%d", scope, current, target)
+	}
+	if target == current {
+		return nil
+	}
+	if err := counter.RestoreAuthorizationRevision(ctx, target); err != nil {
+		return fmt.Errorf("persist semantic %s authorization revision: %w", scope, err)
+	}
+	return nil
 }
 
 func raw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }

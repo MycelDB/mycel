@@ -1,0 +1,21 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/myceldb/mycel/internal/graph/storage
+cpu: Apple M4 Max
+BenchmarkLocalStoreQueryIndexOpenAndScan/full-replay-query-index-rebuild-16         	       3	 399786764 ns/op	     20000 live_edges/op	     10000 live_nodes/op	320127938 B/op	 4667681 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/full-replay-query-index-rebuild-16         	       3	 400979722 ns/op	     20000 live_edges/op	     10000 live_nodes/op	320128920 B/op	 4667676 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/full-replay-query-index-rebuild-16         	       3	 401459361 ns/op	     20000 live_edges/op	     10000 live_nodes/op	320132970 B/op	 4667689 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/full-replay-query-index-rebuild-16         	       3	 401090764 ns/op	     20000 live_edges/op	     10000 live_nodes/op	320128773 B/op	 4667682 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/full-replay-query-index-rebuild-16         	       3	 392855708 ns/op	     20000 live_edges/op	     10000 live_nodes/op	320126472 B/op	 4667663 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-query-index-rebuild-16          	       6	 172409167 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206570346 B/op	 2628854 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-query-index-rebuild-16          	       7	 156828107 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206569714 B/op	 2628850 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-query-index-rebuild-16          	       7	 154498905 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206569120 B/op	 2628846 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-query-index-rebuild-16          	       7	 156311810 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206569368 B/op	 2628849 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-query-index-rebuild-16          	       7	 158601250 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206569280 B/op	 2628848 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-persistent-query-indexes-16     	       8	 147227729 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206895085 B/op	 2671335 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-persistent-query-indexes-16     	       8	 142373151 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206894497 B/op	 2671331 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-persistent-query-indexes-16     	       7	 143022720 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206894974 B/op	 2671334 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-persistent-query-indexes-16     	       8	 141040010 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206894937 B/op	 2671333 allocs/op
+BenchmarkLocalStoreQueryIndexOpenAndScan/checkpoint-persistent-query-indexes-16     	       8	 143597557 ns/op	     20000 live_edges/op	     10000 live_nodes/op	206895110 B/op	 2671335 allocs/op
+PASS
+ok  	github.com/myceldb/mycel/internal/graph/storage	31.638s

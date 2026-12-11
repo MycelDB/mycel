@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "phase": 6,
+  "classification": "controlled-source-development-baseline",
+  "accepted_for": "small-scale adaptive crossover candidate",
+  "not_accepted_for": [
+    "production adaptive defaults",
+    "large-dataset ANN qualification",
+    "cross-architecture release qualification",
+    "destructive failover qualification",
+    "caller-visible recall promises"
+  ],
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "cpu": "Apple M4 Max",
+    "warm_search": true
+  },
+  "command": "MYCEL_ANN_CONTROLLED_BENCHMARK=1 GOWORK=off go test ./internal/index/hnsw -run '^TestControlledANNBenchmarkGate$' -count=1 -v",
+  "configuration": {
+    "dimensions": 64,
+    "metric": "INNER_PRODUCT",
+    "maximum_connections": 16,
+    "construction_effort": 200,
+    "search_effort": 200,
+    "top_k": 10,
+    "samples": 200
+  },
+  "measurements": [
+    {
+      "population": 1000,
+      "build_nanoseconds": 164016291,
+      "build_total_allocated_bytes": 72330128,
+      "artifact_bytes": 367658,
+      "ann_p50_nanoseconds": 136291,
+      "ann_p95_nanoseconds": 161625,
+      "exact_scan_p50_nanoseconds": 26917,
+      "exact_scan_p95_nanoseconds": 31417
+    },
+    {
+      "population": 25000,
+      "build_nanoseconds": 9553111709,
+      "build_total_allocated_bytes": 4234550944,
+      "artifact_bytes": 9163921,
+      "ann_p50_nanoseconds": 288500,
+      "ann_p95_nanoseconds": 319750,
+      "exact_scan_p50_nanoseconds": 714459,
+      "exact_scan_p95_nanoseconds": 745041
+    }
+  ],
+  "candidate_policy": {
+    "promotion_entry_count": 25000,
+    "demotion_entry_count": 10000,
+    "hysteresis": true,
+    "rationale": "Flat remains materially faster at 1,000 entries; HNSW is materially faster at 25,000 entries. The 10,000-entry demotion boundary prevents oscillation and retains Flat for populations near the observed low-cardinality regime."
+  },
+  "correctness_gates": {
+    "committed_reference_recall_at_10": 0.9969,
+    "minimum_recall_at_10": 0.95,
+    "warm_ann_p95_max_nanoseconds": 50000000,
+    "authoritative_public_reranking_required": true
+  }
+}

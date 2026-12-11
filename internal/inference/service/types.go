@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	inferencestorage "github.com/myceldb/mycel/internal/inference/storage"
@@ -17,6 +18,10 @@ type AuthorizationRevisionSource interface {
 
 type PrincipalStatusChecker interface {
 	IsPrincipalActive(ctx context.Context, principalID string) (bool, error)
+}
+
+type EmbeddingTypeResolver interface {
+	GetEmbeddingType(context.Context, catalogmodel.EmbeddingTypeID) (catalogmodel.EmbeddingType, error)
 }
 
 type Manager interface {

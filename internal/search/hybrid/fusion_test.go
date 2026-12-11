@@ -3,6 +3,7 @@ package hybrid
 import (
 	"errors"
 	"math"
+	"strconv"
 	"testing"
 )
 
@@ -158,6 +159,29 @@ func TestFuseRejectsInvalidCandidatesAndOptions(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkFuse10000Candidates(b *testing.B) {
+	const population = 10_000
+	candidates := make([]Candidate, population)
+	for index := range candidates {
+		rank := index + 1
+		candidates[index] = Candidate{
+			NodeID:   "node-" + strconv.Itoa(index),
+			Lexical:  &Source{RawScore: float64(population - index), Rank: rank},
+			Semantic: &Source{RawScore: float64(index) / population, Rank: population - index},
+		}
+	}
+	b.ReportAllocs()
+	for iteration := 0; iteration < b.N; iteration++ {
+		results, err := Fuse(candidates, Options{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		hybridBenchmarkSink = results
+	}
+}
+
+var hybridBenchmarkSink []Result
 
 func assertIDs(t *testing.T, results []Result, want []string) {
 	t.Helper()

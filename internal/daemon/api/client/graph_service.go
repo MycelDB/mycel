@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
 	daemonblob "github.com/myceldb/mycel/internal/blob/service"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	daegraph "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/graph/writetrace"
@@ -74,13 +77,20 @@ func (s *GraphService) GetNode(ctx context.Context, req *clientv1.GetNodeRequest
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	node, err := s.graphs.GetNode(readCtx, tx, req.GetNodeId())
 	if err != nil {
 		return nil, mapGraphError(err, "get node")
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.GetNodeResponse{Node: mapProtoNode(node), ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }
@@ -101,8 +111,12 @@ func (s *GraphService) ListNodes(ctx context.Context, req *clientv1.ListNodesReq
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	nodes, next, err := s.graphs.ListNodes(readCtx, tx, int(req.GetPageSize()), req.GetPageToken())
@@ -112,6 +126,9 @@ func (s *GraphService) ListNodes(ctx context.Context, req *clientv1.ListNodesReq
 	out := make([]*clientv1.Node, 0, len(nodes))
 	for _, node := range nodes {
 		out = append(out, mapProtoNode(node))
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.ListNodesResponse{Nodes: out, NextPageToken: next, ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }
@@ -268,13 +285,20 @@ func (s *GraphService) GetEdge(ctx context.Context, req *clientv1.GetEdgeRequest
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	edge, err := s.graphs.GetEdge(readCtx, tx, req.GetEdgeId())
 	if err != nil {
 		return nil, mapGraphError(err, "get edge")
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.GetEdgeResponse{Edge: mapProtoEdge(edge), ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }
@@ -295,8 +319,12 @@ func (s *GraphService) ListEdges(ctx context.Context, req *clientv1.ListEdgesReq
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	edges, next, err := s.graphs.ListEdges(readCtx, tx, int(req.GetPageSize()), req.GetPageToken())
@@ -306,6 +334,9 @@ func (s *GraphService) ListEdges(ctx context.Context, req *clientv1.ListEdgesReq
 	out := make([]*clientv1.Edge, 0, len(edges))
 	for _, edge := range edges {
 		out = append(out, mapProtoEdge(edge))
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.ListEdgesResponse{Edges: out, NextPageToken: next, ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }
@@ -387,8 +418,12 @@ func (s *GraphService) ListChildren(ctx context.Context, req *clientv1.ListChild
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	edges, err := s.graphs.ListChildren(readCtx, tx, req.GetParentNodeId())
@@ -398,6 +433,9 @@ func (s *GraphService) ListChildren(ctx context.Context, req *clientv1.ListChild
 	out := make([]*clientv1.Edge, 0, len(edges))
 	for _, edge := range edges {
 		out = append(out, mapProtoEdge(edge))
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.ListChildrenResponse{ContainsEdges: out, ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }
@@ -418,8 +456,12 @@ func (s *GraphService) GetParent(ctx context.Context, req *clientv1.GetParentReq
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
 	daegraph.RecordReadScope(readCtx, tx.SpaceID, tx.DomainID)
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	edge, err := s.graphs.GetParent(readCtx, tx, req.GetChildNodeId())
@@ -429,6 +471,9 @@ func (s *GraphService) GetParent(ctx context.Context, req *clientv1.GetParentReq
 	res := &clientv1.GetParentResponse{ReadMetadata: protoReadMetadata(recorder.Summary())}
 	if edge != nil {
 		res.ContainsEdge = mapProtoEdge(*edge)
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return res, nil
 }
@@ -700,12 +745,51 @@ func mapProtoNode(node domaingraph.Node) *clientv1.Node {
 			payload["blob_id"] = string(*node.BlobRef)
 		}
 	}
-	out := &clientv1.Node{NodeId: node.ID.String(), DomainId: node.DomainID.String(), Labels: append([]string(nil), node.Labels...), Properties: protoStruct(properties), Payload: protoStruct(payload), CreateTime: timestamppb.New(node.CreatedAt), UpdateTime: timestamppb.New(node.UpdatedAt)}
+	out := &clientv1.Node{NodeId: node.ID.String(), DomainId: node.DomainID.String(), Labels: append([]string(nil), node.Labels...), Properties: protoStruct(properties), Payload: protoStruct(payload), CreateTime: timestamppb.New(node.CreatedAt), UpdateTime: timestamppb.New(node.UpdatedAt), EntityRevision: protoDomainRevision(node.DomainID.String(), node.EntityRevision), DataRevisions: protoDataRevisions(node.DomainID.String(), node.DataRevisions)}
 	return out
 }
 
 func mapProtoEdge(edge domaingraph.Edge) *clientv1.Edge {
-	return &clientv1.Edge{EdgeId: edge.ID.String(), DomainId: edge.DomainID.String(), FromNodeId: edge.FromID.String(), ToNodeId: edge.ToID.String(), Labels: append([]string(nil), edge.Labels...), Properties: protoStruct(edge.Properties), Payload: protoStruct(edge.Payload), CreateTime: timestamppb.New(edge.CreatedAt), UpdateTime: timestamppb.New(edge.UpdatedAt)}
+	return &clientv1.Edge{EdgeId: edge.ID.String(), DomainId: edge.DomainID.String(), FromNodeId: edge.FromID.String(), ToNodeId: edge.ToID.String(), Labels: append([]string(nil), edge.Labels...), Properties: protoStruct(edge.Properties), Payload: protoStruct(edge.Payload), CreateTime: timestamppb.New(edge.CreatedAt), UpdateTime: timestamppb.New(edge.UpdatedAt), EntityRevision: protoDomainRevision(edge.DomainID.String(), edge.EntityRevision), DataRevisions: protoDataRevisions(edge.DomainID.String(), edge.DataRevisions)}
+}
+
+func protoDomainRevision(domainID string, revision uint64) *commonv1.DomainRevision {
+	if revision == 0 || strings.TrimSpace(domainID) == "" {
+		return nil
+	}
+	return &commonv1.DomainRevision{ConsistencyDomainId: domainID, Revision: revision}
+}
+
+func protoDataRevisions(domainID string, revisions map[string]uint64) []*commonv1.DataRevisionEvidence {
+	keys := make([]string, 0, len(revisions))
+	for key := range revisions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]*commonv1.DataRevisionEvidence, 0, len(keys))
+	for _, key := range keys {
+		ref, err := derived.ParseDataRefKey(key)
+		if err != nil || revisions[key] == 0 {
+			continue
+		}
+		out = append(out, &commonv1.DataRevisionEvidence{Ref: protoDataRef(ref), Revision: protoDomainRevision(domainID, revisions[key])})
+	}
+	return out
+}
+
+func protoDataRef(ref derived.DataRef) *commonv1.DataRef {
+	entityKind := commonv1.EntityKind_ENTITY_KIND_UNSPECIFIED
+	if ref.EntityKind == derived.EntityKindNode {
+		entityKind = commonv1.EntityKind_ENTITY_KIND_NODE
+	} else if ref.EntityKind == derived.EntityKindEdge {
+		entityKind = commonv1.EntityKind_ENTITY_KIND_EDGE
+	}
+	kind := map[derived.DataKind]commonv1.DataKind{
+		derived.DataKindEntity: commonv1.DataKind_DATA_KIND_ENTITY, derived.DataKindLabels: commonv1.DataKind_DATA_KIND_LABELS, derived.DataKindEndpoints: commonv1.DataKind_DATA_KIND_ENDPOINTS,
+		derived.DataKindProperty: commonv1.DataKind_DATA_KIND_PROPERTY, derived.DataKindPayload: commonv1.DataKind_DATA_KIND_PAYLOAD, derived.DataKindMeta: commonv1.DataKind_DATA_KIND_META,
+		derived.DataKindCollectionMembership: commonv1.DataKind_DATA_KIND_COLLECTION_MEMBERSHIP,
+	}[ref.Kind]
+	return &commonv1.DataRef{EntityKind: entityKind, EntityId: ref.EntityID, Kind: kind, FieldId: ref.FieldID, DynamicPath: ref.DynamicPath, Subpath: ref.Subpath, CollectionId: ref.CollectionID}
 }
 
 func structMap(value *structpb.Struct) map[string]any {
@@ -741,6 +825,17 @@ func mapGraphError(err error, action string) error {
 	}
 	if errors.Is(err, daegraph.ErrReadOnly) || errors.Is(err, daegraph.ErrInvalidState) {
 		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	if errors.Is(err, daegraph.ErrSnapshotExpired) {
+		st := status.New(codes.FailedPrecondition, "read snapshot has expired")
+		withDetails, detailErr := st.WithDetails(
+			&errdetails.ErrorInfo{Reason: "SNAPSHOT_EXPIRED", Domain: "myceldb.io"},
+			&commonv1.MycelErrorDetail{Reason: "SNAPSHOT_EXPIRED", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY},
+		)
+		if detailErr == nil {
+			return withDetails.Err()
+		}
+		return st.Err()
 	}
 	if errors.Is(err, daegraph.ErrRevisionFenceConflict) {
 		st := status.New(codes.Aborted, "graph revision fence conflict")

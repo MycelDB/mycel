@@ -59,8 +59,8 @@ func TestAuthorizationRevisionChangesWhenGrantStateChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before == after {
-		t.Fatalf("authorization revision did not change: %d", before)
+	if before == 0 || after <= before {
+		t.Fatalf("authorization revision did not advance monotonically: before=%d after=%d", before, after)
 	}
 	if _, err := m.RevokeRole(ctx, admin.ID, grant.ID, admin.ID); err != nil {
 		t.Fatal(err)
@@ -69,8 +69,8 @@ func TestAuthorizationRevisionChangesWhenGrantStateChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final == after {
-		t.Fatalf("authorization revision did not reflect revocation: %d", final)
+	if final <= after {
+		t.Fatalf("authorization revision did not advance for revocation: after=%d final=%d", after, final)
 	}
 }
 

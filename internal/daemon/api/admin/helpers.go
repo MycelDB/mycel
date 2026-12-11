@@ -126,6 +126,18 @@ func capabilityFromInternal(capability string) commonv1.Capability {
 		return commonv1.Capability_CAPABILITY_SEMANTIC_SEARCH
 	case "semantic.manage":
 		return commonv1.Capability_CAPABILITY_SEMANTIC_MANAGE
+	case "index.read":
+		return commonv1.Capability_CAPABILITY_INDEX_READ
+	case "index.manage":
+		return commonv1.Capability_CAPABILITY_INDEX_MANAGE
+	case "retrieval.execute":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_EXECUTE
+	case "retrieval.explain":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_EXPLAIN
+	case "retrieval.maintenance.read":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_MAINTENANCE_READ
+	case "retrieval.maintenance.manage":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_MAINTENANCE_MANAGE
 	case "inference.catalog.read":
 		return commonv1.Capability_CAPABILITY_INFERENCE_CATALOG_READ
 	case "inference.catalog.manage":
@@ -146,6 +158,32 @@ func capabilityFromInternal(capability string) commonv1.Capability {
 		return commonv1.Capability_CAPABILITY_INFERENCE_AUDIT_READ
 	case "inference.invoke":
 		return commonv1.Capability_CAPABILITY_INFERENCE_INVOKE
+	case "embedding.type.read":
+		return commonv1.Capability_CAPABILITY_EMBEDDING_TYPE_READ
+	case "embedding.type.manage":
+		return commonv1.Capability_CAPABILITY_EMBEDDING_TYPE_MANAGE
+	case "embedding.definition.read":
+		return commonv1.Capability_CAPABILITY_EMBEDDING_DEFINITION_READ
+	case "embedding.definition.manage":
+		return commonv1.Capability_CAPABILITY_EMBEDDING_DEFINITION_MANAGE
+	case "analyzer.read":
+		return commonv1.Capability_CAPABILITY_ANALYZER_READ
+	case "analyzer.manage":
+		return commonv1.Capability_CAPABILITY_ANALYZER_MANAGE
+	case "schema.read":
+		return commonv1.Capability_CAPABILITY_SCHEMA_READ
+	case "schema.manage":
+		return commonv1.Capability_CAPABILITY_SCHEMA_MANAGE
+	case "inference.authorization.read":
+		return commonv1.Capability_CAPABILITY_INFERENCE_AUTHORIZATION_READ
+	case "inference.authorization.manage":
+		return commonv1.Capability_CAPABILITY_INFERENCE_AUTHORIZATION_MANAGE
+	case "inference.budget.read":
+		return commonv1.Capability_CAPABILITY_INFERENCE_BUDGET_READ
+	case "inference.budget.manage":
+		return commonv1.Capability_CAPABILITY_INFERENCE_BUDGET_MANAGE
+	case "inference.attempt.read":
+		return commonv1.Capability_CAPABILITY_INFERENCE_ATTEMPT_READ
 	case "automation.read":
 		return commonv1.Capability_CAPABILITY_AUTOMATION_READ
 	case "automation.manage":

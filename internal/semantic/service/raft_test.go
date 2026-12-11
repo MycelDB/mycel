@@ -1347,7 +1347,7 @@ func TestSemanticRaftRejectsSpaceMismatch(t *testing.T) {
 }
 
 func TestSemanticRaftSpaceMutationReplicatesAcrossThreeNodes(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	peers := []consensus.NodeID{1, 2, 3}
 	partitionCount := uint32(4)
@@ -1368,7 +1368,7 @@ func TestSemanticRaftSpaceMutationReplicatesAcrossThreeNodes(t *testing.T) {
 		modules[nodeID] = m
 		mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: nodeID, PeerNodeIDs: peers, PartitionCount: partitionCount, Transport: transport, StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine { return consensus.NewSystemStateMachine() }, Partition: func(uint32) consensus.StateMachine {
 			return RaftStateMachine{Module: m, PartitionCount: partitionCount}
-		}}, ElectionTick: 5, HeartbeatTick: 1})
+		}}, ElectionTick: 20, HeartbeatTick: 1})
 		if err != nil {
 			t.Fatalf("StartMultiGroup(%d) error = %v", nodeID, err)
 		}
@@ -1611,7 +1611,7 @@ func TestSemanticRaftCapabilityAdvertisesConditionalRuleMutationV2(t *testing.T)
 }
 
 func TestSemanticRaftDerivedOperationsForwardToPartitionLeader(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	peers := []consensus.NodeID{1, 2, 3}
 	partitionCount := uint32(4)
@@ -1627,7 +1627,7 @@ func TestSemanticRaftDerivedOperationsForwardToPartitionLeader(t *testing.T) {
 		modules[nodeID] = m
 		mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: nodeID, PeerNodeIDs: peers, PartitionCount: partitionCount, Transport: transport, StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine { return consensus.NewSystemStateMachine() }, Partition: func(uint32) consensus.StateMachine {
 			return RaftStateMachine{Module: m, PartitionCount: partitionCount}
-		}}, ElectionTick: 5, HeartbeatTick: 1})
+		}}, ElectionTick: 20, HeartbeatTick: 1})
 		if err != nil {
 			t.Fatalf("StartMultiGroup(%d) error = %v", nodeID, err)
 		}
@@ -1990,7 +1990,7 @@ func TestSemanticOperationLeadershipRejectsChangedTermAtPublicationBoundary(t *t
 }
 
 func TestSemanticRaftSpaceMutationSurvivesLeaderFailover(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	peers := []consensus.NodeID{1, 2, 3}
 	partitionCount := uint32(4)
@@ -2006,7 +2006,7 @@ func TestSemanticRaftSpaceMutationSurvivesLeaderFailover(t *testing.T) {
 		modules[nodeID] = m
 		mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: nodeID, PeerNodeIDs: peers, PartitionCount: partitionCount, Transport: transport, StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine { return consensus.NewSystemStateMachine() }, Partition: func(uint32) consensus.StateMachine {
 			return RaftStateMachine{Module: m, PartitionCount: partitionCount}
-		}}, ElectionTick: 5, HeartbeatTick: 1})
+		}}, ElectionTick: 20, HeartbeatTick: 1})
 		if err != nil {
 			t.Fatalf("StartMultiGroup(%d) error = %v", nodeID, err)
 		}

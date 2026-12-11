@@ -15,11 +15,13 @@ import (
 
 	"github.com/google/uuid"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
+	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/identity/model"
+	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	"github.com/myceldb/mycel/internal/projection"
 	runtimetest "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
@@ -30,6 +32,9 @@ import (
 	spacemodel "github.com/myceldb/mycel/internal/space/model"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	"github.com/myceldb/mycel/internal/wal"
+	"go.etcd.io/raft/v3/raftpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type phaseDIntegrationCluster struct {
@@ -66,10 +71,12 @@ func (b *phaseDLogBuffer) String() string {
 type phaseDIntegrationNode struct {
 	id          consensus.NodeID
 	dataDir     string
+	catalog     *catalogservice.Module
 	space       *spaceservice.Module
 	schema      *schemaservice.Module
 	graph       *graphservice.Module
 	blob        *blobservice.Module
+	inference   *inferenceservice.Module
 	semantic    *semanticservice.Module
 	projections *projection.RegistryManager
 	groups      *consensus.MultiGroup
@@ -99,7 +106,7 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 
 	graphLeader := cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode := cluster.nodes[graphLeader]
-	tx := phaseDGraphTx(spaceID, domainID.String(), 0)
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
 	node, err := graphNode.graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada"}})
 	if err != nil {
 		t.Fatalf("CreateNode() error = %v", err)
@@ -107,7 +114,7 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, tx); err != nil {
 		t.Fatalf("CommitTransactionGraph() error = %v", err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 1, "Ada")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada")
 
 	vectorStore, err := cluster.nodes[1].semantic.GlobalManager().UpsertVectorStore(ctx, semanticmodel.VectorStoreBackend{Key: "phase-d-store", Name: "Phase D Store", Type: semanticmodel.VectorStoreMycelFile, PrivacyClass: semanticmodel.PrivacyClassLocalOnly, Enabled: true})
 	if err != nil {
@@ -115,14 +122,14 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	}
 	cluster.waitForVectorStore(ctx, t, "phase-d-store")
 
-	updateTx := phaseDGraphTx(spaceID, domainID.String(), 1)
+	updateTx := phaseDGraphTx(spaceID, domainID.String(), 2)
 	if _, err := graphNode.graph.UpdateNode(ctx, updateTx, graphmodel.UpdateNodeInput{NodeID: node.ID.String(), Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada Lovelace"}}); err != nil {
 		t.Fatalf("UpdateNode() error = %v", err)
 	}
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, updateTx); err != nil {
 		t.Fatalf("CommitTransactionGraph(update) error = %v", err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada Lovelace")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 	if err := cluster.nodes[1].semantic.GlobalManager().DeleteVectorStore(ctx, vectorStore.ID); err != nil {
 		t.Fatalf("DeleteVectorStore() error = %v", err)
 	}
@@ -132,8 +139,220 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	cluster.waitForLeaders(ctx, t)
 	cluster.waitForSpace(ctx, t, spaceID)
 	cluster.waitForSchema(ctx, t, domainID)
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada Lovelace")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 	cluster.waitForNoVectorStore(ctx, t, "phase-d-store")
+}
+
+func TestPhaseDSchemaPlanStaleReplayFailoverAndRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cluster := newPhaseDIntegrationCluster(t, 1)
+	cluster.start(ctx, t)
+	defer cluster.close()
+	cluster.waitForLeaders(ctx, t)
+
+	ownerID := uuid.NewString()
+	created, err := cluster.nodes[1].space.CreateSpaceWithResult(ctx, spaceservice.CreateSpaceInput{Name: "schema authority", OwnerPrincipalID: identity.PrincipalID(ownerID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaceID := created.Space.SpaceID.String()
+	domainID := created.Domain.ID
+	cluster.waitForSpace(ctx, t, spaceID)
+	leader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[leader].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
+		t.Fatal(err)
+	}
+	cluster.waitForSchema(ctx, t, domainID)
+
+	plannedSource := fmt.Sprintf("schema \"phase-d\" version \"v2\" mode strict domain %s\nnode Person {\n  firstName: string required\n  lastName?: string\n}", domainID)
+	base := uint64(1)
+	stalePlan, err := cluster.nodes[leader].schema.PlanSchema(ctx, domainID, plannedSource, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
+	if _, err := cluster.nodes[leader].graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Concurrent"}}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := cluster.nodes[leader].graph.CommitTransactionGraph(ctx, tx); err != nil {
+		t.Fatal(err)
+	} else if result.CommittedRevision != 2 {
+		t.Fatalf("concurrent revision=%d, want 2", result.CommittedRevision)
+	}
+	if _, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, stalePlan.ID, stalePlan.StructuralFingerprint, stalePlan.BaseRevision, "stale-after-graph"); status.Code(err) != codes.Aborted {
+		t.Fatalf("stale schema plan error=%v, want ABORTED", err)
+	}
+
+	base = 2
+	plan, err := cluster.nodes[leader].schema.PlanSchema(ctx, domainID, plannedSource, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "apply-after-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Revision != 3 {
+		t.Fatalf("schema apply revision=%d, want 3", applied.Revision)
+	}
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, node := range cluster.nodes {
+			value, domainRevision, schemaRevision, err := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+			if err != nil || domainRevision != 3 || schemaRevision != 3 || len(value.NodeTypes) != 1 || len(value.NodeTypes[0].Properties) != 2 || value.Catalog.AppliedSchemaPlans[plan.ID].AppliedRevision != 3 {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("schema plan did not converge atomically: %v", err)
+	}
+
+	nextLeader := leader%3 + 1
+	leader = promoteClusteredLexicalNodeForTest(t, ctx, cluster, spaceID, leader, nextLeader)
+	replayed, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "apply-after-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Revision != 3 {
+		t.Fatalf("failover replay revision=%d, want 3", replayed.Revision)
+	}
+	catalogDefinition, err := cluster.nodes[leader].schema.CreateEmbeddingDefinition(ctx, schemaservice.CreateEmbeddingDefinitionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Key: "documents", DisplayName: "Documents", IdempotencyKey: "schema-failover-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if catalogDefinition.CreateRevision != 4 || catalogDefinition.UpdateRevision != 4 {
+		t.Fatalf("catalog definition revisions=%d/%d, want 4", catalogDefinition.CreateRevision, catalogDefinition.UpdateRevision)
+	}
+	duplicateDefinition, err := cluster.nodes[leader].schema.CreateEmbeddingDefinition(ctx, schemaservice.CreateEmbeddingDefinitionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Key: "documents", DisplayName: "Documents", IdempotencyKey: "schema-failover-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicateDefinition.ID != catalogDefinition.ID || duplicateDefinition.CreateRevision != 4 {
+		t.Fatalf("catalog replay=%+v, want id=%s revision=4", duplicateDefinition, catalogDefinition.ID)
+	}
+
+	cluster.restart(ctx, t)
+	cluster.waitForLeaders(ctx, t)
+	cluster.waitForSpace(ctx, t, spaceID)
+	cluster.waitForSchema(ctx, t, domainID)
+	leader = cluster.leaderForSpace(ctx, t, spaceID)
+	duplicateDefinition, err = cluster.nodes[leader].schema.CreateEmbeddingDefinition(ctx, schemaservice.CreateEmbeddingDefinitionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Key: "documents", DisplayName: "Documents", IdempotencyKey: "schema-failover-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicateDefinition.ID != catalogDefinition.ID || duplicateDefinition.CreateRevision != 4 {
+		t.Fatalf("restart catalog replay=%+v, want id=%s revision=4", duplicateDefinition, catalogDefinition.ID)
+	}
+	replayed, err = cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "apply-after-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Revision != 3 {
+		t.Fatalf("restart replay revision=%d, want 3", replayed.Revision)
+	}
+	_, domainRevision, schemaRevision, err := cluster.nodes[leader].graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if domainRevision != 4 || schemaRevision != 4 {
+		t.Fatalf("replay advanced authority domain=%d schema=%d", domainRevision, schemaRevision)
+	}
+}
+
+func TestPhaseDSchemaBackfillLeaseFailoverReclaimAndRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	cluster := newPhaseDIntegrationCluster(t, 1)
+	cluster.start(ctx, t)
+	defer cluster.close()
+	cluster.waitForLeaders(ctx, t)
+
+	created, err := cluster.nodes[1].space.CreateSpaceWithResult(ctx, spaceservice.CreateSpaceInput{Name: "schema backfill lease", OwnerPrincipalID: identity.PrincipalID(uuid.NewString())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaceID := created.Space.SpaceID.String()
+	domainID := created.Domain.ID
+	cluster.waitForSpace(ctx, t, spaceID)
+	leader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[leader].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
+		t.Fatal(err)
+	}
+	cluster.waitForSchema(ctx, t, domainID)
+	plannedSource := fmt.Sprintf("schema \"phase-d\" version \"v2\" mode strict domain %s\nnode Person {\n  firstName: string required\n  summary?: string promote properties.summary backfill\n}", domainID)
+	base := uint64(1)
+	plan, err := cluster.nodes[leader].schema.PlanSchema(ctx, domainID, plannedSource, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cluster.nodes[leader].schema.ApplySchemaPlan(ctx, domainID, plan.ID, plan.StructuralFingerprint, plan.BaseRevision, "phase-d-backfill-plan"); err != nil {
+		t.Fatal(err)
+	}
+	scope := schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}
+	actions, err := cluster.nodes[leader].schema.ListSchemaBackfillActions(ctx, scope, schemamodel.SchemaBackfillPending)
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("pending backfills=%+v err=%v", actions, err)
+	}
+	first, err := cluster.nodes[leader].schema.AcquireSchemaBackfillAction(ctx, schemaservice.AcquireSchemaBackfillInput{Scope: scope, ID: actions[0].ID, WorkerID: "worker-a", LeaseDuration: 5 * time.Second, IdempotencyKey: "phase-d-lease-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, node := range cluster.nodes {
+			value, _, _, err := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+			item := value.Catalog.BackfillActions[first.ID]
+			if err != nil || item.LeaseGeneration != 1 || item.LeaseOwner != "worker-a" {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("first lease did not converge: %v", err)
+	}
+
+	nextLeader := leader%3 + 1
+	leader = promoteClusteredLexicalNodeForTest(t, ctx, cluster, spaceID, leader, nextLeader)
+	if _, err := cluster.nodes[leader].schema.AcquireSchemaBackfillAction(ctx, schemaservice.AcquireSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-b", LeaseDuration: 5 * time.Second, IdempotencyKey: "phase-d-lease-b-early"}); status.Code(err) != codes.Aborted {
+		t.Fatalf("early failover acquire error=%v, want ABORTED", err)
+	}
+	if delay := time.Until(first.LeaseExpireTime.Add(100 * time.Millisecond)); delay > 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(delay):
+		}
+	}
+	second, err := cluster.nodes[leader].schema.AcquireSchemaBackfillAction(ctx, schemaservice.AcquireSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-b", LeaseDuration: 5 * time.Second, IdempotencyKey: "phase-d-lease-b-reclaim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.LeaseGeneration != 2 || second.LeaseOwner != "worker-b" {
+		t.Fatalf("reclaimed lease=%+v", second)
+	}
+	if _, err := cluster.nodes[leader].schema.CheckpointSchemaBackfillAction(ctx, schemaservice.CheckpointSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-a", ExpectedLeaseGeneration: first.LeaseGeneration, LeaseDuration: 5 * time.Second, Checkpoint: "stale", IdempotencyKey: "phase-d-stale-worker"}); status.Code(err) != codes.Aborted {
+		t.Fatalf("stale worker checkpoint error=%v, want ABORTED", err)
+	}
+	completed, err := cluster.nodes[leader].schema.CompleteSchemaBackfillAction(ctx, schemaservice.FinishSchemaBackfillInput{Scope: scope, ID: first.ID, WorkerID: "worker-b", ExpectedLeaseGeneration: second.LeaseGeneration, Checkpoint: "complete", ProcessedCount: 11, IdempotencyKey: "phase-d-complete-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.State != schemamodel.SchemaBackfillComplete || completed.ProcessedCount != 11 {
+		t.Fatalf("completed=%+v", completed)
+	}
+
+	cluster.restart(ctx, t)
+	cluster.waitForLeaders(ctx, t)
+	cluster.waitForSpace(ctx, t, spaceID)
+	cluster.waitForSchema(ctx, t, domainID)
+	leader = cluster.leaderForSpace(ctx, t, spaceID)
+	restored, err := cluster.nodes[leader].schema.GetSchemaBackfillAction(ctx, scope, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.State != schemamodel.SchemaBackfillComplete || restored.LeaseGeneration != 2 || restored.ProcessedCount != 11 || restored.LeaseOwner != "" {
+		t.Fatalf("restored backfill=%+v", restored)
+	}
 }
 
 func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
@@ -160,7 +379,7 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 	cluster.waitForSchema(ctx, t, domainID)
 	leader := cluster.leaderForSpace(ctx, t, spaceID)
 	node := cluster.nodes[leader]
-	tx := phaseDGraphTx(spaceID, domainID.String(), 0)
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
 	createdNode, err := node.graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Checkpoint"}})
 	if err != nil {
 		t.Fatal(err)
@@ -168,8 +387,8 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 	if _, err := node.graph.CommitTransactionGraph(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), createdNode.ID.String(), 1, "Checkpoint")
-	if err := node.graph.ConfigureIndexes(ctx, phaseDGraphTx(spaceID, domainID.String(), 1), "phase-d-schema-with-index", schema.Indexes); err != nil {
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), createdNode.ID.String(), 2, "Checkpoint")
+	if err := node.graph.ConfigureIndexes(ctx, phaseDGraphTx(spaceID, domainID.String(), 2), "phase-d-schema-with-index", schema.Indexes); err != nil {
 		t.Fatalf("ConfigureIndexes() error = %v", err)
 	}
 	if _, err := node.graph.CreateGraphCheckpoint(ctx, spaceID, domainID.String()); err != nil {
@@ -188,7 +407,7 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 		definition, definitionOK := reader.Definition(projectionID)
 		desired, desiredOK := reader.DesiredFrontier(projectionID)
 		checkpoint, checkpointOK := reader.Checkpoint(projectionID)
-		return definitionOK && definition.Kind == projection.KindMetadata && definition.Key == "graph-checkpoint" && desiredOK && desired.Required.Revision == 1 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 1
+		return definitionOK && definition.Kind == projection.KindMetadata && definition.Key == "graph-checkpoint" && desiredOK && desired.Required.Revision == 2 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 2
 	}); err != nil {
 		t.Fatalf("common graph checkpoint metadata did not become ready: %v", err)
 	}
@@ -200,7 +419,7 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 		definition, definitionOK := reader.Definition(queryProjectionID)
 		desired, desiredOK := reader.DesiredFrontier(queryProjectionID)
 		checkpoint, checkpointOK := reader.Checkpoint(queryProjectionID)
-		return definitionOK && definition.Key == "query-index:person-first-name" && desiredOK && desired.Required.Revision == 1 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 1
+		return definitionOK && definition.Key == "query-index:person-first-name" && desiredOK && desired.Required.Revision == 2 && checkpointOK && checkpoint.State == projection.StateReady && checkpoint.Published.Revision == 2
 	}); err != nil {
 		t.Fatalf("common graph query-index metadata did not become ready: %v", err)
 	}
@@ -229,7 +448,7 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 
 	graphLeader := cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode := cluster.nodes[graphLeader]
-	tx := phaseDGraphTx(spaceID, domainID.String(), 0)
+	tx := phaseDGraphTx(spaceID, domainID.String(), 1)
 	node, err := graphNode.graph.CreateNode(ctx, tx, graphmodel.NodeInput{Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada"}})
 	if err != nil {
 		t.Fatalf("CreateNode() error = %v", err)
@@ -237,7 +456,7 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, tx); err != nil {
 		t.Fatalf("CommitTransactionGraph() error = %v", err)
 	}
-	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 1, "Ada")
+	cluster.waitForGraphNode(ctx, t, spaceID, domainID.String(), node.ID.String(), 2, "Ada")
 	if _, err := graphNode.graph.CreateGraphCheckpoint(ctx, spaceID, domainID.String()); err != nil {
 		t.Fatalf("CreateGraphCheckpoint() error = %v", err)
 	}
@@ -249,14 +468,14 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 
 	graphLeader = cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode = cluster.nodes[graphLeader]
-	updateTx := phaseDGraphTx(spaceID, domainID.String(), 1)
+	updateTx := phaseDGraphTx(spaceID, domainID.String(), 2)
 	if _, err := graphNode.graph.UpdateNode(ctx, updateTx, graphmodel.UpdateNodeInput{NodeID: node.ID.String(), Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada Lovelace"}}); err != nil {
 		t.Fatalf("UpdateNode(snapshot) error = %v", err)
 	}
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, updateTx); err != nil {
 		t.Fatalf("CommitTransactionGraph(snapshot update) error = %v", err)
 	}
-	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 2, "Ada Lovelace")
+	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 3, "Ada Lovelace")
 
 	spacePartition := phaseDSpacePartition(t, spaceID, cluster.partitionCount)
 	snapshotIndex := cluster.createSnapshotsOn(ctx, t, activeIDs, consensus.PartitionGroupID(spacePartition))
@@ -266,19 +485,19 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 
 	graphLeader = cluster.leaderForSpace(ctx, t, spaceID)
 	graphNode = cluster.nodes[graphLeader]
-	tailTx := phaseDGraphTx(spaceID, domainID.String(), 2)
+	tailTx := phaseDGraphTx(spaceID, domainID.String(), 3)
 	if _, err := graphNode.graph.UpdateNode(ctx, tailTx, graphmodel.UpdateNodeInput{NodeID: node.ID.String(), Labels: []string{"Person"}, Properties: map[string]any{"firstName": "Ada Byron"}}); err != nil {
 		t.Fatalf("UpdateNode(tail) error = %v", err)
 	}
 	if _, err := graphNode.graph.CommitTransactionGraph(ctx, tailTx); err != nil {
 		t.Fatalf("CommitTransactionGraph(tail update) error = %v", err)
 	}
-	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 3, "Ada Byron")
+	cluster.waitForGraphNodeOn(ctx, t, activeIDs, spaceID, domainID.String(), node.ID.String(), 4, "Ada Byron")
 
 	cluster.rejoinWipedNode(ctx, t, wipedID)
 	cluster.waitForSpaceOn(ctx, t, []consensus.NodeID{wipedID}, spaceID)
 	cluster.waitForSchemaOn(ctx, t, []consensus.NodeID{wipedID}, domainID)
-	cluster.waitForGraphNodeOn(ctx, t, []consensus.NodeID{wipedID}, spaceID, domainID.String(), node.ID.String(), 3, "Ada Byron")
+	cluster.waitForGraphNodeOn(ctx, t, []consensus.NodeID{wipedID}, spaceID, domainID.String(), node.ID.String(), 4, "Ada Byron")
 	if got := cluster.snapshotIndexForNodeGroup(t, wipedID, consensus.PartitionGroupID(spacePartition)); got < snapshotIndex {
 		t.Fatalf("rejoined node partition snapshot index=%d want at least %d", got, snapshotIndex)
 	}
@@ -292,7 +511,7 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 	}
 	definition, definitionOK := reader.Definition(projectionID)
 	checkpoint, checkpointOK := reader.Checkpoint(projectionID)
-	if !definitionOK || !checkpointOK || definition.Key != "graph-checkpoint" || checkpoint.Published.Revision != 1 {
+	if !definitionOK || !checkpointOK || definition.Key != "graph-checkpoint" || checkpoint.Published.Revision != 2 {
 		t.Fatalf("projection lifecycle metadata did not survive snapshot rejoin: definition=%+v checkpoint=%+v", definition, checkpoint)
 	}
 }
@@ -335,19 +554,21 @@ func (c *phaseDIntegrationCluster) start(ctx context.Context, t *testing.T) {
 }
 
 func (c *phaseDIntegrationCluster) enableRaftForNode(id consensus.NodeID, node *phaseDIntegrationNode) {
+	node.catalog.EnableExperimentalRaft(node.groups)
 	node.space.EnableExperimentalRaft(node.groups, id, nil, backend.Client{})
 	node.schema.EnableExperimentalRaft(node.groups, c.partitionCount)
 	node.graph.EnableExperimentalRaft(node.groups, c.partitionCount)
 	node.graph.EnableProjectionLifecycle(node.groups, id, c.partitionCount)
 	node.graph.EnableExperimentalRaftNetworking(id, nil, backend.Client{})
 	node.blob.EnableExperimentalRaft(node.groups, c.partitionCount)
+	node.inference.EnableExperimentalAuthorizationRaft(node.groups)
 	node.semantic.EnableExperimentalRaft(node.groups, c.partitionCount)
 }
 
 func (c *phaseDIntegrationCluster) startGroupsForNode(ctx context.Context, t *testing.T, node *phaseDIntegrationNode, recoverEmptyStorageRejoin bool) {
 	t.Helper()
 	mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: node.id, PeerNodeIDs: c.peers, PartitionCount: c.partitionCount, Transport: c.transport, StorageDir: filepath.Join(node.dataDir, "meta", "raft"), StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine {
-		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
+		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), catalogservice.RaftStateMachine{Module: node.catalog}, inferenceservice.AuthorizationRaftStateMachine{Module: node.inference}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
 	}, Partition: func(partitionID uint32) consensus.StateMachine {
 		return compositePartitionStateMachine{spaceservice.RaftStateMachine{Module: node.space, PartitionID: partitionID, PartitionCount: c.partitionCount}, schemaservice.RaftStateMachine{Manager: node.schema.SchemaManager, PartitionID: partitionID, PartitionCount: c.partitionCount}, graphservice.RaftStateMachine{Module: node.graph, PartitionID: partitionID, PartitionCount: c.partitionCount}, blobservice.RaftStateMachine{Module: node.blob, PartitionID: partitionID, PartitionCount: c.partitionCount}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionID: partitionID, PartitionCount: c.partitionCount}, node.projections.NewRaftStateMachine(partitionID)}
 	}}, ElectionTick: 20, HeartbeatTick: 1, RecoverEmptyStorageRejoin: recoverEmptyStorageRejoin})
@@ -400,7 +621,7 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 		logger = slog.New(slog.NewJSONHandler(buffer, nil))
 	}
 	host := &runtimetest.Runtime{Config: runtimetest.Config{DataDir: dataDir, Cluster: runtimetest.ClusterConfig{RaftPartitionCount: int(c.partitionCount)}}, LoggerValue: logger}
-	node := &phaseDIntegrationNode{id: id, dataDir: dataDir, space: spaceservice.NewModule(), schema: schemaservice.NewModule(""), graph: graphservice.NewModule(), blob: blobservice.NewModule(nil)}
+	node := &phaseDIntegrationNode{id: id, dataDir: dataDir, catalog: catalogservice.NewModule(), space: spaceservice.NewModule(), schema: schemaservice.NewModule(""), graph: graphservice.NewModule(), blob: blobservice.NewModule(nil), inference: inferenceservice.NewModule()}
 	semanticConfig := c.semanticConfig
 	semanticConfig.SchemaReader = node.schema
 	semanticConfig.GraphReader = node.graph
@@ -408,6 +629,9 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 	node.semantic = semanticservice.NewModule(semanticConfig)
 	node.projections = projection.NewRegistryManager(c.partitionCount)
 	node.graph.WithProjectionRegistryManager(node.projections)
+	if result := node.catalog.Init(ctx, host); !result.OK {
+		t.Fatalf("catalog Init(%d): %v", id, result.Error)
+	}
 	if result := node.space.Init(ctx, host); !result.OK {
 		t.Fatalf("space Init(%d): %v", id, result.Error)
 	}
@@ -420,8 +644,18 @@ func (c *phaseDIntegrationCluster) newNode(ctx context.Context, t *testing.T, id
 	if result := node.blob.Init(ctx, host); !result.OK {
 		t.Fatalf("blob Init(%d): %v", id, result.Error)
 	}
+	if result := node.inference.Init(ctx, host); !result.OK {
+		t.Fatalf("inference Init(%d): %v", id, result.Error)
+	}
 	if result := node.semantic.Init(ctx, host); !result.OK {
 		t.Fatalf("semantic Init(%d): %v", id, result.Error)
+	}
+	node.schema.SetDomainSpaceResolver(node.space)
+	node.schema.SetDomainTransactionAuthority(node.graph)
+	node.schema.SetEmbeddingTypeAuthority(node.catalog)
+	node.schema.SetSchemaClaimAuthority(schemaClaimAuthorityAdapter{catalog: node.catalog})
+	if err := node.schema.MigrateLegacyDomainSchemas(ctx); err != nil {
+		t.Fatalf("schema authority migration(%d): %v", id, err)
 	}
 	node.graph.SetSchemaValidator(node.schema.SchemaManager)
 	node.graph.SetBlobReferenceChecker(node.blob)
@@ -592,6 +826,83 @@ func (c *phaseDIntegrationCluster) leaderForSpace(ctx context.Context, t *testin
 		t.Fatalf("space partition leader unavailable or inconsistent: %v", err)
 	}
 	return leader
+}
+
+func (c *phaseDIntegrationCluster) systemLeader(ctx context.Context, t *testing.T) consensus.NodeID {
+	t.Helper()
+	var leader consensus.NodeID
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		leader = 0
+		for _, node := range c.nodes {
+			group, ok := node.groups.Group(consensus.SystemGroupID)
+			if !ok || group.Leader() == 0 {
+				return false
+			}
+			if leader == 0 {
+				leader = group.Leader()
+				continue
+			}
+			if group.Leader() != leader {
+				return false
+			}
+		}
+		return leader != 0
+	}); err != nil {
+		t.Fatalf("system leader unavailable or inconsistent: %v", err)
+	}
+	return leader
+}
+
+func (c *phaseDIntegrationCluster) promoteGroup(ctx context.Context, t *testing.T, groupID consensus.GroupID, target consensus.NodeID) consensus.NodeID {
+	t.Helper()
+	current := c.systemLeader(ctx, t)
+	if groupID != consensus.SystemGroupID {
+		current = 0
+		for _, node := range c.nodes {
+			group, ok := node.groups.Group(groupID)
+			if ok && group.Leader() != 0 {
+				current = group.Leader()
+				break
+			}
+		}
+	}
+	if current == target {
+		return target
+	}
+	promoteCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	oldGroup, ok := c.nodes[current].groups.Group(groupID)
+	if !ok {
+		t.Fatalf("old leader %d has no group %s", current, groupID)
+	}
+	_, leaderCommit, _ := oldGroup.Progress()
+	if err := consensus.WaitUntil(promoteCtx, 10*time.Millisecond, func() bool {
+		candidate, ok := c.nodes[target].groups.Group(groupID)
+		if !ok {
+			return false
+		}
+		_, targetCommit, targetApplied := candidate.Progress()
+		return targetCommit >= leaderCommit && targetApplied >= leaderCommit
+	}); err != nil {
+		t.Fatalf("target %d did not catch up for group %s: %v", target, groupID, err)
+	}
+	candidate, _ := c.nodes[target].groups.Group(groupID)
+	term, _, _ := candidate.Progress()
+	if err := candidate.Step(promoteCtx, raftpb.Message{Type: raftpb.MsgTimeoutNow, From: uint64(current), To: uint64(target), Term: term}); err != nil {
+		t.Fatalf("promote group %s to node %d: %v", groupID, target, err)
+	}
+	if err := consensus.WaitUntil(promoteCtx, 10*time.Millisecond, func() bool {
+		for _, node := range c.nodes {
+			group, ok := node.groups.Group(groupID)
+			if !ok || group.Leader() != target {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("group %s did not promote to node %d: %v", groupID, target, err)
+	}
+	return target
 }
 
 func (c *phaseDIntegrationCluster) waitForSpace(ctx context.Context, t *testing.T, spaceID string) {

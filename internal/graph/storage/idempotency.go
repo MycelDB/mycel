@@ -17,7 +17,9 @@ import (
 const MaxIdempotencyRecordsPerStore = 100_000
 
 type txnCommitMetadata struct {
-	Idempotency *IdempotencyRecord `json:"idempotency,omitempty"`
+	Version     int                      `json:"version,omitempty"`
+	Commit      *TransactionCommitRecord `json:"commit,omitempty"`
+	Idempotency *IdempotencyRecord       `json:"idempotency,omitempty"`
 }
 
 type idempotencyDeliveryMetadata struct {
@@ -53,6 +55,32 @@ func validateIdempotencyRecord(record IdempotencyRecord) error {
 	}
 	if record.PublicationAcknowledged && !record.RetainUntilAcknowledged {
 		return fmt.Errorf("%w: publication acknowledgement requires retained idempotency", ErrInvalidRecord)
+	}
+	return nil
+}
+
+// ValidateIdempotencyRecords verifies snapshot receipt identities before a
+// restore begins mutating local storage.
+func ValidateIdempotencyRecords(records []IdempotencyRecord, maximumRevision uint64) error {
+	if len(records) > MaxIdempotencyRecordsPerStore {
+		return ErrIdempotencyCapacity
+	}
+	seen := make(map[string]string, len(records))
+	for _, record := range records {
+		if err := validateIdempotencyRecord(record); err != nil {
+			return err
+		}
+		if record.StorageTxnID == uuid.Nil || record.CommittedRevision == 0 || record.CommittedRevision > maximumRevision {
+			return fmt.Errorf("%w: restored idempotency commit identity is invalid", ErrInvalidRecord)
+		}
+		identity := idempotencyRecordIdentity(record.Scope, record.Key)
+		if digest, ok := seen[identity]; ok {
+			if digest != record.Digest {
+				return ErrIdempotencyConflict
+			}
+			return fmt.Errorf("%w: duplicate restored idempotency record", ErrInvalidRecord)
+		}
+		seen[identity] = record.Digest
 	}
 	return nil
 }

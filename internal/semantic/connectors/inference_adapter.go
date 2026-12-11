@@ -27,6 +27,10 @@ type semanticBudgetScopeReader interface {
 	CurrentSemanticBudgetScope(ctx context.Context, spaceID, semanticRuleID, embeddingBindingKey string) (domaininference.BudgetScope, error)
 }
 
+type managedProfileVersionSelector interface {
+	IsManagedProfileVersion(ctx context.Context, profileVersionID string) (bool, error)
+}
+
 type InferenceAdapter struct {
 	Invoker InferenceInvoker
 }
@@ -42,9 +46,25 @@ func (a InferenceAdapter) Embed(ctx context.Context, in EmbedInput) (EmbeddingRe
 	if strings.TrimSpace(in.InferenceProfile) == "" && in.InferenceProfileID == nilUUID {
 		return EmbeddingResponse{}, fmt.Errorf("semantic index does not declare an inference profile")
 	}
-	req := inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{SpaceID: in.SpaceID.String(), DomainID: in.DomainID.String(), SemanticRuleID: in.SemanticRuleID.String(), EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID.String(), NodeID: in.TargetNodeID.String(), Operation: domaininference.OperationEmbeddings, UsageMode: domaininference.UsageModeSemantic, ProfileRef: in.InferenceProfile, ProfileID: domaininference.ProfileID(in.InferenceProfileID), EndpointID: domaininference.EndpointID(in.ModelEndpointID), ModelID: domaininference.ModelID(in.ModelID), CapabilityID: domaininference.CapabilityID(in.ModelEndpointCapabilityID), ActorPrincipalID: inferencePrincipalString(in.ActorPrincipalID), OnBehalfOfPrincipalID: inferencePrincipalString(in.OnBehalfOfPrincipalID), Metadata: map[string]any{"semantic_reason": in.Reason, "embedding_binding_key": in.EmbeddingBindingKey}}, Input: in.Input, SemanticRuleID: in.SemanticRuleID.String(), EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID.String(), Metadata: map[string]any{"semantic_connector": "inference"}}
+	req := inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{SpaceID: in.SpaceID.String(), DomainID: in.DomainID.String(), SemanticRuleID: in.SemanticRuleID.String(), EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID.String(), NodeID: in.TargetNodeID.String(), Operation: domaininference.OperationEmbeddings, UsageMode: domaininference.UsageModeSemantic, ProfileRef: in.InferenceProfile, ProfileID: domaininference.ProfileID(in.InferenceProfileID), EndpointID: domaininference.EndpointID(in.ModelEndpointID), ModelID: domaininference.ModelID(in.ModelID), CapabilityID: domaininference.CapabilityID(in.ModelEndpointCapabilityID), ActorPrincipalID: inferencePrincipalString(in.ActorPrincipalID), OnBehalfOfPrincipalID: inferencePrincipalString(in.OnBehalfOfPrincipalID), Metadata: map[string]any{"semantic_reason": in.Reason, "embedding_binding_key": in.EmbeddingBindingKey}}, Input: in.Input, RequestID: strings.TrimSpace(in.ProviderBudgetRequestID), SemanticRuleID: in.SemanticRuleID.String(), EmbeddingBindingKey: in.EmbeddingBindingKey, SemanticIndexID: in.SemanticIndexID.String(), BatchItems: 1, Metadata: map[string]any{"semantic_connector": "inference"}}
+	managedProfile := false
+	if selector, ok := a.Invoker.(managedProfileVersionSelector); ok && strings.TrimSpace(in.InferenceProfile) != "" {
+		var err error
+		managedProfile, err = selector.IsManagedProfileVersion(ctx, in.InferenceProfile)
+		if err != nil {
+			return EmbeddingResponse{}, fmt.Errorf("managed inference profile discovery failed: %w", err)
+		}
+		if managedProfile {
+			req.ManagedProfileVersionID = strings.TrimSpace(in.InferenceProfile)
+			if in.QueryEmbedding {
+				req.ManagedUsageMode = domaininference.WorkloadRetrieval
+			} else {
+				req.ManagedUsageMode = domaininference.WorkloadManagedGeneration
+			}
+		}
+	}
 	req.ReuseUnchangedPolicyDecision = in.QueryEmbedding && !in.ProviderBudgetRequired
-	if in.ProviderBudgetRequired {
+	if in.ProviderBudgetRequired && !managedProfile {
 		reader, ok := a.Invoker.(semanticBudgetScopeReader)
 		if !ok {
 			return EmbeddingResponse{}, fmt.Errorf("semantic provider budget enforcement is unavailable")
@@ -63,6 +83,12 @@ func (a InferenceAdapter) Embed(ctx context.Context, in EmbedInput) (EmbeddingRe
 		req.BudgetRetry = in.ProviderBudgetRetry
 		req.BudgetRetryIndex = in.ProviderBudgetRetryIndex
 		req.BatchItems = 1
+	} else if managedProfile {
+		if req.RequestID == "" {
+			req.RequestID = uuid.NewString()
+		}
+		req.BudgetRetry = in.ProviderBudgetRetry
+		req.BudgetRetryIndex = in.ProviderBudgetRetryIndex
 	}
 	resp, err := a.Invoker.Invoke(ctx, req)
 	if err != nil {

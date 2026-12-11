@@ -121,7 +121,7 @@ model_endpoint_capabilities:
 		t.Fatalf("admin login for inference profile client failed: %v", err)
 	}
 	defer conn.Close()
-	profileClient := adminv1.NewAdminInferenceProfileServiceClient(conn)
+	profileClient := adminv1.NewLegacyAdminInferenceProfileServiceClient(conn)
 	createdProfile, err := profileClient.CreateInferenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceCreateInferenceProfileRequest{SpaceId: spaceID, Key: "summarize-page", DisplayName: "Summarize page", Operation: commonv1.InferenceOperation_INFERENCE_OPERATION_CHAT, Purpose: "automation", DomainIds: []string{"default"}, Enabled: true})
 	if err != nil {
 		t.Fatalf("create inference profile failed: %v", err)

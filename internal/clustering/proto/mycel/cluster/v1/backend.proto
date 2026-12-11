@@ -281,6 +281,11 @@ message RaftMessageEnvelope {
   string group_id = 1;
   uint64 from_node_id = 2;
   bytes message = 3;
+  string transfer_id = 4;
+  uint32 chunk_index = 5;
+  uint32 chunk_count = 6;
+  uint64 total_size_bytes = 7;
+  string chunk_sha256 = 8;
 }
 
 message DeliverRaftMessagesRequest {

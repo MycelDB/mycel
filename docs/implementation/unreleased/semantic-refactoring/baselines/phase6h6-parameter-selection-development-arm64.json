@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "phase": "6H.6",
+  "classification": "clean-source-100k-parameter-selection-and-opt-in-runtime-policy",
+  "qualification_status": "passed_tuning_selection_release_scale_pending",
+  "source_revisions": {
+    "mycel_parameter_runner": "37947a503a65ebb4d32bf6defc4b02972460b8f9",
+    "mycel_selected_policy": "90af3f049adf14ae43f86d052e30e427f70422a8"
+  },
+  "source_trees_clean": true,
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736,
+    "minimum_recall_at_10": 0.95,
+    "maximum_p95_nanoseconds": 50000000
+  },
+  "matrix_contract": {
+    "population": 100000,
+    "dimensions": 768,
+    "queries": 100,
+    "exact_top_k": 100,
+    "filter_selectivity_basis_points": [10000, 1000, 100, 10],
+    "maximum_connections_candidates": [16, 32, 64],
+    "maximum_base_connection_multipliers": [1, 2],
+    "construction_effort_candidates": [200, 400, 800],
+    "search_effort_candidates": [200, 400, 800, 1600, 3200, 4096],
+    "segment_entry_candidates": [25000, 50000, 100000],
+    "selection_candidates": ["DIVERSIFIED", "NEAREST"],
+    "candidate_extension_candidates": [false, true],
+    "navigation_candidates": ["DIRECT_METRIC", "NORMALIZED_COSINE", "MIPS_AUGMENTED_L2"],
+    "dominated_configurations_stopped_early": true
+  },
+  "selected_physical_configuration": {
+    "maximum_connections": 16,
+    "maximum_base_connections": 32,
+    "construction_effort": 200,
+    "segment_entries": 25000,
+    "neighbor_selection_mode": "DIVERSIFIED",
+    "candidate_extension": false,
+    "navigation_mode": "DIRECT_METRIC",
+    "format_version": 3,
+    "artifact_bytes_stress": 322865677,
+    "candidate_budget": 500000
+  },
+  "selected_runtime_policy_candidate": {
+    "production_default_enabled": false,
+    "minimum_search_effort": 200,
+    "minimum_inner_product_search_effort": 1600,
+    "maximum_search_effort": 4096,
+    "exact_filtered_candidate_threshold": 2048,
+    "minimum_candidate_budget": 500000,
+    "caller_controlled": false,
+    "exact_filtered_enumeration_requires_compatible_hnsw_generation": true,
+    "exact_filtered_enumeration_current_security_checked": true,
+    "exact_filtered_enumeration_reports_achieved_exact": true,
+    "hard_candidate_ceiling_raised": false
+  },
+  "selected_evidence_origin": {
+    "artifact_id": "sr-ann-matrix-001-20261208-002029.350623000",
+    "mycel_revision": "37947a503a65ebb4d32bf6defc4b02972460b8f9",
+    "mycel_lab_revision": "0c2b5be23988919456c86d49e2f3d6cbc9923f08",
+    "source_trees_clean": true,
+    "report_status": "failed_policy_requirement_mismatch",
+    "report_failure": "the original scenario required effort 1600 for the clustered representative dataset even though the metric-specific selected effort is 200; all three bounded evidence logs completed",
+    "report_sha256": "cfabde945b95456cc64abaced5918f3e709b6e85cabd1c4f09e5656f41272fe9",
+    "stress_log_sha256": "7efe83cfa70ec419a1b3ee736366c8573fb82291e82b7546d9ad482b6edc60a4",
+    "manifold_log_sha256": "c4da20f9561e8665b8089be1a95fb4677c44a66e05390c1f9bd4b059c7869187",
+    "clustered_log_sha256": "2c4880c6197d70862b9b10c9d05741c24b411a7f3c7f39901c86ae62e0b4501f"
+  },
+  "selected_dataset_results": [
+    {
+      "dataset_id": "ann-stress-random-ip-100k-768-v1",
+      "metric": "INNER_PRODUCT",
+      "search_effort": 1600,
+      "recall_at_10_by_selectivity": {
+        "10000": 0.971,
+        "1000": 0.973,
+        "100": 1.0,
+        "10": 1.0
+      },
+      "p95_nanoseconds": 43675000,
+      "truncated_searches": 0,
+      "candidates_examined_across_400_searches": 16881868,
+      "build_nanoseconds": 1563132218459,
+      "write_nanoseconds": 94919955374,
+      "open_nanoseconds": 1523469291,
+      "build_total_allocated_bytes": 27911158128,
+      "qualification_peak_heap_bytes": 678169832,
+      "qualification_peak_system_bytes": 807178680,
+      "qualified": true
+    },
+    {
+      "dataset_id": "ann-representative-manifold-100k-768-v1",
+      "metric": "COSINE",
+      "search_effort": 200,
+      "recall_at_10_by_selectivity": {
+        "10000": 1.0,
+        "1000": 0.999,
+        "100": 1.0,
+        "10": 1.0
+      },
+      "p95_nanoseconds": 9881417,
+      "truncated_searches": 0,
+      "candidates_examined_across_400_searches": 3328236,
+      "build_nanoseconds": 1358520622542,
+      "write_nanoseconds": 104311574458,
+      "open_nanoseconds": 1668588501,
+      "build_total_allocated_bytes": 21748201944,
+      "qualification_peak_heap_bytes": 677893008,
+      "qualification_peak_system_bytes": 769298872,
+      "qualified": true
+    },
+    {
+      "dataset_id": "ann-representative-clustered-100k-768-v1",
+      "metric": "COSINE",
+      "search_effort": 200,
+      "recall_at_10_by_selectivity": {
+        "10000": 1.0,
+        "1000": 1.0,
+        "100": 1.0,
+        "10": 1.0
+      },
+      "p95_nanoseconds": 8279292,
+      "truncated_searches": 0,
+      "candidates_examined_across_400_searches": 1943034,
+      "build_nanoseconds": 1286648762084,
+      "write_nanoseconds": 110799952625,
+      "open_nanoseconds": 1539192583,
+      "build_total_allocated_bytes": 19659467512,
+      "qualification_peak_heap_bytes": 676511560,
+      "qualification_peak_system_bytes": 807444936,
+      "qualified": true
+    }
+  ],
+  "alternative_disposition": [
+    {
+      "candidate": "M=32,M0=64,efConstruction=200,segment=25000,DIVERSIFIED,DIRECT_METRIC",
+      "result": "dominated",
+      "reason": "stress quality passed at lower effort but build time was 8903863961292 ns, artifact bytes were 335619968, and search p95/candidate work did not improve over the selected M=16 configuration"
+    },
+    {
+      "candidate": "M=64",
+      "result": "stopped_early",
+      "reason": "M=32 already increased build, artifact and search cost without a selected-envelope latency benefit; M=64 was resource-dominated before another multi-hour build"
+    },
+    {
+      "candidate": "M0=M",
+      "result": "rejected",
+      "reason": "stress required effort 4096 and the accepted topology contract remains M0=2*M"
+    },
+    {
+      "candidate": "efConstruction=400",
+      "result": "dominated",
+      "reason": "stress recall did not reduce the required accepted search envelope while build time and cumulative allocation increased"
+    },
+    {
+      "candidate": "efConstruction=800",
+      "result": "stopped_early",
+      "reason": "efConstruction=400 was already dominated and no lower search-effort envelope was available below the deterministic filtered-candidate floor"
+    },
+    {
+      "candidate": "NEAREST",
+      "result": "rejected",
+      "reason": "clustered representative unfiltered recall reached only 0.736 at effort 4096"
+    },
+    {
+      "candidate": "candidate_extension=true",
+      "result": "dominated",
+      "reason": "stress recall was unchanged while build time increased to 2052193452750 ns"
+    },
+    {
+      "candidate": "MIPS_AUGMENTED_L2",
+      "result": "rejected",
+      "reason": "maximum stress unfiltered recall was 0.883 at effort 4096"
+    },
+    {
+      "candidate": "NORMALIZED_COSINE",
+      "result": "stopped_early",
+      "reason": "the normalized representative generators already satisfy cosine normalization and direct cosine preserves the same navigation ordering without another construction mode"
+    },
+    {
+      "candidate": "segment_entries=50000",
+      "result": "dominated",
+      "reason": "stress needed effort 3200 and recorded p95 75080833 ns"
+    },
+    {
+      "candidate": "segment_entries=100000",
+      "result": "stopped_early",
+      "reason": "the 50000-entry comparison already lost quality and latency versus 25000, while the prior monolithic evidence remained below the recall gate"
+    },
+    {
+      "candidate": "default_candidate_budget=50000",
+      "result": "rejected_for_candidate_policy",
+      "reason": "the selected stress effort examines more than 50000 ANN candidates per unfiltered execution on average; the opt-in candidate is therefore bound to the existing hard 500000 ceiling"
+    }
+  ],
+  "memory_interpretation": {
+    "qualification_process_retains_full_dataset_and_all_readers": true,
+    "qualification_peak_is_not_daemon_segment_admission": true,
+    "daemon_25000x768_segment_peak_heap_bytes": 162820600,
+    "daemon_build_working_memory_ceiling_bytes": 536870912,
+    "daemon_segment_memory_gate_passed_in_phase_6h4": true
+  },
+  "adaptive_generation_policy": {
+    "promotion_entry_count_candidate": 25000,
+    "demotion_entry_count_candidate": 10000,
+    "hysteresis_preserved": true,
+    "production_default_enabled": false,
+    "decision": "retain benchmark-only thresholds until million-vector, AMD64 and recovery gates pass"
+  },
+  "lab_evidence": {
+    "scenario_id": "SR-ANN-MATRIX-001",
+    "scenario_status": "passed",
+    "mycel_revision": "5751e8f377b805701df6d1ddbd1d0efa6c1ea91c",
+    "mycel_lab_revision": "a09db6584cf6bd9723d056b2bfca52831d393a59",
+    "source_trees_clean": true,
+    "report_sha256": "f20a4c50926fcbf5d4aafe73fef56f2794fa0a9e1d2e2d493eaa632253bfe779",
+    "contract_sha256": "976cadfe22f5467e6b34a32c4bc47e7d9aece624eba75a58608e660c5b53517a",
+    "redaction_passed": true,
+    "completed_checks": 10
+  },
+  "known_limits": {
+    "million_vector_finalist_run_complete": false,
+    "native_amd64_evidence_complete": false,
+    "recovery_and_operational_qualification_complete": false,
+    "performance_repetitions_complete": false,
+    "uncontrolled_background_load_can_invalidate_latency_evidence": true
+  },
+  "decision": {
+    "tranche_6h6_100k_selection_complete": true,
+    "selected_candidate_is_opt_in_only": true,
+    "production_adaptive_defaults_enabled": false,
+    "phase_6_exit_unblocked": false,
+    "next_gate": "one-million-vector finalist qualification followed by 6H.7 recovery and cross-architecture evidence"
+  }
+}

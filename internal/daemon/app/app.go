@@ -16,10 +16,10 @@ import (
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
 	backupservice "github.com/myceldb/mycel/internal/backup/service"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
+	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
-	"github.com/myceldb/mycel/internal/daemon/auth"
 	"github.com/myceldb/mycel/internal/daemon/config"
 	"github.com/myceldb/mycel/internal/daemon/logging"
 	daemonruntime "github.com/myceldb/mycel/internal/daemon/runtime"
@@ -34,6 +34,8 @@ import (
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	projection "github.com/myceldb/mycel/internal/projection"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
+	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
+	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 	semanticmaintenance "github.com/myceldb/mycel/internal/semantic/maintenance"
@@ -42,6 +44,8 @@ import (
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	usageservice "github.com/myceldb/mycel/internal/usage/service"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const LogFilename = "myceld.log"
@@ -185,17 +189,55 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld TLS config error: %v\n", err)
 		return 1
 	}
-	tokenManager, err := auth.NewPersistentTokenManager(cfg.AccessTokenSigningSecretB64, cfg.AccessTokenSigningSecretFile, cfg.AccessTokenTTL)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "myceld token manager error: %v\n", err)
+	phase4Services, ok := daemonruntime.ServiceAs[*phase4DataServices](rt, phase4DataServicesModuleName)
+	if !ok || phase4Services.tokens == nil || phase4Services.embeddings == nil || phase4Services.derived == nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: phase 4 embedding and derived data services are not registered\n")
 		return 1
 	}
+	tokenManager := phase4Services.tokens
 	inferenceService, ok := daemonruntime.ServiceAs[*inferenceservice.Module](rt, inferenceservice.ModuleName)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: inference service is not registered\n")
 		return 1
 	}
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	catalogService, ok := daemonruntime.ServiceAs[*catalogservice.Module](rt, catalogservice.ModuleName)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: catalog service is not registered\n")
+		return 1
+	}
+	embeddingService := phase4Services.embeddings
+	derivedDataService := phase4Services.derived
+	phase5Services, ok := daemonruntime.ServiceAs[*phase5IndexServices](rt, phase5IndexServicesModuleName)
+	if !ok || phase5Services.indexes == nil || phase5Services.storage == nil || phase5Services.worker == nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: phase 5 index services are not registered\n")
+		return 1
+	}
+	schemaBackfillWorker, ok := daemonruntime.ServiceAs[*schemaservice.SchemaBackfillWorker](rt, schemaservice.SchemaBackfillWorkerModuleName)
+	if !ok || schemaBackfillWorker == nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: schema backfill worker is not registered\n")
+		return 1
+	}
+	retrievalSecurity, err := retrievalsecurity.NewPrincipalController(principalService, spaceService, spaceService, graphService, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval security: %v\n", err)
+		return 1
+	}
+	retrievalManager, err := retrievalservice.New(phase5Services.indexes, phase5Services.storage, retrievalservice.GraphPopulationSource{Graph: graphService}, catalogService, retrievalSecurity, nil, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval service: %v\n", err)
+		return 1
+	}
+	queryEmbeddings, err := retrievalservice.NewQueryEmbeddingResolver(embeddingDefinitionResolver{schema: schemaService}, catalogService, inferenceService)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: query embedding resolver: %v\n", err)
+		return 1
+	}
+	retrievalContinuations, err := retrievalservice.NewRetrievalContinuationManager(sessionService)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval continuations: %v\n", err)
+		return 1
+	}
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
 		return 1
@@ -314,6 +356,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 	}
 	principalService := identityservice.NewPrincipalManager()
 	activityService := activityservice.NewModule()
+	catalogService := catalogservice.NewModule()
 	spaceService := spaceservice.NewModule().WithPrincipalAuthorizer(principalService)
 	sessionService := sessionservice.NewModule()
 	schemaService := schemaservice.NewModule("")
@@ -377,6 +420,27 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 	})
 	semanticService.WithAuthorizationRevisionSink(automationService).WithUsageSpaceCatalog(spaceService)
 	usageService.WithSemanticUsageReader(semanticService)
+	phase4Services, err := newPhase4DataServices(cfg, spaceService, graphService, schemaService, catalogService)
+	if err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("configure phase 4 embedding and derived data services: %w", err)
+	}
+	continuationKey, err := phase4Services.tokens.DeriveKey("retrieval-continuation-state-v1")
+	if err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("derive retrieval continuation key: %w", err)
+	}
+	sessionService.WithContinuationKey(continuationKey)
+	phase5Services, err := newPhase5IndexServices(graphService, catalogService, principalService, indexBuildScopeLister{spaces: spaceService})
+	if err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("configure phase 5 index catalog service: %w", err)
+	}
+	backfillLeaders := schemaBackfillLeaderGate{graph: graphService}
+	embeddingBackfills := &schemaBackfillEmbeddingExecutor{derived: phase4Services.derived, embeddings: phase4Services.embeddings, inference: inferenceService, actions: schemaService, spaces: spaceService, leaders: backfillLeaders}
+	schemaBackfillWorker := schemaservice.NewSchemaBackfillWorker(schemaservice.SchemaBackfillWorkerConfig{Enabled: true, Interval: 5 * time.Second, LeaseDuration: 30 * time.Second, RetryDelay: 30 * time.Second, BatchSize: 100, WorkerID: identity.NodeID}, schemaService, schemaBackfillScopeLister{spaces: spaceService}, backfillLeaders, schemaBackfillExecutor{graph: schemaBackfillGraphExecutor{graph: graphService}, embedding: embeddingBackfills})
+	catalogClaimReconciler := catalogservice.NewClaimReconciler(catalogservice.ClaimReconcilerConfig{Enabled: true, Interval: 5 * time.Second}, catalogService, catalogClaimRootReader{schema: schemaService, inference: inferenceService})
+	inferenceAttemptReconciler := inferenceservice.NewInferenceAttemptReconciler(inferenceservice.InferenceAttemptReconcilerConfig{Enabled: true, Interval: 5 * time.Second, BatchSize: 100}, inferenceService)
 	if cfg.Cluster.RaftRuntimeConfigured() {
 		rt.ProjectionRegistries = projection.NewRegistryManager(uint32(cfg.Cluster.RaftPartitionCount))
 		semanticService.WithProjectionRegistryManager(rt.ProjectionRegistries)
@@ -446,16 +510,30 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			if err != nil {
 				return nil, err
 			}
-			artifacts := make([]projection.ArtifactManifest, 0, len(graphArtifacts)+len(lexicalArtifacts)+len(semanticArtifacts))
+			indexArtifacts, err := phase5Services.ArtifactManifests(ctx)
+			if err != nil {
+				return nil, err
+			}
+			artifacts := make([]projection.ArtifactManifest, 0, len(graphArtifacts)+len(lexicalArtifacts)+len(semanticArtifacts)+len(indexArtifacts))
 			artifacts = append(artifacts, graphArtifacts...)
 			artifacts = append(artifacts, lexicalArtifacts...)
 			artifacts = append(artifacts, semanticArtifacts...)
+			artifacts = append(artifacts, indexArtifacts...)
 			return artifacts, nil
 		})
 	}
-	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, backupService}); err != nil {
+	if err := rt.InitServices(ctx, []daemonruntime.Service{principalService, activityService, catalogService, spaceService, sessionService, schemaService, automationService, usageService, graphService, graphNotificationService, blobService, inferenceService, semanticService, lexicalService, phase4Services, phase5Services, backupService, catalogClaimReconciler, inferenceAttemptReconciler, schemaBackfillWorker}); err != nil {
 		_ = rt.Close()
 		return nil, err
+	}
+	schemaService.SetDomainSpaceResolver(spaceService)
+	schemaService.SetDomainTransactionAuthority(graphService)
+	schemaService.SetEmbeddingTypeAuthority(catalogService)
+	schemaService.SetInferenceDefaultAuthority(inferenceService)
+	schemaService.SetSchemaClaimAuthority(schemaClaimAuthorityAdapter{catalog: catalogService})
+	if err := catalogService.SeedBuiltinsBootstrap(ctx); err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("seed embedding catalog: %w", err)
 	}
 	if rt.ClusterManager != nil {
 		rt.ClusterManager.SetActivityEmitter(activityService)
@@ -474,7 +552,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		backupService.PrepareExperimentalRaftMode()
 		systemMetadataSM := consensus.NewSystemStateMachine()
 		if err := initializeExperimentalRaft(ctx, rt, func() consensus.StateMachine {
-			return compositeSystemStateMachine{systemMetadataSM, identityservice.PrincipalRaftStateMachine{Module: principalService}, backupservice.RaftStateMachine{Module: backupService}, daemonsemantic.RaftStateMachine{Module: semanticService, System: true, PartitionCount: uint32(cfg.Cluster.RaftPartitionCount)}, inferenceservice.AuthorizationRaftStateMachine{Module: inferenceService}}
+			return compositeSystemStateMachine{systemMetadataSM, identityservice.PrincipalRaftStateMachine{Module: principalService}, backupservice.RaftStateMachine{Module: backupService}, catalogservice.RaftStateMachine{Module: catalogService}, daemonsemantic.RaftStateMachine{Module: semanticService, System: true, PartitionCount: uint32(cfg.Cluster.RaftPartitionCount)}, inferenceservice.AuthorizationRaftStateMachine{Module: inferenceService}}
 		}, func(partitionID uint32) consensus.StateMachine {
 			partitionCount := uint32(cfg.Cluster.RaftPartitionCount)
 			return compositePartitionStateMachine{
@@ -504,6 +582,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		semanticService.EnableExperimentalRaft(rt.RaftGroups, uint32(cfg.Cluster.RaftPartitionCount))
 		lexicalService.EnableExperimentalRaft(rt.RaftGroups, consensus.NodeID(cfg.Cluster.RaftLocalNodeID), uint32(cfg.Cluster.RaftPartitionCount))
 		inferenceService.EnableExperimentalAuthorizationRaft(rt.RaftGroups)
+		catalogService.EnableExperimentalRaft(rt.RaftGroups)
 		semanticService.EnableExperimentalRaftNetworking(consensus.NodeID(cfg.Cluster.RaftLocalNodeID), cfg.Cluster.RaftNodeAddrs, peerClient)
 		automationService.EnableExperimentalRaft(rt.RaftGroups, uint32(cfg.Cluster.RaftPartitionCount))
 		automationService.EnableExperimentalRaftNetworking(consensus.NodeID(cfg.Cluster.RaftLocalNodeID), cfg.Cluster.RaftNodeAddrs, peerClient)
@@ -526,6 +605,31 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 			return nil, fmt.Errorf("recover wal: %w", err)
 		}
 		logger.Info("wal recovery complete", "applied_lsn", applied, "last_committed_lsn", rt.WAL.LastCommittedLSN(), "duration", time.Since(started))
+	}
+	inferenceMigrationDeadline := time.Now().Add(30 * time.Second)
+	for {
+		_, err := inferenceService.MigrateLegacyInferenceResources(ctx, nil)
+		if err == nil {
+			break
+		}
+		if !cfg.Cluster.RaftRuntimeConfigured() || status.Code(err) != codes.Unavailable {
+			_ = rt.Close()
+			return nil, fmt.Errorf("migrate authoritative inference resources: %w", err)
+		}
+		if time.Now().After(inferenceMigrationDeadline) {
+			_ = rt.Close()
+			return nil, fmt.Errorf("migrate authoritative inference resources: timed out waiting for the system-Raft leader")
+		}
+		select {
+		case <-ctx.Done():
+			_ = rt.Close()
+			return nil, fmt.Errorf("migrate authoritative inference resources: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("migrate authoritative domain schemas: %w", err)
 	}
 	if err := principalService.EnsureBootstrapPrincipals(ctx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger); err != nil {
 		_ = rt.Close()

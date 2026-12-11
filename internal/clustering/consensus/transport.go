@@ -213,6 +213,18 @@ func (t RoutedTransport) Send(ctx context.Context, groupID GroupID, from NodeID,
 			t.Diagnostics.recordFailure(groupID, from, env.To, messageType, "missing_sender", fmt.Errorf("raft sender for node %d is not configured", env.To))
 			continue
 		}
+		if msg.Type == raftpb.MsgSnap {
+			go func(sender MessageSender, env MessageEnvelope, messageType string) {
+				if err := sender.SendRaftMessage(ctx, env); err != nil {
+					reason := "send_error"
+					if isRaftTransportAuthError(err) {
+						reason = "auth_failure"
+					}
+					t.Diagnostics.recordFailure(groupID, from, env.To, messageType, reason, err)
+				}
+			}(sender, env, messageType)
+			continue
+		}
 		if err := sender.SendRaftMessage(ctx, env); err != nil {
 			reason := "send_error"
 			if isRaftTransportAuthError(err) {

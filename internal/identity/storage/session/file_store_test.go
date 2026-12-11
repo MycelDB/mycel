@@ -33,6 +33,9 @@ func TestDefaultManager_InitCreateAndReload(t *testing.T) {
 	if created.Status != domainauth.RefreshSessionStatusActive {
 		t.Fatalf("expected active status, got %q", created.Status)
 	}
+	if created.AuthorizationRevision != 1 {
+		t.Fatalf("created authorization revision=%d, want 1", created.AuthorizationRevision)
+	}
 	if strings.TrimSpace(string(created.TokenFamilyID)) == "" {
 		t.Fatalf("expected generated token family id")
 	}
@@ -48,7 +51,7 @@ func TestDefaultManager_InitCreateAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get after reload failed: %v", err)
 	}
-	if got.ID != created.ID || got.RefreshTokenHash != firstHash || got.PrincipalID != created.PrincipalID {
+	if got.ID != created.ID || got.RefreshTokenHash != firstHash || got.PrincipalID != created.PrincipalID || got.AuthorizationRevision != 1 {
 		t.Fatalf("unexpected reloaded session: %#v", got)
 	}
 }
@@ -119,7 +122,7 @@ func TestDefaultManager_UpdateRotatesTokenHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update failed: %v", err)
 	}
-	if updated.RotationCounter != 1 || updated.RefreshTokenHash != newHash {
+	if updated.RotationCounter != 1 || updated.RefreshTokenHash != newHash || updated.AuthorizationRevision != 2 {
 		t.Fatalf("unexpected updated session: %#v", updated)
 	}
 	if _, err := m.FindByTokenHash(ctx, oldHash); !errors.Is(err, ErrSessionNotFound) {

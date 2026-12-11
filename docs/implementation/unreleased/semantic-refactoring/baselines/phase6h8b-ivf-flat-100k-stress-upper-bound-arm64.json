@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-11T07:28:12Z",
+  "status": "IVF_FLAT_ROUTING_QUALITY_PASSED_LATENCY_FAILED_PQ_AUTHORIZED",
+  "purpose": "Record the qualification-only full-dimensional IVF-Flat routing upper bound after Vamana rejection and decide whether deterministic IVF-PQ work is evidence-authorized.",
+  "authority": {
+    "technical_baseline": "2.1",
+    "architecture_gate": "ADR-SR-013",
+    "mycel_revision": "2d67619519452a5a14e61f05181c4ea446edc0f4",
+    "mycel_lab_revision": "2142182c5af5e1ac3f1a28e9fe7a37341c63bed6",
+    "branches": {
+      "mycel": "refactor_semantic",
+      "mycel_lab": "refactor_semantic"
+    },
+    "source_clean": true
+  },
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "class": "STRESS",
+    "population": 100000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT",
+    "queries": 100,
+    "dataset_sha256": "b68ce6d28d9761ef0accb1a1967e1a467415ba83bdfe48354e3fc74ab6ff765b",
+    "ground_truth_sha256": "3481c0697ed24178bc649eb26c7bb1a09139ef40823fdc94243ad42f525ef549"
+  },
+  "configuration": {
+    "algorithm": "IVF_FLAT",
+    "routing_mode": "MIPS_AUGMENTED_L2",
+    "lists": 256,
+    "training_samples": 16384,
+    "training_iterations": 8,
+    "nprobes": [64, 128, 192, 224, 240, 256],
+    "navigation_candidate_limit": 1600,
+    "candidate_budget": 500000,
+    "exact_filtered_candidate_threshold": 256,
+    "pq_codebooks_built": false
+  },
+  "build": {
+    "nanoseconds": 37180823417,
+    "graph_sha256": "d6e34fc9b1a0ff111f3a803d2743cae6206586e5a481398896dc475d4a029ae7",
+    "result_sha256": "f82a6702fccb3bbaecf276013f2517d8ebd5ac5401ee594e0939dd5cbfa6cd5e",
+    "minimum_list_population": 1,
+    "p50_list_population": 101,
+    "p95_list_population": 1544,
+    "maximum_list_population": 2313
+  },
+  "memory": {
+    "reserved_graph_bytes": 311837132,
+    "resident_graph_bytes": 309588484,
+    "reserved_workspace_bytes": 33554432,
+    "admitted_working_bytes": 343142916,
+    "maximum_working_bytes": 536870912,
+    "memory_admission_qualified": true
+  },
+  "results": [
+    {
+      "nprobe": 64,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.694, "1000": 0.675, "100": 0.641, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 51411250, "1000": 42251417, "100": 42022249, "10": 152125},
+      "maximum_examined_per_search": 62010
+    },
+    {
+      "nprobe": 128,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.962, "1000": 0.959, "100": 0.94, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 69345667, "1000": 66174666, "100": 66413834, "10": 80541},
+      "maximum_examined_per_search": 94805
+    },
+    {
+      "nprobe": 192,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.998, "1000": 0.999, "100": 0.986, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 72657041, "1000": 70226625, "100": 70193625, "10": 74917},
+      "maximum_examined_per_search": 99443
+    },
+    {
+      "nprobe": 224,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 1.0, "1000": 1.0, "100": 0.991, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 72525625, "1000": 70780708, "100": 70756875, "10": 75917},
+      "maximum_examined_per_search": 99815
+    },
+    {
+      "nprobe": 240,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 1.0, "1000": 1.0, "100": 0.993, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 72690624, "1000": 70521124, "100": 69680833, "10": 72584},
+      "maximum_examined_per_search": 99940
+    },
+    {
+      "nprobe": 256,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 1.0, "1000": 1.0, "100": 0.993, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 72636583, "1000": 70728291, "100": 72012958, "10": 76250},
+      "maximum_examined_per_search": 100000
+    }
+  ],
+  "gate_evaluation": {
+    "minimum_recall_at_10": 0.98,
+    "maximum_p95_nanoseconds": 25000000,
+    "maximum_candidates_and_scores_per_search": 250000,
+    "zero_truncation_required": true,
+    "qualified_nprobes": [],
+    "routing_quality_passed_at_nprobe_192_and_above": true,
+    "latency_passed_at_quality_qualified_nprobe": false,
+    "candidate_gate_passed": true,
+    "zero_truncation_passed": true,
+    "advancement_qualified": false
+  },
+  "decision": {
+    "ivf_flat_serving_advancement_authorized": false,
+    "ivf_pq_qualification_authorized": true,
+    "reason": "Exact Float32 list scoring proves that coarse routing reaches recall@10 >= 0.98 at every selectivity by nprobe 192 while remaining below the candidate ceiling and without truncation. Full-dimensional list scans miss the 25 ms p95 gate, so deterministic IVF-PQ is authorized solely to test whether compact navigation removes the measured scan-latency defect without weakening routing, security, candidate accounting, authoritative Float32 reranking, or memory gates.",
+    "million_vector_run_authorized": false,
+    "serving_integration_authorized": false,
+    "physical_format_selection_authorized": false
+  },
+  "artifacts": {
+    "root": "mycel-lab/artifacts/phase6-contract/sr-ann-ivf-001-20261211-072544.439717000",
+    "report_sha256": "9578e7aa8c61e336ac0c4e17086635403fa07a3b89a6e4d348b527708d0586d7",
+    "controlled_log_sha256": "f46f82f7b955f9aee35beb1ff48c405cd7682a1cc7a7a706253dc95e6562a276",
+    "redaction_scan_sha256": "447a0ff1a7dc5b7bf06ae765b26f2edb30e14e6ed99e9bf6a35ff30d244aa862",
+    "redaction_passed": true,
+    "bounded_output": true
+  }
+}

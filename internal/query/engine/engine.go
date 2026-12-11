@@ -234,7 +234,8 @@ func physicalBudget(plan queryphysical.Plan) queryexecution.Budget {
 		MaxStartNodes: plan.Limits.MaxStartNodes, MaxNodesLoaded: plan.Limits.MaxNodesLoaded, MaxEdgesLoaded: plan.Limits.MaxEdgesLoaded,
 		MaxAdjacencyCalls: plan.Limits.MaxAdjacencyCalls, MaxIntermediateRows: plan.Limits.MaxIntermediateRows,
 		MaxOutputRows: plan.Limits.MaxOutputRows, MaxMemoryBytes: plan.Limits.MaxMemoryBytes,
-		MaxSemanticCandidates: plan.Limits.MaxSemanticCandidates, MaxTraversalDepth: plan.Limits.MaxTraversalDepth,
+		MaxSemanticCandidates: plan.Limits.MaxSemanticCandidates, MaxVectorsScored: plan.Limits.MaxVectorsScored,
+		MaxAuthoritativeVectorBytes: plan.Limits.MaxAuthoritativeVectorBytes, MaxTraversalDepth: plan.Limits.MaxTraversalDepth,
 	}
 }
 

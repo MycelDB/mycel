@@ -8,11 +8,12 @@ import (
 )
 
 type OpenSessionInput struct {
-	PrincipalID string
-	SpaceID     string
-	DomainID    string
-	IdleTimeout time.Duration
-	Origin      graphchange.OriginMetadata
+	PrincipalID   string
+	AuthSessionID string
+	SpaceID       string
+	DomainID      string
+	IdleTimeout   time.Duration
+	Origin        graphchange.OriginMetadata
 }
 
 type BeginTransactionInput struct {
@@ -50,22 +51,24 @@ const (
 )
 
 type GraphSession struct {
-	ID          string
-	PrincipalID string
-	SpaceID     string
-	DomainID    string
-	HomeNodeID  consensus.NodeID
-	State       SessionState
-	Origin      graphchange.OriginMetadata
-	CreatedAt   time.Time
-	LastSeen    time.Time
-	ExpiresAt   time.Time
+	ID            string
+	PrincipalID   string
+	AuthSessionID string
+	SpaceID       string
+	DomainID      string
+	HomeNodeID    consensus.NodeID
+	State         SessionState
+	Origin        graphchange.OriginMetadata
+	CreatedAt     time.Time
+	LastSeen      time.Time
+	ExpiresAt     time.Time
 }
 
 type GraphTransaction struct {
 	ID                                 string
 	SessionID                          string
 	PrincipalID                        string
+	AuthSessionID                      string
 	SpaceID                            string
 	DomainID                           string
 	HomeNodeID                         consensus.NodeID
@@ -133,4 +136,49 @@ type TransactionCommit struct {
 	CommittedAt          time.Time
 	IdempotencyKey       string
 	IdempotencyExpiresAt time.Time
+}
+
+// ContinuationBinding fixes retained server-side state to one principal,
+// security context and data snapshot. AuthorizationRevision and security
+// identities are opaque equality evidence, never orderable revisions.
+type ContinuationBinding struct {
+	PrincipalID                 string
+	AuthSessionID               string
+	SpaceID                     string
+	DomainID                    string
+	DataRevision                uint64
+	AuthorizationRevision       string
+	SecurityPopulationID        string
+	SecurityPopulationVersionID string
+	MembershipPolicyFingerprint string
+	SecurityClass               string
+	SnapshotExpireTime          time.Time
+}
+
+type RetainContinuationInput struct {
+	ID       string
+	Binding  ContinuationBinding
+	Kind     string
+	Payload  []byte
+	Lease    time.Duration
+	Position uint64
+	// ExpireTime preserves an explicitly selected fixed lease. It never extends
+	// beyond the binding snapshot.
+	ExpireTime time.Time
+}
+
+type RetainedContinuation struct {
+	ID          string
+	Binding     ContinuationBinding
+	Kind        string
+	Payload     []byte
+	PayloadSize uint64
+	Position    uint64
+	CreateTime  time.Time
+	ExpireTime  time.Time
+}
+
+type ContinuationToken struct {
+	Token      []byte
+	ExpireTime time.Time
 }

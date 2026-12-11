@@ -20,7 +20,7 @@ import (
 // projection used by request resolution.
 
 func (s *AdminInferenceService) CreateIntelligenceProfile(ctx context.Context, req *adminv1.AdminIntelligenceAccessProfileServiceCreateIntelligenceProfileRequest) (*adminv1.AdminIntelligenceAccessProfileServiceCreateIntelligenceProfileResponse, error) {
-	principal, err := s.requireInferenceCapability(ctx, capIntelligenceProfileManage, inferenceScope(req.GetSpaceId(), ""))
+	principal, err := s.requireInferenceCapability(ctx, capInferenceProfileManage, inferenceScope(req.GetSpaceId(), ""))
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (s *AdminInferenceService) CreateIntelligenceProfile(ctx context.Context, r
 
 func (s *AdminInferenceService) ListIntelligenceProfiles(ctx context.Context, req *adminv1.AdminIntelligenceAccessProfileServiceListIntelligenceProfilesRequest) (*adminv1.AdminIntelligenceAccessProfileServiceListIntelligenceProfilesResponse, error) {
 	spaceIDText := strings.TrimSpace(req.GetSpaceId())
-	if _, err := s.requireInferenceCapability(ctx, capIntelligenceProfileRead, inferenceScope(spaceIDText, req.GetDomainId())); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferenceProfileRead, inferenceScope(spaceIDText, req.GetDomainId())); err != nil {
 		return nil, err
 	}
 	if spaceIDText == "" {
@@ -94,7 +94,7 @@ func (s *AdminInferenceService) ListIntelligenceProfiles(ctx context.Context, re
 }
 
 func (s *AdminInferenceService) GetIntelligenceProfile(ctx context.Context, req *adminv1.AdminIntelligenceAccessProfileServiceGetIntelligenceProfileRequest) (*adminv1.AdminIntelligenceAccessProfileServiceGetIntelligenceProfileResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capIntelligenceProfileRead, inferenceScope(req.GetSpaceId(), "")); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferenceProfileRead, inferenceScope(req.GetSpaceId(), "")); err != nil {
 		return nil, err
 	}
 	profile, err := s.resolveSemanticIntelligenceProfile(ctx, req.GetSpaceId(), firstNonEmptyAdmin(req.GetIntelligenceProfileId(), req.GetIntelligenceProfile()))
@@ -105,7 +105,7 @@ func (s *AdminInferenceService) GetIntelligenceProfile(ctx context.Context, req 
 }
 
 func (s *AdminInferenceService) SetIntelligenceProfileEnabled(ctx context.Context, req *adminv1.AdminIntelligenceAccessProfileServiceSetIntelligenceProfileEnabledRequest) (*adminv1.AdminIntelligenceAccessProfileServiceSetIntelligenceProfileEnabledResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capIntelligenceProfileManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferenceProfileManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
 		return nil, err
 	}
 	profile, err := s.resolveSemanticIntelligenceProfile(ctx, req.GetSpaceId(), firstNonEmptyAdmin(req.GetIntelligenceProfileId(), req.GetIntelligenceProfile()))
@@ -136,7 +136,7 @@ func (s *AdminInferenceService) SetIntelligenceProfileEnabled(ctx context.Contex
 }
 
 func (s *AdminInferenceService) DeleteIntelligenceProfile(ctx context.Context, req *adminv1.AdminIntelligenceAccessProfileServiceDeleteIntelligenceProfileRequest) (*adminv1.AdminIntelligenceAccessProfileServiceDeleteIntelligenceProfileResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capIntelligenceProfileManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
+	if _, err := s.requireInferenceCapability(ctx, capInferenceProfileManage, inferenceScope(req.GetSpaceId(), "")); err != nil {
 		return nil, err
 	}
 	profileRef := firstNonEmptyAdmin(req.GetIntelligenceProfileId(), req.GetIntelligenceProfile())

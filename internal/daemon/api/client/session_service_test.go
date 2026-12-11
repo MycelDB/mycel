@@ -14,6 +14,7 @@ import (
 	"github.com/myceldb/mycel/internal/daemon/config"
 	daemonruntime "github.com/myceldb/mycel/internal/daemon/runtime"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	daegraph "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/identity/model"
@@ -513,6 +514,29 @@ func TestBeginTransactionReadWriteRequiresLocalGraphLeader(t *testing.T) {
 	}
 	if readOnly.GetTransaction().GetBaseRevision() != 11 || graph.currentCalls == 0 {
 		t.Fatalf("read-only transaction base revision=%d current calls=%d; want strong observed revision 11", readOnly.GetTransaction().GetBaseRevision(), graph.currentCalls)
+	}
+	if lease := readOnly.GetTransaction().GetExpireTime().AsTime().Sub(readOnly.GetTransaction().GetCreateTime().AsTime()); lease > 2*time.Minute+time.Second {
+		t.Fatalf("read-only snapshot lease=%v, want bounded two-minute lease", lease)
+	}
+	exact, err := txSvc.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{
+		SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY,
+		ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ExactRevision{ExactRevision: &commonv1.DomainRevision{ConsistencyDomainId: domainID, Revision: 7}}},
+	})
+	if err != nil {
+		t.Fatalf("BeginTransaction(exact) error = %v", err)
+	}
+	if exact.GetTransaction().GetBaseRevision() != 7 {
+		t.Fatalf("exact transaction base revision=%d, want 7", exact.GetTransaction().GetBaseRevision())
+	}
+	selected, err := txSvc.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{
+		SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY,
+		ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ReadOnlyTransactionId{ReadOnlyTransactionId: exact.GetTransaction().GetTransactionId()}},
+	})
+	if err != nil {
+		t.Fatalf("BeginTransaction(selected) error = %v", err)
+	}
+	if selected.GetTransaction().GetTransactionId() != exact.GetTransaction().GetTransactionId() {
+		t.Fatalf("selected transaction=%q, want %q", selected.GetTransaction().GetTransactionId(), exact.GetTransaction().GetTransactionId())
 	}
 }
 

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	checkpointManifestVersion = 1
+	checkpointManifestVersion = 3
 	checkpointPayloadVersion  = 1
 	checkpointLatestPointer   = "LATEST"
 	checkpointNodePayload     = "nodes.kchk"
@@ -44,6 +44,7 @@ type CheckpointManifest struct {
 	SpaceID               string                 `json:"space_id,omitempty"`
 	DomainID              string                 `json:"domain_id,omitempty"`
 	GraphRevision         uint64                 `json:"graph_revision"`
+	RetentionWatermark    uint64                 `json:"retention_watermark,omitempty"`
 	CreatedAt             time.Time              `json:"created_at"`
 	NodeCount             int                    `json:"node_count"`
 	EdgeCount             int                    `json:"edge_count"`
@@ -55,9 +56,10 @@ type CheckpointManifest struct {
 }
 
 type CheckpointSegmentState struct {
-	Txns  []CheckpointSegmentOffset `json:"txns"`
-	Nodes []CheckpointSegmentOffset `json:"nodes"`
-	Edges []CheckpointSegmentOffset `json:"edges"`
+	Txns     []CheckpointSegmentOffset `json:"txns"`
+	Nodes    []CheckpointSegmentOffset `json:"nodes"`
+	Edges    []CheckpointSegmentOffset `json:"edges"`
+	Journals []CheckpointSegmentOffset `json:"journals,omitempty"`
 }
 
 type CheckpointSegmentOffset struct {
@@ -169,6 +171,7 @@ func (s *LocalStore) WriteCheckpoint(ctx context.Context) error {
 	manifest := CheckpointManifest{
 		FormatVersion:         checkpointManifestVersion,
 		GraphRevision:         s.revision,
+		RetentionWatermark:    s.retentionWatermark,
 		CreatedAt:             time.Now().UTC(),
 		NodeCount:             len(nodes),
 		EdgeCount:             len(edges),
@@ -203,6 +206,9 @@ func (s *LocalStore) captureCheckpointSegmentOffsetsLocked() (CheckpointSegmentS
 		return CheckpointSegmentState{}, err
 	}
 	if state.Edges, err = capture(s.manifest.EdgeSegments); err != nil {
+		return CheckpointSegmentState{}, err
+	}
+	if state.Journals, err = capture(s.manifest.JournalSegments); err != nil {
 		return CheckpointSegmentState{}, err
 	}
 	return state, nil
@@ -291,6 +297,7 @@ func (s *LocalStore) loadCheckpoint(ctx context.Context) (bool, error) {
 	// Invalid or incomplete checkpoints are ignored for the initial phase. The
 	// caller falls back to authoritative full segment replay.
 	s.resetIndexes()
+	s.loadedCheckpointRevision = 0
 	return false, nil
 }
 
@@ -345,14 +352,22 @@ func (s *LocalStore) tryLoadCheckpoint(ctx context.Context) (bool, error) {
 	checkpointLoc := RecordLocation{Segment: "checkpoint", Offset: 0, Length: 0}
 	if usePersistentCandidate {
 		for _, node := range nodes {
+			if node.EntityRevision == 0 {
+				node, _ = prepareNodeDataRevisions(nil, node, manifest.GraphRevision)
+			}
 			s.applyCheckpointNodePut(node, checkpointLoc, true, usePersistentQueryCandidate)
 			s.appendNodeVersion(node, false, manifest.GraphRevision)
 			s.nodeModRev[node.ID] = manifest.GraphRevision
+			updateDataRevisionIndex(s.dataModRev, node.DataRevisions, derivedNodeEntityRef(node.ID), node.EntityRevision)
 		}
 		for _, edge := range edges {
+			if edge.EntityRevision == 0 {
+				edge, _ = prepareEdgeDataRevisions(nil, edge, manifest.GraphRevision)
+			}
 			s.applyCheckpointEdgePut(edge, checkpointLoc, true, usePersistentQueryCandidate)
 			s.appendEdgeVersion(edge, false, manifest.GraphRevision)
 			s.edgeModRev[edge.ID] = manifest.GraphRevision
+			updateDataRevisionIndex(s.dataModRev, edge.DataRevisions, derivedEdgeEntityRef(edge.ID), edge.EntityRevision)
 		}
 		s.persistentIndexLoadStatus, _ = s.tryLoadPersistentIndexSet(ctx, manifest)
 		if s.persistentIndexLoadStatus.LoadResult == PersistentIndexLoadFallback {
@@ -366,10 +381,20 @@ func (s *LocalStore) tryLoadCheckpoint(ctx context.Context) (bool, error) {
 		s.persistentIndexLoadStatus = indexCandidate
 		s.hydrateCheckpointFull(nodes, edges, checkpointLoc, manifest.GraphRevision)
 	}
+	if err := s.rebuildCheckpointHistory(ctx, manifest.GraphRevision); err != nil {
+		return false, err
+	}
 	s.revision = manifest.GraphRevision
+	retentionWatermark := manifest.RetentionWatermark
+	s.retentionWatermark = 0
+	if s.revision > 0 {
+		s.retentionWatermark = 1
+	}
+	s.loadedCheckpointRevision = manifest.GraphRevision
 	if err := s.replayCheckpointTail(ctx, manifest.AppliedSegmentOffsets); err != nil {
 		return false, err
 	}
+	s.pruneHistoryBeforeLocked(retentionWatermark)
 	for key, meta := range s.indexMetadata {
 		if meta.BuildState == IndexBuildStateReady {
 			meta.LastIndexedGraphRevision = s.revision
@@ -379,16 +404,185 @@ func (s *LocalStore) tryLoadCheckpoint(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+func (s *LocalStore) rebuildCheckpointHistory(ctx context.Context, throughRevision uint64) error {
+	committed := map[uuid.UUID]uint64{}
+	nextRevision := uint64(0)
+	for _, segmentID := range s.manifest.TxnSegments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := scanSegment(filepath.Join(s.path, segmentID), SegmentKindTxn, s.encryption, func(record scannedRecord) error {
+			if record.header.kind != RecordKindTxnCommit {
+				return nil
+			}
+			if _, seen := committed[record.header.txnID]; seen {
+				return nil
+			}
+			nextRevision++
+			if nextRevision <= throughRevision {
+				committed[record.header.txnID] = nextRevision
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if nextRevision < throughRevision {
+		return fmt.Errorf("%w: checkpoint revision exceeds transaction log", ErrInvalidRecord)
+	}
+	s.nodeHistory = map[graph.NodeID][]nodeVersion{}
+	s.edgeHistory = map[graph.EdgeID][]edgeVersion{}
+	s.domainSchema = nil
+	s.domainSchemaHistory = nil
+	s.domainSchemaModRev = 0
+	s.historyNodeOrder = map[graph.DomainID]*orderedTree[graph.NodeID, struct{}]{}
+	s.nodeModRev = map[graph.NodeID]uint64{}
+	s.edgeModRev = map[graph.EdgeID]uint64{}
+	s.dataModRev = map[string]uint64{}
+	latestNodes := map[graph.NodeID]graph.Node{}
+	for _, segmentID := range s.manifest.NodeSegments {
+		if err := scanSegmentFromFilter(filepath.Join(s.path, segmentID), SegmentKindNode, s.encryption, segmentHeaderLen, func(header recordHeader) bool {
+			_, ok := committed[header.txnID]
+			return ok
+		}, func(record scannedRecord) error {
+			revision := committed[record.header.txnID]
+			payload := record.payload
+			if envelope, wrapped, err := decodePreparedRecord(record.payload); err != nil {
+				return err
+			} else if wrapped {
+				payload = envelope.Payload
+			}
+			switch record.header.kind {
+			case RecordKindNodePut:
+				node, err := decodeNode(payload)
+				if err != nil {
+					return err
+				}
+				previous, ok := latestNodes[node.ID]
+				if node.EntityRevision == 0 {
+					var previousPtr *graph.Node
+					if ok {
+						previousPtr = &previous
+					}
+					node, _ = prepareNodeDataRevisions(previousPtr, node, revision)
+				}
+				latestNodes[node.ID] = node
+				s.appendNodeVersion(node, false, revision)
+				s.ensureHistoryNodeOrder(node.DomainID).Put(node.ID, struct{}{})
+				s.nodeModRev[node.ID] = revision
+				updateDataRevisionIndex(s.dataModRev, node.DataRevisions, derivedNodeEntityRef(node.ID), node.EntityRevision)
+			case RecordKindNodeTombstone:
+				id := graph.NodeID(record.header.entityID)
+				if previous, ok := latestNodes[id]; ok {
+					for key := range canonicalNodeFields(previous) {
+						s.dataModRev[key] = revision
+					}
+				}
+				delete(latestNodes, id)
+				s.appendNodeTombstone(id, revision)
+				s.nodeModRev[id] = revision
+				s.dataModRev[derivedNodeEntityRef(id).Key()] = revision
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	latestEdges := map[graph.EdgeID]graph.Edge{}
+	for _, segmentID := range s.manifest.EdgeSegments {
+		if err := scanSegmentFromFilter(filepath.Join(s.path, segmentID), SegmentKindEdge, s.encryption, segmentHeaderLen, func(header recordHeader) bool {
+			_, ok := committed[header.txnID]
+			return ok
+		}, func(record scannedRecord) error {
+			revision := committed[record.header.txnID]
+			payload := record.payload
+			if envelope, wrapped, err := decodePreparedRecord(record.payload); err != nil {
+				return err
+			} else if wrapped {
+				payload = envelope.Payload
+			}
+			switch record.header.kind {
+			case RecordKindEdgePut:
+				edge, err := decodeEdge(payload)
+				if err != nil {
+					return err
+				}
+				previous, ok := latestEdges[edge.ID]
+				if edge.EntityRevision == 0 {
+					var previousPtr *graph.Edge
+					if ok {
+						previousPtr = &previous
+					}
+					edge, _ = prepareEdgeDataRevisions(previousPtr, edge, revision)
+				}
+				latestEdges[edge.ID] = edge
+				s.appendEdgeVersion(edge, false, revision)
+				s.edgeModRev[edge.ID] = revision
+				updateDataRevisionIndex(s.dataModRev, edge.DataRevisions, derivedEdgeEntityRef(edge.ID), edge.EntityRevision)
+			case RecordKindEdgeTombstone:
+				id := graph.EdgeID(record.header.entityID)
+				if previous, ok := latestEdges[id]; ok {
+					for key := range canonicalEdgeFields(previous) {
+						s.dataModRev[key] = revision
+					}
+				}
+				delete(latestEdges, id)
+				s.appendEdgeTombstone(id, revision)
+				s.edgeModRev[id] = revision
+				s.dataModRev[derivedEdgeEntityRef(id).Key()] = revision
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	for id, node := range latestNodes {
+		if current, ok := s.nodeRecords[id]; ok {
+			current.EntityRevision = node.EntityRevision
+			current.DataRevisions = cloneRevisions(node.DataRevisions)
+			current.CanonicalFields = cloneProps(node.CanonicalFields)
+			s.nodeRecords[id] = current
+		}
+	}
+	for id, edge := range latestEdges {
+		if current, ok := s.edgeRecords[id]; ok {
+			current.EntityRevision = edge.EntityRevision
+			current.DataRevisions = cloneRevisions(edge.DataRevisions)
+			current.CanonicalFields = cloneProps(edge.CanonicalFields)
+			s.edgeRecords[id] = current
+		}
+	}
+	for _, segmentID := range s.manifest.SchemaSegments {
+		if err := s.replaySchemaSegmentFrom(filepath.Join(s.path, segmentID), segmentHeaderLen, committed); err != nil {
+			return err
+		}
+	}
+	for _, segmentID := range s.manifest.EmbeddingSegments {
+		if err := s.replayEmbeddingSegmentFrom(filepath.Join(s.path, segmentID), segmentHeaderLen, committed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *LocalStore) hydrateCheckpointFull(nodes []graph.Node, edges []graph.Edge, loc RecordLocation, revision uint64) {
 	for _, node := range nodes {
+		if node.EntityRevision == 0 {
+			node, _ = prepareNodeDataRevisions(nil, node, revision)
+		}
 		s.applyNodePut(node, loc)
 		s.appendNodeVersion(node, false, revision)
 		s.nodeModRev[node.ID] = revision
+		updateDataRevisionIndex(s.dataModRev, node.DataRevisions, derivedNodeEntityRef(node.ID), node.EntityRevision)
 	}
 	for _, edge := range edges {
+		if edge.EntityRevision == 0 {
+			edge, _ = prepareEdgeDataRevisions(nil, edge, revision)
+		}
 		s.applyEdgePut(edge, loc)
 		s.appendEdgeVersion(edge, false, revision)
 		s.edgeModRev[edge.ID] = revision
+		updateDataRevisionIndex(s.dataModRev, edge.DataRevisions, derivedEdgeEntityRef(edge.ID), edge.EntityRevision)
 	}
 }
 
@@ -435,11 +629,14 @@ func (s *LocalStore) latestCheckpointDir() (string, error) {
 }
 
 func (s *LocalStore) validateCheckpointManifest(manifest CheckpointManifest) error {
-	if manifest.FormatVersion != checkpointManifestVersion {
+	if manifest.FormatVersion != 1 && manifest.FormatVersion != 2 && manifest.FormatVersion != checkpointManifestVersion {
 		return fmt.Errorf("%w: unsupported checkpoint format %d", ErrUnsupported, manifest.FormatVersion)
 	}
 	if manifest.GraphRevision == 0 && (manifest.NodeCount > 0 || manifest.EdgeCount > 0) {
 		return fmt.Errorf("%w: checkpoint has entities at revision 0", ErrInvalidRecord)
+	}
+	if manifest.RetentionWatermark > manifest.GraphRevision {
+		return fmt.Errorf("%w: checkpoint retention watermark exceeds graph revision", ErrInvalidRecord)
 	}
 	if manifest.NodeCount < 0 || manifest.EdgeCount < 0 {
 		return fmt.Errorf("%w: negative checkpoint counts", ErrInvalidRecord)
@@ -464,6 +661,11 @@ func (s *LocalStore) validateCheckpointManifest(manifest CheckpointManifest) err
 	}
 	if err := validateCheckpointSegmentOffsets(s.manifest.EdgeSegments, manifest.AppliedSegmentOffsets.Edges); err != nil {
 		return err
+	}
+	if manifest.FormatVersion >= 2 {
+		if err := validateCheckpointSegmentOffsets(s.manifest.JournalSegments, manifest.AppliedSegmentOffsets.Journals); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -532,6 +734,22 @@ func (s *LocalStore) replayCheckpointTail(ctx context.Context, state CheckpointS
 			return fmt.Errorf("%w: missing edge checkpoint offset %s", ErrInvalidRecord, seg)
 		}
 		if err := s.replayEdgeSegmentFrom(filepath.Join(s.path, seg), offset, commitRevision); err != nil {
+			return err
+		}
+	}
+	for _, seg := range s.manifest.SchemaSegments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.replaySchemaSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
+			return err
+		}
+	}
+	for _, seg := range s.manifest.EmbeddingSegments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.replayEmbeddingSegmentFrom(filepath.Join(s.path, seg), segmentHeaderLen, commitRevision); err != nil {
 			return err
 		}
 	}
@@ -771,7 +989,11 @@ func inferCheckpointStoreIDs(path string) (spaceID, domainID string) {
 	parts := strings.Split(clean, string(os.PathSeparator))
 	for i := 0; i+3 < len(parts); i++ {
 		if parts[i] == "graphs" && parts[i+2] == "domains" {
-			return parts[i+1], parts[i+3]
+			domainID := parts[i+3]
+			if marker := strings.Index(domainID, ".snapshot-restore-"); marker >= 0 {
+				domainID = domainID[:marker]
+			}
+			return parts[i+1], domainID
 		}
 	}
 	return "", ""

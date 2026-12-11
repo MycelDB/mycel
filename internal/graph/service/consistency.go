@@ -77,12 +77,15 @@ func (m *Module) LocalGraphConsistencyStats(ctx context.Context, spaceID string,
 }
 
 type graphConsistencyManifest struct {
-	NodeSegments      []string `json:"node_segments"`
-	EdgeSegments      []string `json:"edge_segments"`
-	TxnSegments       []string `json:"txn_segments"`
-	ActiveNodeSegment string   `json:"active_node_segment"`
-	ActiveEdgeSegment string   `json:"active_edge_segment"`
-	ActiveTxnSegment  string   `json:"active_txn_segment"`
+	FormatVersion        int      `json:"format_version"`
+	NodeSegments         []string `json:"node_segments"`
+	EdgeSegments         []string `json:"edge_segments"`
+	TxnSegments          []string `json:"txn_segments"`
+	JournalSegments      []string `json:"journal_segments,omitempty"`
+	ActiveNodeSegment    string   `json:"active_node_segment"`
+	ActiveEdgeSegment    string   `json:"active_edge_segment"`
+	ActiveTxnSegment     string   `json:"active_txn_segment"`
+	ActiveJournalSegment string   `json:"active_journal_segment,omitempty"`
 }
 
 func (m *Module) existingStoreForConsistencyStats(ctx context.Context, spaceID string, domainID string) (*graphstorage.LocalStore, error) {
@@ -110,6 +113,13 @@ func validateExistingGraphStoreForReadOnlyOpen(spacePath string) error {
 	segments = append(segments, manifest.EdgeSegments...)
 	segments = append(segments, manifest.TxnSegments...)
 	segments = append(segments, manifest.ActiveNodeSegment, manifest.ActiveEdgeSegment, manifest.ActiveTxnSegment)
+	if manifest.FormatVersion >= 2 {
+		if len(manifest.JournalSegments) == 0 || manifest.ActiveJournalSegment == "" {
+			return fmt.Errorf("%w: graph store manifest is missing journal segments", ErrInvalidState)
+		}
+		segments = append(segments, manifest.JournalSegments...)
+		segments = append(segments, manifest.ActiveJournalSegment)
+	}
 	seen := map[string]struct{}{}
 	for _, segment := range segments {
 		if err := validateGraphStoreManifestSegment(segment); err != nil {

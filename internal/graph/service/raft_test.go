@@ -956,9 +956,17 @@ func TestGraphRaftCommitSurvivesLeaderFailover(t *testing.T) {
 	for id, m := range modules {
 		if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
 			_, found, err := m.lookupIdempotentCommitLocal(ctx, principalID, spaceID, idempotencyDomainID, "failover-capture")
-			return err == nil && found
+			if err != nil || !found {
+				return false
+			}
+			store, err := m.store(ctx, spaceID, idempotencyDomainID)
+			if err != nil {
+				return false
+			}
+			batches, err := store.CommittedChangeBatches(ctx, 0)
+			return err == nil && store.VisibleWatermark() == 1 && len(batches) == 1 && batches[0].Revision == 1
 		}); err != nil {
-			t.Fatalf("node %d did not apply idempotency record before failover: %v", id, err)
+			t.Fatalf("node %d did not apply complete transaction/journal state before failover: %v", id, err)
 		}
 	}
 	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
@@ -1006,6 +1014,19 @@ func TestGraphRaftCommitSurvivesLeaderFailover(t *testing.T) {
 	}
 	if revision, err := modules[writer].CurrentDomainRevision(ctx, spaceID, idempotencyDomainID); err != nil || revision != 1 {
 		t.Fatalf("idempotency domain revision after failover replay = %d, %v; want 1", revision, err)
+	}
+	for id, module := range modules {
+		if !isActive(id) {
+			continue
+		}
+		store, err := module.store(ctx, spaceID, idempotencyDomainID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batches, err := store.CommittedChangeBatches(ctx, 0)
+		if err != nil || store.VisibleWatermark() != 1 || len(batches) != 1 || batches[0].Revision != 1 {
+			t.Fatalf("node %d transaction/journal state after failover replay: watermark=%d batches=%+v err=%v", id, store.VisibleWatermark(), batches, err)
+		}
 	}
 	mismatchTx := idempotencyGraphTx(spaceID, idempotencyDomainID, principalID, 1, "failover-capture")
 	if _, err := modules[writer].UpsertNode(ctx, mismatchTx, domaingraph.NodeInput{NodeID: idempotencyNodeID, Content: "different after failover"}); err != nil {

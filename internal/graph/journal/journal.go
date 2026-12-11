@@ -1,6 +1,9 @@
-// Package journal stores the authoritative, compact graph-change handoff for a
-// graph Raft partition. Entries contain identifiers and revision metadata only;
-// derived consumers read graph truth separately when materializing work.
+// Package journal exposes the revision-ordered committed-transaction handoff
+// used by graph-derived consumers. The standalone JSONL Journal is retained as
+// a legacy compatibility/migration adapter; Phase 1 authority is the graph
+// storage transaction commit and its referenced ChangeBatch record. Entries
+// contain identifiers and revision metadata only, and derived consumers read
+// graph truth separately when materializing work.
 package journal
 
 import (
@@ -66,7 +69,7 @@ type record struct {
 	Entry    Entry  `json:"entry"`
 }
 
-// Journal is a per-Raft-partition append-only graph-change journal.
+// Journal is the legacy per-Raft-partition append-only graph-change adapter.
 type Journal struct {
 	mu        sync.Mutex
 	path      string
@@ -122,8 +125,8 @@ func (j *Journal) load() error {
 	return nil
 }
 
-// Append durably records event once. Repeated application of the same Raft
-// command is idempotent by scope and graph revision.
+// Append durably records a legacy compatibility event once. New graph commits
+// persist ChangeBatch inside the authoritative transaction instead.
 func (j *Journal) Append(ctx context.Context, event graphchange.CommittedEvent) error {
 	if err := ctx.Err(); err != nil {
 		return err

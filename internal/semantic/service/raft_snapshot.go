@@ -18,7 +18,7 @@ import (
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 )
 
-const semanticRaftSnapshotVersion = 1
+const semanticRaftSnapshotVersion = 2
 
 var semanticCommandUUIDPattern = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 
@@ -38,29 +38,31 @@ type semanticDerivedStateMarker struct {
 }
 
 type semanticGlobalSnapshot struct {
-	Packages     []domainsemantic.InferencePackage        `json:"packages,omitempty"`
-	Endpoints    []domainsemantic.ModelEndpoint           `json:"endpoints,omitempty"`
-	Models       []domainsemantic.InferenceModel          `json:"models,omitempty"`
-	Capabilities []domainsemantic.ModelEndpointCapability `json:"capabilities,omitempty"`
-	VectorStores []domainsemantic.VectorStoreBackend      `json:"vector_stores,omitempty"`
-	Secrets      []domainsemantic.Secret                  `json:"secrets,omitempty"`
-	Credentials  []domainsemantic.InferenceCredential     `json:"credentials,omitempty"`
+	AuthorizationRevision uint64                                   `json:"authorization_revision,omitempty"`
+	Packages              []domainsemantic.InferencePackage        `json:"packages,omitempty"`
+	Endpoints             []domainsemantic.ModelEndpoint           `json:"endpoints,omitempty"`
+	Models                []domainsemantic.InferenceModel          `json:"models,omitempty"`
+	Capabilities          []domainsemantic.ModelEndpointCapability `json:"capabilities,omitempty"`
+	VectorStores          []domainsemantic.VectorStoreBackend      `json:"vector_stores,omitempty"`
+	Secrets               []domainsemantic.Secret                  `json:"secrets,omitempty"`
+	Credentials           []domainsemantic.InferenceCredential     `json:"credentials,omitempty"`
 }
 
 type semanticSpaceSnapshot struct {
-	SpaceID           domainspace.SpaceID                       `json:"space_id"`
-	Rules             []domainsemantic.SemanticGenerationRule   `json:"rules,omitempty"`
-	Indexes           []domainsemantic.SemanticIndex            `json:"indexes,omitempty"`
-	Profiles          []domainsemantic.IntelligenceProfile      `json:"intelligence_profiles,omitempty"`
-	CredentialGrants  []domainsemantic.CredentialGrant          `json:"credential_grants,omitempty"`
-	Policies          []domainsemantic.InferencePolicy          `json:"policies,omitempty"`
-	RuleStates        []domainsemantic.SemanticRuleState        `json:"rule_states,omitempty"`
-	SearchIndexStates []domainsemantic.SemanticSearchIndexState `json:"search_index_states,omitempty"`
-	IndexStates       []domainsemantic.SemanticIndexState       `json:"index_states,omitempty"`
-	PolicyDecisions   []domainsemantic.PolicyDecision           `json:"policy_decisions,omitempty"`
-	DirtyEvents       []domainsemantic.GraphDirtyEvent          `json:"dirty_events,omitempty"`
-	Checkpoints       []storesemantic.MaintenanceCheckpoint     `json:"checkpoints,omitempty"`
-	WorkItems         []domainsemantic.SemanticDirtyWorkItem    `json:"work_items,omitempty"`
+	SpaceID               domainspace.SpaceID                       `json:"space_id"`
+	AuthorizationRevision uint64                                    `json:"authorization_revision,omitempty"`
+	Rules                 []domainsemantic.SemanticGenerationRule   `json:"rules,omitempty"`
+	Indexes               []domainsemantic.SemanticIndex            `json:"indexes,omitempty"`
+	Profiles              []domainsemantic.IntelligenceProfile      `json:"intelligence_profiles,omitempty"`
+	CredentialGrants      []domainsemantic.CredentialGrant          `json:"credential_grants,omitempty"`
+	Policies              []domainsemantic.InferencePolicy          `json:"policies,omitempty"`
+	RuleStates            []domainsemantic.SemanticRuleState        `json:"rule_states,omitempty"`
+	SearchIndexStates     []domainsemantic.SemanticSearchIndexState `json:"search_index_states,omitempty"`
+	IndexStates           []domainsemantic.SemanticIndexState       `json:"index_states,omitempty"`
+	PolicyDecisions       []domainsemantic.PolicyDecision           `json:"policy_decisions,omitempty"`
+	DirtyEvents           []domainsemantic.GraphDirtyEvent          `json:"dirty_events,omitempty"`
+	Checkpoints           []storesemantic.MaintenanceCheckpoint     `json:"checkpoints,omitempty"`
+	WorkItems             []domainsemantic.SemanticDirtyWorkItem    `json:"work_items,omitempty"`
 }
 
 func (s RaftStateMachine) Snapshot() ([]byte, error) {
@@ -117,7 +119,7 @@ func (m *Module) restoreSemanticRaft(ctx context.Context, data []byte, expectedS
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
-	if snap.Version != semanticRaftSnapshotVersion {
+	if snap.Version != 1 && snap.Version != semanticRaftSnapshotVersion {
 		return fmt.Errorf("unsupported semantic raft snapshot version %d", snap.Version)
 	}
 	if snap.Scope != expectedScope {
@@ -168,6 +170,13 @@ func (m *Module) snapshotSemanticGlobal(ctx context.Context) (semanticGlobalSnap
 		return out, fmt.Errorf("semantic global stores are not initialized")
 	}
 	if err := m.recoverCredentialLifecycle(ctx); err != nil {
+		return out, err
+	}
+	counter, ok := m.globalBase.(storesemantic.AuthorizationRevisionManager)
+	if !ok {
+		return out, fmt.Errorf("semantic global authorization revision counter is unavailable")
+	}
+	if out.AuthorizationRevision, err = counter.AuthorizationRevision(ctx); err != nil {
 		return out, err
 	}
 	if out.Packages, err = m.globalBase.ListPackages(ctx); err != nil {
@@ -247,6 +256,13 @@ func (m *Module) restoreSemanticGlobal(ctx context.Context, snap semanticGlobalS
 			return err
 		}
 	}
+	counter, ok := global.(storesemantic.AuthorizationRevisionManager)
+	if !ok {
+		return fmt.Errorf("semantic global authorization revision counter is unavailable")
+	}
+	if err := counter.RestoreAuthorizationRevision(ctx, snap.AuthorizationRevision); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	m.globalBase = global
 	if m.wal != nil || m.raftGroups != nil {
@@ -279,6 +295,13 @@ func (m *Module) snapshotSemanticPartition(ctx context.Context, partitionID, par
 			return nil, nil, err
 		}
 		item := semanticSpaceSnapshot{SpaceID: spaceID}
+		counter, ok := spaceMgr.(storesemantic.AuthorizationRevisionManager)
+		if !ok {
+			return nil, nil, fmt.Errorf("semantic space authorization revision counter is unavailable")
+		}
+		if item.AuthorizationRevision, err = counter.AuthorizationRevision(ctx); err != nil {
+			return nil, nil, err
+		}
 		if item.Rules, err = spaceMgr.ListSemanticRules(ctx); err != nil {
 			return nil, nil, err
 		}
@@ -387,6 +410,13 @@ func (m *Module) restoreSemanticPartition(ctx context.Context, spaces []semantic
 			if _, err := spaceMgr.UpsertPolicyDecision(ctx, v); err != nil {
 				return err
 			}
+		}
+		counter, ok := spaceMgr.(storesemantic.AuthorizationRevisionManager)
+		if !ok {
+			return fmt.Errorf("semantic space authorization revision counter is unavailable")
+		}
+		if err := counter.RestoreAuthorizationRevision(ctx, space.AuthorizationRevision); err != nil {
+			return err
 		}
 		maintMgr := storesemantic.NewMaintenanceManager()
 		if err := maintMgr.Init(ctx, m.maintenanceDir(space.SpaceID), space.SpaceID); err != nil {
@@ -860,6 +890,7 @@ func resetSemanticGlobalFiles(dataDir string) error {
 		filepath.Join(dataDir, "meta", "inference", "lifecycle_intent.json"),
 		filepath.Join(dataDir, "meta", "secrets", "secrets.json"),
 		filepath.Join(dataDir, "meta", "credentials", "credentials.json"),
+		filepath.Join(dataDir, "meta", "authorization_revision.json"),
 	}
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

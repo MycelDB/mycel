@@ -86,14 +86,14 @@ func TestClusteredNewDomainLexicalIndexWithoutRebuild(t *testing.T) {
 		write("unrelated committed content")
 	}
 	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "quasar", nodeID)
-	assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), 12)
+	assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), 13)
 
 	// Followers persist every notification but do not receive live indexing
 	// wake-ups. Promote each replica, including the original owner again after
 	// a graph delta. Promotion alone must replay the new owner's local history.
 	var deltaNodeID string
 	for round := 0; round < 3; round++ {
-		revision := uint64(12)
+		revision := uint64(13)
 		if deltaNodeID != "" {
 			revision++
 		}
@@ -136,7 +136,7 @@ func TestClusteredNewDomainLexicalIndexWithoutRebuild(t *testing.T) {
 	search = clientapi.NewSearchService(lexical.modules[leader], node.space, node.graph)
 	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "quasar", nodeID)
 	assertLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
-	assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), 13)
+	assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), 14)
 	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, created.Domain.ID.String(), "baseline", oldNodeID)
 }
 

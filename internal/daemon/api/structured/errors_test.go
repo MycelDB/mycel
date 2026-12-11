@@ -1,0 +1,65 @@
+package structured
+
+import (
+	"errors"
+	"testing"
+
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
+	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestRetrievalErrorUsesStableTypedDetailsWithoutCauseText(t *testing.T) {
+	err := Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonInferenceProviderOutcomeAmbiguous, "invoke", "sanitized", errors.New("provider body secret")), &commonv1.RetrievalErrorDetail{IndexId: "index-1"})
+	st := status.Convert(err)
+	if st.Code() != codes.Unavailable || st.Message() != "query inference provider outcome is ambiguous" {
+		t.Fatalf("status=%v", st)
+	}
+	if contains(st.Message(), "provider body") || contains(st.Message(), "secret") {
+		t.Fatalf("status leaked cause: %q", st.Message())
+	}
+	var info *errdetails.ErrorInfo
+	var detail *commonv1.MycelErrorDetail
+	for _, item := range st.Details() {
+		switch typed := item.(type) {
+		case *errdetails.ErrorInfo:
+			info = typed
+		case *commonv1.MycelErrorDetail:
+			detail = typed
+		}
+	}
+	if info == nil || info.GetDomain() != ErrorInfoDomain || info.GetReason() != string(retrievalmodel.ReasonInferenceProviderOutcomeAmbiguous) {
+		t.Fatalf("error info=%+v", info)
+	}
+	if detail == nil || detail.GetRetryDisposition() != commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY || detail.GetRetrieval().GetIndexId() != "index-1" {
+		t.Fatalf("mycel detail=%+v", detail)
+	}
+}
+
+func TestRetrievalLimitErrorCarriesBoundedLimitIdentity(t *testing.T) {
+	err := Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonCoverageMemoryLimitExceeded, "coverage", "bounded", nil), nil)
+	st := status.Convert(err)
+	if st.Code() != codes.ResourceExhausted {
+		t.Fatalf("code=%s", st.Code())
+	}
+	for _, item := range st.Details() {
+		if detail, ok := item.(*commonv1.MycelErrorDetail); ok {
+			if detail.GetLimit().GetLimitName() != "maximum_working_memory_bytes" || detail.GetLimit().GetUnit() != "bytes" {
+				t.Fatalf("limit detail=%+v", detail.GetLimit())
+			}
+			return
+		}
+	}
+	t.Fatal("missing MycelErrorDetail")
+}
+
+func contains(value, fragment string) bool {
+	for index := 0; index+len(fragment) <= len(value); index++ {
+		if value[index:index+len(fragment)] == fragment {
+			return true
+		}
+	}
+	return false
+}

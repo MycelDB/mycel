@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/myceldb/mycel/internal/search/hybrid
+cpu: Apple M4 Max
+BenchmarkFuse10000Candidates-16    	     892	   2684211 ns/op	 3116703 B/op	   40127 allocs/op
+BenchmarkFuse10000Candidates-16    	     878	   2749067 ns/op	 3116717 B/op	   40128 allocs/op
+BenchmarkFuse10000Candidates-16    	     866	   2724232 ns/op	 3116736 B/op	   40129 allocs/op
+BenchmarkFuse10000Candidates-16    	     867	   2736991 ns/op	 3116731 B/op	   40129 allocs/op
+BenchmarkFuse10000Candidates-16    	     876	   2737242 ns/op	 3116720 B/op	   40128 allocs/op
+PASS
+ok  	github.com/myceldb/mycel/internal/search/hybrid	13.818s

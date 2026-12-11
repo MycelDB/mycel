@@ -53,6 +53,10 @@ func TestInferenceBudgetRaftApplyAndSnapshotRestore(t *testing.T) {
 	if err != nil || persisted.ScopeSequence != 17 {
 		t.Fatalf("replicated budget scope=%+v error=%v", persisted, err)
 	}
+	endpoint, endpointVersion, err := source.CreateInferenceCatalogResource(ctx, endpointCatalogInput(model.ResourceScope{}, "snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := sm.Snapshot()
 	if err != nil {
 		t.Fatalf("snapshot inference budgets: %v", err)
@@ -69,6 +73,10 @@ func TestInferenceBudgetRaftApplyAndSnapshotRestore(t *testing.T) {
 	highWater, err := restored.UsageLedger().BudgetScopeHighWater(ctx)
 	if err != nil || highWater != 17 {
 		t.Fatalf("restored budget high-water=%d error=%v", highWater, err)
+	}
+	restoredEndpoint, err := restored.GetInferenceCatalogResource(ctx, model.ResourceScope{}, model.CatalogResourceEndpoint, endpoint.ID)
+	if err != nil || restoredEndpoint.ActiveVersionID != endpointVersion.ID {
+		t.Fatalf("restored endpoint=%+v error=%v", restoredEndpoint, err)
 	}
 }
 

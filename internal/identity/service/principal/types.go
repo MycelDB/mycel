@@ -130,6 +130,10 @@ type AuthorizationRevisionProvider interface {
 	AuthorizationRevision(ctx context.Context, principalID string) (uint64, error)
 }
 
+type AuthSessionAuthorizationRevisionProvider interface {
+	AuthSessionAuthorizationRevision(ctx context.Context, principalID string, authSessionID string) (uint64, error)
+}
+
 type Manager interface {
 	ListPrincipals(ctx context.Context) ([]PrincipalSummary, error)
 	GetPrincipal(ctx context.Context, principalID string) (PrincipalSummary, error)

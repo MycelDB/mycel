@@ -37,6 +37,14 @@ const (
 	OperatorOrderedIndex       OperatorKind = "ordered_node_property_index_scan"
 	OperatorCompoundIndex      OperatorKind = "compound_ordered_index_scan"
 	OperatorSemanticCandidates OperatorKind = "semantic_candidate_scan"
+	OperatorResolveEmbeddings  OperatorKind = "resolve_embeddings"
+	OperatorVectorExactSearch  OperatorKind = "vector_exact_search"
+	OperatorVectorDeltaSearch  OperatorKind = "vector_delta_search"
+	OperatorVectorRerank       OperatorKind = "vector_rerank"
+	OperatorCandidateIntersect OperatorKind = "candidate_intersect"
+	OperatorCandidateUnion     OperatorKind = "candidate_union"
+	OperatorEntityAggregate    OperatorKind = "entity_aggregate"
+	OperatorRetrievalTopK      OperatorKind = "retrieval_top_k"
 	OperatorSubtree            OperatorKind = "bounded_subtree_scan"
 	OperatorNodeScan           OperatorKind = "node_scan"
 	OperatorCollectTraversal   OperatorKind = "bounded_collect_traversal"
@@ -166,17 +174,19 @@ type CursorStrategy struct {
 
 // ResourceLimits bound future physical execution independently of page size.
 type ResourceLimits struct {
-	MaxCandidates         int64 `json:"max_candidates,omitempty"`
-	MaxIndexEntries       int64 `json:"max_index_entries,omitempty"`
-	MaxStartNodes         int64 `json:"max_start_nodes,omitempty"`
-	MaxNodesLoaded        int64 `json:"max_nodes_loaded,omitempty"`
-	MaxEdgesLoaded        int64 `json:"max_edges_loaded,omitempty"`
-	MaxAdjacencyCalls     int64 `json:"max_adjacency_calls,omitempty"`
-	MaxIntermediateRows   int64 `json:"max_intermediate_rows,omitempty"`
-	MaxOutputRows         int64 `json:"max_output_rows,omitempty"`
-	MaxMemoryBytes        int64 `json:"max_memory_bytes,omitempty"`
-	MaxSemanticCandidates int64 `json:"max_semantic_candidates,omitempty"`
-	MaxTraversalDepth     int   `json:"max_traversal_depth,omitempty"`
+	MaxCandidates               int64 `json:"max_candidates,omitempty"`
+	MaxIndexEntries             int64 `json:"max_index_entries,omitempty"`
+	MaxStartNodes               int64 `json:"max_start_nodes,omitempty"`
+	MaxNodesLoaded              int64 `json:"max_nodes_loaded,omitempty"`
+	MaxEdgesLoaded              int64 `json:"max_edges_loaded,omitempty"`
+	MaxAdjacencyCalls           int64 `json:"max_adjacency_calls,omitempty"`
+	MaxIntermediateRows         int64 `json:"max_intermediate_rows,omitempty"`
+	MaxOutputRows               int64 `json:"max_output_rows,omitempty"`
+	MaxMemoryBytes              int64 `json:"max_memory_bytes,omitempty"`
+	MaxSemanticCandidates       int64 `json:"max_semantic_candidates,omitempty"`
+	MaxVectorsScored            int64 `json:"max_vectors_scored,omitempty"`
+	MaxAuthoritativeVectorBytes int64 `json:"max_authoritative_vector_bytes,omitempty"`
+	MaxTraversalDepth           int   `json:"max_traversal_depth,omitempty"`
 }
 
 // Plan is the stable side-effect-free output of QRX4 planning.

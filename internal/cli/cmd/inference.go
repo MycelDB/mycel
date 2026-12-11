@@ -433,7 +433,7 @@ func newInferenceCredentialSetStatusCommand(a *app.App, status domainsemantic.Cr
 			return err
 		}
 		defer conn.Close()
-		res, err := adminv1.NewAdminInferenceCredentialServiceClient(conn).SetCredentialStatus(authCtx, &adminv1.AdminInferenceCredentialServiceSetCredentialStatusRequest{Credential: args[0], Status: string(status)})
+		res, err := adminv1.NewLegacyAdminInferenceCredentialServiceClient(conn).SetCredentialStatus(authCtx, &adminv1.AdminInferenceCredentialServiceSetCredentialStatusRequest{Credential: args[0], Status: string(status)})
 		if err != nil {
 			return err
 		}
@@ -449,7 +449,7 @@ func newInferenceCredentialDeleteCommand(a *app.App) *cobra.Command {
 			return err
 		}
 		defer conn.Close()
-		res, err := adminv1.NewAdminInferenceCredentialServiceClient(conn).DeleteCredential(authCtx, &adminv1.AdminInferenceCredentialServiceDeleteCredentialRequest{Credential: args[0], DeleteGrants: deleteGrants, DeleteSecret: deleteSecret})
+		res, err := adminv1.NewLegacyAdminInferenceCredentialServiceClient(conn).DeleteCredential(authCtx, &adminv1.AdminInferenceCredentialServiceDeleteCredentialRequest{Credential: args[0], DeleteGrants: deleteGrants, DeleteSecret: deleteSecret})
 		if err != nil {
 			return err
 		}
@@ -493,7 +493,7 @@ func newInferenceCredentialRotateCommand(a *app.App) *cobra.Command {
 			return err
 		}
 		req := &adminv1.AdminInferenceCredentialServiceRotateCredentialRequest{Credential: args[0], SecretValue: value}
-		res, err := adminv1.NewAdminInferenceCredentialServiceClient(conn).RotateCredential(authCtx, req)
+		res, err := adminv1.NewLegacyAdminInferenceCredentialServiceClient(conn).RotateCredential(authCtx, req)
 		if err != nil {
 			return err
 		}
@@ -518,7 +518,7 @@ func newInferenceCredentialListCommand(a *app.App) *cobra.Command {
 		if strings.TrimSpace(endpointID) != "" {
 			req.ModelEndpointId = &endpointID
 		}
-		res, err := adminv1.NewAdminInferenceCredentialServiceClient(conn).ListCredentials(authCtx, req)
+		res, err := adminv1.NewLegacyAdminInferenceCredentialServiceClient(conn).ListCredentials(authCtx, req)
 		if err != nil {
 			return err
 		}
@@ -785,7 +785,7 @@ func runDaemonInferenceCredentialAdd(cmd *cobra.Command, a *app.App, key, endpoi
 		ownerType = string(domainsemantic.CredentialOwnerUser)
 	}
 	req := &adminv1.AdminInferenceCredentialServiceCreateCredentialRequest{Key: key, DisplayName: firstNonEmpty(name, key), ModelEndpoint: endpointRef, OwnerType: ownerType, OwnerId: ownerID, AuthType: firstNonEmpty(authType, string(domainsemantic.AuthModeAPIKey)), SecretValue: value, IsDefault: isDefault}
-	res, err := adminv1.NewAdminInferenceCredentialServiceClient(conn).CreateCredential(authCtx, req)
+	res, err := adminv1.NewLegacyAdminInferenceCredentialServiceClient(conn).CreateCredential(authCtx, req)
 	if err != nil {
 		return err
 	}
@@ -1121,7 +1121,7 @@ func newInferenceProfileCreateCommand(a *app.App) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		res, err := adminv1.NewAdminInferenceProfileServiceClient(conn).CreateIntelligenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceCreateInferenceProfileRequest{SpaceId: spaceID, Key: args[0], DisplayName: displayName, Description: description, Operation: op, Purpose: purpose, DomainIds: resolvedDomains, CapabilityRefs: capabilities, EndpointRefs: endpoints, ModelRefs: models, RequiredFeatures: features, PrivacyRequirement: privacy, DefaultParameters: params, Enabled: true})
+		res, err := adminv1.NewLegacyAdminInferenceProfileServiceClient(conn).CreateIntelligenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceCreateInferenceProfileRequest{SpaceId: spaceID, Key: args[0], DisplayName: displayName, Description: description, Operation: op, Purpose: purpose, DomainIds: resolvedDomains, CapabilityRefs: capabilities, EndpointRefs: endpoints, ModelRefs: models, RequiredFeatures: features, PrivacyRequirement: privacy, DefaultParameters: params, Enabled: true})
 		if err != nil {
 			return err
 		}
@@ -1172,7 +1172,7 @@ func newInferenceProfileListCommand(a *app.App) *cobra.Command {
 				resolvedDomainID = resolvedDomains[0]
 			}
 		}
-		res, err := adminv1.NewAdminInferenceProfileServiceClient(conn).ListIntelligenceProfiles(authCtx, &adminv1.AdminInferenceProfileServiceListInferenceProfilesRequest{SpaceId: spaceID, PageSize: pageSize, PageToken: pageToken, DomainId: resolvedDomainID, Operation: op, Purpose: purpose, IncludeDisabled: includeDisabled})
+		res, err := adminv1.NewLegacyAdminInferenceProfileServiceClient(conn).ListIntelligenceProfiles(authCtx, &adminv1.AdminInferenceProfileServiceListInferenceProfilesRequest{SpaceId: spaceID, PageSize: pageSize, PageToken: pageToken, DomainId: resolvedDomainID, Operation: op, Purpose: purpose, IncludeDisabled: includeDisabled})
 		if err != nil {
 			return err
 		}
@@ -1206,7 +1206,7 @@ func newInferenceProfileGetCommand(a *app.App) *cobra.Command {
 			return err
 		}
 		defer conn.Close()
-		res, err := adminv1.NewAdminInferenceProfileServiceClient(conn).GetIntelligenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceGetInferenceProfileRequest{SpaceId: spaceID, IntelligenceProfile: args[0]})
+		res, err := adminv1.NewLegacyAdminInferenceProfileServiceClient(conn).GetIntelligenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceGetInferenceProfileRequest{SpaceId: spaceID, IntelligenceProfile: args[0]})
 		if err != nil {
 			return err
 		}
@@ -1229,7 +1229,7 @@ func newInferenceProfileSetEnabledCommand(a *app.App, enabled bool) *cobra.Comma
 			return err
 		}
 		defer conn.Close()
-		res, err := adminv1.NewAdminInferenceProfileServiceClient(conn).SetIntelligenceProfileEnabled(authCtx, &adminv1.AdminInferenceProfileServiceSetInferenceProfileEnabledRequest{SpaceId: spaceID, IntelligenceProfile: args[0], Enabled: enabled})
+		res, err := adminv1.NewLegacyAdminInferenceProfileServiceClient(conn).SetIntelligenceProfileEnabled(authCtx, &adminv1.AdminInferenceProfileServiceSetInferenceProfileEnabledRequest{SpaceId: spaceID, IntelligenceProfile: args[0], Enabled: enabled})
 		if err != nil {
 			return err
 		}
@@ -1248,7 +1248,7 @@ func newInferenceProfileDeleteCommand(a *app.App) *cobra.Command {
 			return err
 		}
 		defer conn.Close()
-		res, err := adminv1.NewAdminInferenceProfileServiceClient(conn).DeleteIntelligenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceDeleteInferenceProfileRequest{SpaceId: spaceID, IntelligenceProfile: args[0]})
+		res, err := adminv1.NewLegacyAdminInferenceProfileServiceClient(conn).DeleteIntelligenceProfile(authCtx, &adminv1.AdminInferenceProfileServiceDeleteInferenceProfileRequest{SpaceId: spaceID, IntelligenceProfile: args[0]})
 		if err != nil {
 			return err
 		}
