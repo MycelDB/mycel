@@ -1,6 +1,6 @@
 # Phase 6H HNSW quality and scale corrective implementation plan
 
-Status: In progress — Tranches 6H.1 through 6H.7 complete at their approved scope; the native ARM64 million-vector finalist, progressive 6H.8 fan-out correction and initial 6H.8A packed-global 100,000-vector stress candidates all failed, so a qualification-only full-dimensional topology upper-bound review is in progress while AMD64 and operational qualification remain pending
+Status: HNSW corrective work exhausted without a stress-qualified finalist — Tranches 6H.1 through 6H.7 complete at their approved scope, but the native ARM64 million-vector finalist, progressive fan-out, compact packed-global candidates and final full-dimensional topology upper bounds all failed; Phase 6 now requires an explicit ANN-family design review while AMD64 and operational qualification remain blocked
 
 Prepared: 2026-12-06
 
@@ -669,10 +669,21 @@ the full-dimensional control reached `0.688 / 0.664 / 0.588 / 1.000` at effort
 1,600 and cannot satisfy million-vector admission. A topology-equivalence test
 rules out packed-array divergence from the existing object graph.
 
-Exit: not achieved. No packed candidate advances, representative runs are
-stopped as dominated, and no repeated release test is authorized. The next
-review must improve graph navigability or select a different bounded
-full-dimensional-order-preserving representation without weakening any gate.
+The final full-dimensional topology review also failed. An upper-layer beam of
+64 with `M=16`, `M0=32`, `efConstruction=200` reached only `0.695 / 0.668 /
+0.589 / 1.000` recall@10 at effort 1,600. The denser `M=32`, `M0=64`,
+`efConstruction=400` upper bound improved to `0.946 / 0.903 / 0.857 / 1.000`,
+but unfiltered p95 rose to `63.696625 ms`. No effort met the 0.98 advancement
+recall and 25 ms p95 gates; the dense best-recall effort also failed the 50 ms
+release gate. Zero truncation, candidate bounds and 100,000-vector memory
+admission were preserved. The evidence is pinned in
+[`baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json`](baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json).
+
+Exit: not achieved. No HNSW candidate advances, representative HNSW runs are
+stopped as dominated, and no repeated HNSW release test is authorized. Under
+the unchanged gates, HNSW is rejected for the random high-dimensional
+inner-product stress contract. The next review must compare a different ANN
+family under an explicit Technical Design Baseline amendment.
 
 ## Acceptance gates
 

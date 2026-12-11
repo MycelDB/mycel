@@ -1,6 +1,6 @@
 # Phase 6H.8A global HNSW navigation feasibility plan
 
-Status: Corrective topology upper-bound diagnostic in progress — the initial projected Float32, projected signed-int8 and greedy full-dimensional controls missed the 0.98 advancement gate; a qualification-only bounded upper-layer beam is authorized before the final denser-topology control, while representative runs, storage integration and another million-vector run remain blocked
+Status: HNSW feasibility rejected for the random high-dimensional inner-product stress contract — projected, quantized, greedy full-dimensional, bounded upper-layer-beam and final dense-topology controls all missed the 0.98 advancement gate; representative HNSW runs, storage integration and another million-vector HNSW run remain blocked pending an explicit ANN-family design review
 
 Prepared: 2026-12-09
 
@@ -8,7 +8,7 @@ Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refa
 
 Parent plans: [`phase-6-approximate-vector-acceleration-implementation-plan.md`](phase-6-approximate-vector-acceleration-implementation-plan.md) and [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phase-6h-hnsw-quality-scale-implementation-plan.md)
 
-Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json), [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json), [`baselines/phase6h8a-packed-global-navigation-source.json`](baselines/phase6h8a-packed-global-navigation-source.json) and [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json)
+Evidence: [`baselines/phase6h8-million-vector-release-arm64.json`](baselines/phase6h8-million-vector-release-arm64.json), [`baselines/phase6h8-progressive-fanout-diagnostic-arm64.json`](baselines/phase6h8-progressive-fanout-diagnostic-arm64.json), [`baselines/phase6h8a-global-navigation-feasibility-fixtures.json`](baselines/phase6h8a-global-navigation-feasibility-fixtures.json), [`baselines/phase6h8a-packed-global-navigation-source.json`](baselines/phase6h8a-packed-global-navigation-source.json), [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json) and [`baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json`](baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json)
 
 ## Purpose
 
@@ -17,14 +17,14 @@ fan-out and progressive independent-segment routing failed the native ARM64
 million-vector stress gate. It authorizes implementation of a feasibility path,
 not a production default.
 
-The selected direction is one logically global HNSW navigation topology whose
+The evaluated direction was one logically global HNSW navigation topology whose
 edges may cross physical vector-capture boundaries. Authoritative vectors remain
 in the existing canonical Float32 store. The global topology uses only
 replica-local rebuildable navigation representations and produces candidate
 identities that are authoritatively rescored before any public processing.
 
-This checkpoint does not choose a projection dimension, encoding or search
-effort in advance. Those remain evidence-selected physical parameters.
+This checkpoint did not choose a projection dimension, encoding or search
+effort in advance. The completed evidence selected none.
 
 ## Failure model being corrected
 
@@ -47,7 +47,7 @@ The correction must therefore remove segment choice from the query hot path. A
 single global frontier must allocate work according to graph connectivity and
 query score rather than equal per-segment allowances or segment-level guesses.
 
-## Accepted feasibility architecture
+## Evaluated feasibility architecture
 
 ### One logical graph
 
@@ -361,21 +361,29 @@ largest compact candidate already failed the stress gate by a wide margin. The
 results and redaction-checked evidence are pinned in
 [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json).
 
-The approved corrective review begins with two topology upper bounds rather
-than another representation sweep:
+The approved corrective review completed both topology upper bounds rather
+than starting another representation sweep:
 
-1. retain full-dimensional Float32, `M=16`, `M0=32` and
-   `efConstruction=200`, but carry a bounded beam through upper layers under the
-   same single entry point, global topology, frontier semantics and candidate
-   ledger; and
-2. only if that fails, run one final full-dimensional `M=32`, `M0=64`,
-   `efConstruction=400` diagnostic before deciding whether HNSW remains viable
-   for the stress contract.
+1. full-dimensional Float32 with `M=16`, `M0=32`, `efConstruction=200` and an
+   upper-layer beam of 64 reached recall@10 of only `0.695 / 0.668 / 0.589 /
+   1.000` at effort 1,600. Unfiltered p95 was `40.704666 ms`; and
+2. the final full-dimensional `M=32`, `M0=64`, `efConstruction=400`,
+   upper-layer-beam-64 control reached `0.946 / 0.903 / 0.857 / 1.000` at effort
+   1,600, but unfiltered p95 was `63.696625 ms`.
 
-The upper beam is qualification-only, capped at 128, uses the unchanged
-500,000-candidate budget and does not create multiple entry points or serving
-policy. Full-dimensional controls remain development upper bounds rather than
-million-vector memory candidates.
+Both controls preserved zero truncation, the 500,000-candidate ceiling and
+100,000-vector working-memory admission. Neither produced a qualified effort.
+The dense control missed the 0.98 advancement recall gate at every ANN-served
+selectivity and exceeded even the 50 ms release latency gate at its best-recall
+effort. Its effort-800 p95 was already `41.405042 ms` with unfiltered recall
+only `0.784`, so greater effort is latency-dominated and was not run.
+
+The upper beam remains qualification-only, capped at 128, and does not create
+multiple entry points or serving policy. The full-dimensional controls are
+quality upper bounds, not million-vector memory candidates. Because
+full-dimensional Float32 navigation under the final tested HNSW density still fails,
+further projection or quantization cannot be selected as the corrective quality
+mechanism. HNSW is rejected for this stress contract under the unchanged gates.
 
 These helpers are qualification-only. No serving reader, physical format or
 production default selects them. Clean-source contract evidence for the first
@@ -390,15 +398,16 @@ checkpoint is pinned in
 2. **Complete:** add a packed global builder and search source behind controlled
    tests only.
 3. **Stress screen complete and failed:** run and record the bounded 100,000-vector stress matrix; stop dominated smaller/representative runs after the 256-dimensional and full-dimensional controls miss the gate.
-4. **Corrective review in progress:** run the full-dimensional bounded upper-layer-beam control, followed only on failure by the final denser-topology control; no navigation dimension or encoding advances meanwhile.
-5. If selected, add the checksummed companion and aggregate-manifest version,
-   preserving versions 1–3 and predecessor rollback.
-6. Add opt-in retrieval integration, current-security traversal coverage,
-   corruption fencing, restart and cancellation tests.
-7. Extend Mycel Lab contracts and run a cold native ARM64 million-vector stress
-   diagnostic.
-8. Only after that cold gate passes, run the repeated ARM64 protocol,
-   representative datasets, native AMD64 and approved operational qualification.
+4. **Corrective review complete and failed:** the full-dimensional bounded upper-layer-beam and final denser-topology controls both missed the gate; no HNSW navigation dimension, encoding or topology advances.
+5. **Next review required:** compare DiskANN/Vamana and IVF-PQ under an explicit Technical Design Baseline amendment, including deterministic construction, security-safe traversal, authoritative Float32 reranking, memory admission, recovery and portability.
+6. Only after a replacement ANN family passes the 100,000-vector stress gate,
+   define its checksummed companion format and aggregate-manifest binding while
+   preserving HNSW versions 1–3 and predecessor rollback.
+7. Add opt-in retrieval integration, current-security traversal coverage,
+   corruption fencing, restart and cancellation tests for the selected family.
+8. Run a fresh cold native ARM64 million-vector stress diagnostic, followed only
+   on success by representative datasets, repeated ARM64, native AMD64 and
+   approved operational qualification.
 
 Each step must leave the existing source tests functional. Production `New()`
 and adaptive policy remain conservative until the Phase 6 exit review.
@@ -416,10 +425,12 @@ Console → Mycel Lab. Generated output is never hand-edited.
 
 ## Exit and rollback
 
-This plan exits only when a selected global-navigation finalist passes the cold
-million-vector ARM64 stress gate with recall@10 at least 0.95, concurrency-one
-p95 below 50 ms, zero truncation and unchanged hard ceilings. Exit does not by
-itself enable adaptive production defaults or complete Phase 6.
+This HNSW feasibility plan exits with a rejection: no tested bounded global
+HNSW candidate passed the 100,000-vector advancement gate, so no HNSW finalist
+is authorized for a cold million-vector rerun or serving integration. Phase 6
+remains open. A replacement ANN family requires an explicit Technical Design
+Baseline amendment and must pass the same 100,000-vector and cold million-vector
+gates before adaptive production defaults can be considered.
 
 Rollback is physical: stop selecting or building the new generation, retain or
 reactivate the validated predecessor, and reclaim the failed companion only
