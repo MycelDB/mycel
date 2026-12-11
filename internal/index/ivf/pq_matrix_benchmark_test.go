@@ -212,8 +212,18 @@ func TestControlledIVFPQMatrixEvidence(t *testing.T) {
 	entries = nil
 	runtime.GC()
 
-	recall, latency, candidates, resultDigest := evaluateSearchMatrix(ctx, t, matrix.matrixConfiguration, spec, dataset, truth, indexByID, func(ctx context.Context, query []float32, nprobe, candidateLimit int, maximumCandidates uint64, eligible func(string) bool) (searchResult, error) {
-		return compactGraph.searchContext(ctx, query, pqSearchOptions{Limit: candidateLimit, CandidateLimit: candidateLimit, NProbe: nprobe, MaximumCandidates: maximumCandidates, Eligible: eligible})
+	seed, err := annqual.ParseSeed(spec.Seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	populationIndexByEntry := make([]uint32, len(compactGraph.ids))
+	for entry, id := range compactGraph.ids {
+		populationIndexByEntry[entry] = indexByID[id.String()]
+	}
+	recall, latency, candidates, resultDigest := evaluateSearchMatrix(ctx, t, matrix.matrixConfiguration, spec, dataset, truth, indexByID, func(ctx context.Context, query []float32, nprobe, candidateLimit int, maximumCandidates uint64, selectivity uint32, _ func(string) bool) (searchResult, error) {
+		return compactGraph.searchContext(ctx, query, pqSearchOptions{Limit: candidateLimit, CandidateLimit: candidateLimit, NProbe: nprobe, MaximumCandidates: maximumCandidates, EligibleIndex: func(entry uint32) bool {
+			return annqual.Eligible(seed, int(populationIndexByEntry[entry]), selectivity)
+		}})
 	})
 	peaks := stopMemory()
 	memoryStopped = true

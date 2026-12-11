@@ -269,6 +269,7 @@ type pqSearchOptions struct {
 	MaximumCandidates uint64
 	Authorize         func(string) bool
 	Eligible          func(string) bool
+	EligibleIndex     func(uint32) bool
 }
 
 func (options pqSearchOptions) validate(lists int) error {
@@ -322,6 +323,9 @@ func (graph *pqGraph) searchContext(ctx context.Context, query []float32, option
 	if err := ctx.Err(); err != nil {
 		return searchResult{}, err
 	}
+	if options.MaximumCandidates == 0 {
+		options.MaximumCandidates = 500_000
+	}
 	scratch := graph.searchScratchPool.Get().(*pqSearchScratch)
 	scratch.reset()
 	defer graph.searchScratchPool.Put(scratch)
@@ -361,6 +365,9 @@ func (graph *pqGraph) searchContext(ctx context.Context, query []float32, option
 			} else if err != nil {
 				return searchResult{}, err
 			}
+			if options.EligibleIndex != nil && !options.EligibleIndex(uint32(entry)) {
+				continue
+			}
 			score := coarseScore
 			codeBase := entry * int(graph.configuration.Subquantizers)
 			for subquantizer := 0; subquantizer < int(graph.configuration.Subquantizers); subquantizer++ {
@@ -383,7 +390,7 @@ func (graph *pqGraph) searchContext(ctx context.Context, query []float32, option
 	candidates := make([]candidate, 0, min(options.Limit, len(scratch.ordered)))
 	for _, item := range scratch.ordered {
 		id := item.id.String()
-		if options.Eligible != nil && !options.Eligible(id) {
+		if options.EligibleIndex == nil && options.Eligible != nil && !options.Eligible(id) {
 			continue
 		}
 		candidates = append(candidates, candidate{ID: id, Score: item.score})
