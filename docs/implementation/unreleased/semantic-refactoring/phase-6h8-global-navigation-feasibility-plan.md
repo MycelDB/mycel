@@ -400,9 +400,10 @@ checkpoint is pinned in
 3. **Stress screen complete and failed:** run and record the bounded 100,000-vector stress matrix; stop dominated smaller/representative runs after the 256-dimensional and full-dimensional controls miss the gate.
 4. **Corrective review complete and failed:** the full-dimensional bounded upper-layer-beam and final denser-topology controls both missed the gate; no HNSW navigation dimension, encoding or topology advances.
 5. **Replacement-family review advanced:** Technical Design Baseline 2.1 is accepted; Vamana failed, IVF-Flat passed routing but failed scan latency, and residual IVF-PQ passed every 100,000-vector advancement gate at `nprobe=160`.
-6. Define and validate the replacement candidate's checksummed companion format and recovery contract while preserving HNSW versions 1–3 and predecessor rollback.
-7. Run one fresh cold native ARM64 million-vector stress qualification.
-8. Only on success add opt-in retrieval integration, current-security traversal coverage and serving corruption/restart tests, followed by representative datasets, repeated ARM64, native AMD64 and approved operational qualification.
+6. **Complete:** define and validate the replacement candidate's checksummed `MYCLIVP1` companion format and recovery contract while preserving HNSW versions 1–3 and predecessor rollback.
+7. Run a bounded compact-build scale screen to select a list/probe configuration projected below the million-vector hard candidate ledger.
+8. Run one fresh cold native ARM64 million-vector stress qualification.
+9. Only on success add opt-in retrieval integration, current-security traversal coverage and serving corruption/restart tests, followed by representative datasets, repeated ARM64, native AMD64 and approved operational qualification.
 
 Each step must leave the existing source tests functional. Production `New()`
 and adaptive policy remain conservative until the Phase 6 exit review.

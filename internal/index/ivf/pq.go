@@ -46,19 +46,23 @@ func (configuration pqConfiguration) validate(source *graph) error {
 	if source == nil {
 		return errors.New("index build: IVF-PQ source is required")
 	}
-	if source.configuration.Metric != indexmodel.MetricInnerProduct {
+	return configuration.validateShape(source.configuration.Dimensions, source.configuration.Metric, len(source.ids))
+}
+
+func (configuration pqConfiguration) validateShape(dimensions uint32, metric indexmodel.Metric, population int) error {
+	if metric != indexmodel.MetricInnerProduct {
 		return errors.New("index build: IVF-PQ qualification currently requires INNER_PRODUCT")
 	}
 	if configuration.Subquantizers < pqMinimumSubquantizers || configuration.Subquantizers > pqMaximumSubquantizers {
 		return fmt.Errorf("index build: IVF-PQ subquantizers must be between %d and %d", pqMinimumSubquantizers, pqMaximumSubquantizers)
 	}
-	if source.configuration.Dimensions%configuration.Subquantizers != 0 {
+	if dimensions%configuration.Subquantizers != 0 {
 		return errors.New("index build: IVF-PQ dimensions must be divisible by subquantizers")
 	}
 	if configuration.TrainingSamples < pqCodewords || configuration.TrainingSamples > pqMaximumTrainingSample {
 		return fmt.Errorf("index build: IVF-PQ training samples must be between %d and %d", pqCodewords, pqMaximumTrainingSample)
 	}
-	if int(configuration.TrainingSamples) > len(source.ids) {
+	if int(configuration.TrainingSamples) > population {
 		return errors.New("index build: IVF-PQ training samples exceed population")
 	}
 	if configuration.TrainingIterations == 0 || configuration.TrainingIterations > maximumTrainingIterations {

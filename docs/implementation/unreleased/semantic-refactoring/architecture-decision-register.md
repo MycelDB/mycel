@@ -283,9 +283,11 @@ construction `L=200` and `L=400`. IVF-Flat then proved coarse-routing recall at
 `nprobe=192` with zero truncation and fewer than 100,000 examined vectors, but
 its roughly 70–73 ms p95 full-dimensional scans failed latency. Residual IVF-PQ
 with 96 byte codes then passed every 100k advancement gate at `nprobe=160` and
-projects below the million-vector memory ceiling. Checksummed format/recovery
-validation and one cold ARM64 million-vector run are authorized; serving and
-representative qualification remain blocked.
+projects below the million-vector memory ceiling. `MYCLIVP1` checksummed
+format/recovery validation passes. A bounded scale-oriented list/probe screen is
+required before the cold million-vector run because the first 256-list finalist
+examines almost the entire 100k population; serving and representative
+qualification remain blocked.
 
 ## Approval and change control
 

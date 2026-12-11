@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: IVF-PQ is the provisional 100k stress finalist — residual PQ with 96 byte codes and `nprobe=160` passed every unchanged advancement gate; physical-format/recovery validation and then one cold million-vector ARM64 qualification are now authorized, while serving and representative runs remain blocked
+Status: IVF-PQ format validation complete — the 96-byte residual-PQ candidate passed the 100k gate and `MYCLIVP1` recovery checks; a compact-build scale screen must now select a candidate-work-safe list configuration before one cold million-vector ARM64 qualification
 
 Prepared: 2026-12-11
 
@@ -202,11 +202,15 @@ Go SDK → Rust SDK → Console → Mycel Lab.
    `12.148833 ms`, at most 98,665 examined vectors and zero truncation.
 7. **Complete and passed:** the million-vector resident graph plus admitted
    workspace projects to `147,129,348` bytes, below 512 MiB.
-8. Define and validate a checksummed companion format, aggregate binding and
-   recovery contract without serving integration.
-9. Run one cold native ARM64 million-vector stress qualification before
-   representative,
-   repeated ARM64, AMD64 or destructive operational qualification.
+8. **Complete and passed:** define and validate the checksummed `MYCLIVP1`
+   companion format, aggregate binding and fail-closed recovery contract without
+   serving integration.
+9. Run one bounded 100k scale-oriented list/probe screen using the compact
+   builder so the million-vector candidate is projected below the hard 500,000
+   candidate ledger, not merely below the memory ceiling.
+10. Run one cold native ARM64 million-vector stress qualification before
+    representative, repeated ARM64, AMD64 or destructive operational
+    qualification.
 
 ## Source checkpoint
 
@@ -289,20 +293,29 @@ not immutable logical-index structure. The immutable candidate structure is the
 256-list augmented-L2 coarse routing contract plus 96 residual-PQ byte codes,
 with authoritative Float32 reranking.
 
-The qualification-only `MYCLIVP1` version-1 companion format now serializes an
+The qualification-only `MYCLIVP1` version-1 companion format serializes an
 explicit little-endian header, immutable construction fields, aggregate binding,
 list offsets, identities, routing centroids, codebooks and byte codes followed
 by one SHA-256 trailer. Writes use a same-directory temporary file, file sync,
 atomic rename and directory sync. The reader validates exact lengths, version,
 flags, binding, shape, finite values, list ordering, identity uniqueness,
 checksum and transient/final memory admission before returning a complete graph;
-missing, truncated, corrupt, incompatible or unexpected files fail closed. This
-format is not connected to serving readers or manifests yet.
+missing, truncated, corrupt, incompatible or unexpected files fail closed. The
+passing recovery evidence is pinned in
+`baselines/phase6h8b-ivf-pq-format-validation.json`. This format is not connected
+to serving readers or manifests yet.
+
+A compact deterministic builder now reproduces the two-stage 100k graph digest
+without retaining a second full-dimensional vector population. It trains coarse
+centroids and residual codebooks from bounded samples, streams assignment and
+encoding into packed identities and byte codes, and admits the projected
+million-vector construction below 512 MiB. This removes the construction-memory
+blocker but does not itself prove million-vector candidate work or latency.
 
 ## Current authorization boundary
 
-This document now authorizes a qualification-only checksummed IVF-PQ physical
-format, strict reader/recovery tests and one subsequent cold native ARM64
-million-vector stress run. It does not authorize serving integration, a
+This document now authorizes a bounded scale-oriented 100k IVF-PQ list/probe
+screen and, only after it identifies a hard-ledger-safe candidate, one cold
+native ARM64 million-vector stress run. It does not authorize serving integration, a
 production adaptive default, representative data, AMD64, cloud provisioning
 without separate approval, or destructive qualification.

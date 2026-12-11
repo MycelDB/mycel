@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress with a provisional IVF-PQ stress finalist — 96-byte residual PQ at `nprobe=160` passed every fixed 100k advancement gate and projects below the million-vector memory ceiling; format/recovery validation and one cold ARM64 million-vector run are next while serving, representative, AMD64 and operational qualification remain blocked
+Status: In progress with a format-validated IVF-PQ finalist — 96-byte residual PQ passed the fixed 100k gate, compact construction projects below 512 MiB, and `MYCLIVP1` recovery checks pass; a bounded scale-oriented list/probe screen now precedes one cold ARM64 million-vector run
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -160,7 +160,10 @@ approval-bound.
   `0.988 / 0.992 / 0.987 / 1.000`, unfiltered p95 `12.148833 ms`, at most
   98,665 examined vectors, zero truncation and only `46,329,348` admitted bytes.
   Its million-vector projection is `147,129,348` bytes. Checksummed format and
-  recovery work are now authorized before one cold ARM64 million-vector run.
+  recovery work passed. Because the 256-list finalist examines almost the whole
+  100k population, a compact-build scale-oriented list/probe screen is required
+  before the million run to prove the hard 500,000-candidate ledger can remain
+  untruncated at ten times the population.
 
 ## Fixed implementation decisions
 
