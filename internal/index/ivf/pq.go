@@ -15,7 +15,12 @@ import (
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 )
 
+type pqRoutingMode string
+
 const (
+	pqRoutingMIPSAugmented pqRoutingMode = "MIPS_AUGMENTED_L2"
+	pqRoutingSphericalIP   pqRoutingMode = "SPHERICAL_INNER_PRODUCT"
+
 	pqCodewords             = 256
 	pqMinimumSubquantizers  = 8
 	pqMaximumSubquantizers  = 256
@@ -78,6 +83,7 @@ type pqBuildOptions struct {
 type pqGraph struct {
 	configuration        pqConfiguration
 	coarse               configuration
+	routingMode          pqRoutingMode
 	dimensions           int
 	navigationDimensions int
 	subvectorSize        int
@@ -148,6 +154,7 @@ func buildPQ(ctx context.Context, source *graph, configuration pqConfiguration, 
 	result := &pqGraph{
 		configuration:        configuration,
 		coarse:               source.configuration,
+		routingMode:          pqRoutingMIPSAugmented,
 		dimensions:           dimensions,
 		navigationDimensions: source.navigationDimensions,
 		subvectorSize:        subvectorSize,
@@ -339,7 +346,16 @@ func (graph *pqGraph) searchContext(ctx context.Context, query []float32, option
 	}
 	for list := 0; list < int(graph.coarse.Lists); list++ {
 		centroid := graph.centroids[list*graph.navigationDimensions : (list+1)*graph.navigationDimensions]
-		scratch.routes = append(scratch.routes, routeScore{list: uint32(list), score: routingScore(graph.coarse.Metric, scratch.transformed, centroid)})
+		score := 0.0
+		switch graph.routingMode {
+		case pqRoutingMIPSAugmented:
+			score = routingScore(graph.coarse.Metric, scratch.transformed, centroid)
+		case pqRoutingSphericalIP:
+			score = sphericalRoutingScore(query, centroid)
+		default:
+			return searchResult{}, errors.New("index search: unsupported IVF-PQ routing mode")
+		}
+		scratch.routes = append(scratch.routes, routeScore{list: uint32(list), score: score})
 	}
 	sort.Slice(scratch.routes, func(left, right int) bool {
 		return scratch.routes[left].score > scratch.routes[right].score || scratch.routes[left].score == scratch.routes[right].score && scratch.routes[left].list < scratch.routes[right].list
@@ -405,6 +421,20 @@ func (graph *pqGraph) searchContext(ctx context.Context, query []float32, option
 	return searchResult{Candidates: candidates, Examined: budget.examined, UniqueNodes: budget.examined, Truncated: truncated}, nil
 }
 
+func sphericalRoutingScore(query, centroid []float32) float64 {
+	dotProduct := 0.0
+	centroidNorm := 0.0
+	for index, component := range query {
+		centroidComponent := float64(centroid[index])
+		dotProduct = math.FMA(float64(component), centroidComponent, dotProduct)
+		centroidNorm = math.FMA(centroidComponent, centroidComponent, centroidNorm)
+	}
+	if centroidNorm == 0 {
+		return math.Inf(-1)
+	}
+	return dotProduct / math.Sqrt(centroidNorm)
+}
+
 func (graph *pqGraph) populatePQTables(query []float32, destination []float64) {
 	for subquantizer := 0; subquantizer < int(graph.configuration.Subquantizers); subquantizer++ {
 		queryBase := subquantizer * graph.subvectorSize
@@ -428,6 +458,10 @@ func (graph *pqGraph) estimatedResidentBytes() uint64 {
 }
 
 func estimatePQResidentBytes(population int, coarse configuration, configuration pqConfiguration) (uint64, error) {
+	return estimatePQResidentBytesForRouting(population, coarse, configuration, pqRoutingMIPSAugmented)
+}
+
+func estimatePQResidentBytesForRouting(population int, coarse configuration, configuration pqConfiguration, routingMode pqRoutingMode) (uint64, error) {
 	if population <= 0 {
 		return 0, errors.New("index build: IVF-PQ population must be positive")
 	}
@@ -436,8 +470,10 @@ func estimatePQResidentBytes(population int, coarse configuration, configuration
 	}
 	result := uint64(population)*16 + uint64(coarse.Lists+1)*4
 	navigationDimensions := uint64(coarse.Dimensions)
-	if coarse.Metric == indexmodel.MetricInnerProduct {
+	if routingMode == pqRoutingMIPSAugmented {
 		navigationDimensions++
+	} else if routingMode != pqRoutingSphericalIP {
+		return 0, errors.New("index build: IVF-PQ routing mode is invalid")
 	}
 	result += uint64(coarse.Lists) * navigationDimensions * 4
 	result += uint64(configuration.Subquantizers) * pqCodewords * uint64(coarse.Dimensions/configuration.Subquantizers) * 4
@@ -468,6 +504,7 @@ func (graph *pqGraph) digest() string {
 	_, _ = hasher.Write(raw[:4])
 	binary.LittleEndian.PutUint32(raw[:4], graph.configuration.Subquantizers)
 	_, _ = hasher.Write(raw[:4])
+	_, _ = hasher.Write([]byte(graph.routingMode))
 	for _, offset := range graph.offsets {
 		binary.LittleEndian.PutUint32(raw[:4], offset)
 		_, _ = hasher.Write(raw[:4])

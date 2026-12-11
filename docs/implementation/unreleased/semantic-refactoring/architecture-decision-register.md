@@ -286,8 +286,10 @@ with 96 byte codes then passed every 100k advancement gate at `nprobe=160` and
 projects below the million-vector memory ceiling. `MYCLIVP1` checksummed
 format/recovery validation passes. A bounded scale-oriented list/probe screen is
 required before the cold million-vector run because the first 256-list finalist
-examines almost the entire 100k population; serving and representative
-qualification remain blocked.
+examines almost the entire 100k population. A 1,024-list augmented-L2 screen
+also failed, reaching only 0.977 minimum recall while examining 95.789% of the
+population. One deterministic spherical inner-product routing control is
+authorized; serving and representative qualification remain blocked.
 
 ## Approval and change control
 

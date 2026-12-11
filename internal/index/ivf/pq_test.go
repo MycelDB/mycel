@@ -63,7 +63,7 @@ func TestPQGraphIsDeterministicAndPinned(t *testing.T) {
 	if first.digest() != second.digest() {
 		t.Fatalf("deterministic PQ digest mismatch: %s != %s", first.digest(), second.digest())
 	}
-	const expected = "90af5361d572d2d46743a704f697624e16c1a37ee4cc6caf4b069995f7bdc2c5"
+	const expected = "0c90e003a1634fddd061054e064e0cadef330475c75c3fa1351651871fd43e38"
 	if first.digest() != expected {
 		t.Fatalf("PQ fixture digest = %s; want %s", first.digest(), expected)
 	}

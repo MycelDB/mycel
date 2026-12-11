@@ -28,6 +28,32 @@ func TestCompactPQBuilderMatchesTwoStageBuilder(t *testing.T) {
 	}
 }
 
+func TestCompactSphericalPQBuilderIsDeterministicAndSearchable(t *testing.T) {
+	const count, dimensions = 512, 24
+	ids := fixtureIDs(count)
+	vectors := make([][]float32, count)
+	for index := range vectors {
+		vectors[index] = fixtureVector(index, dimensions)
+	}
+	coarse := fixtureConfiguration(dimensions)
+	pq := pqConfiguration{Subquantizers: 8, TrainingSamples: 256, TrainingIterations: 3}
+	first, err := buildCompactPQSpherical(context.Background(), ids, vectors, coarse, pq, pqBuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := buildCompactPQSpherical(context.Background(), ids, vectors, coarse, pq, pqBuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.routingMode != pqRoutingSphericalIP || first.navigationDimensions != dimensions || first.digest() != second.digest() {
+		t.Fatalf("spherical compact graph mismatch: mode=%s nav=%d first=%s second=%s", first.routingMode, first.navigationDimensions, first.digest(), second.digest())
+	}
+	result, err := first.search(vectors[0], pqSearchOptions{Limit: 10, CandidateLimit: 32, NProbe: 8, MaximumCandidates: 10_000})
+	if err != nil || len(result.Candidates) != 10 || result.Truncated {
+		t.Fatalf("spherical search result=%+v error=%v", result, err)
+	}
+}
+
 func TestCompactPQMillionVectorAdmissionIsBounded(t *testing.T) {
 	coarse := defaultConfiguration(768, "INNER_PRODUCT")
 	pq := pqConfiguration{Subquantizers: 96, TrainingSamples: 4096, TrainingIterations: 4}

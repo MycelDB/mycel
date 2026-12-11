@@ -13,6 +13,14 @@ import (
 )
 
 func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, coarse configuration, pq pqConfiguration, options pqBuildOptions) (*pqGraph, error) {
+	return buildCompactPQWithRouting(ctx, ids, vectors, coarse, pq, pqRoutingMIPSAugmented, options)
+}
+
+func buildCompactPQSpherical(ctx context.Context, ids []uuid.UUID, vectors [][]float32, coarse configuration, pq pqConfiguration, options pqBuildOptions) (*pqGraph, error) {
+	return buildCompactPQWithRouting(ctx, ids, vectors, coarse, pq, pqRoutingSphericalIP, options)
+}
+
+func buildCompactPQWithRouting(ctx context.Context, ids []uuid.UUID, vectors [][]float32, coarse configuration, pq pqConfiguration, routingMode pqRoutingMode, options pqBuildOptions) (*pqGraph, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -26,7 +34,7 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 	if err := pq.validateShape(coarse.Dimensions, coarse.Metric, population); err != nil {
 		return nil, err
 	}
-	reserved, err := estimateCompactPQBuildReservedBytes(population, coarse, pq)
+	reserved, err := estimateCompactPQBuildReservedBytesForRouting(population, coarse, pq, routingMode)
 	if err != nil {
 		return nil, err
 	}
@@ -46,19 +54,26 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 	}
 
 	dimensions := int(coarse.Dimensions)
-	navigationDimensions := dimensions + 1
+	navigationDimensions := dimensions
 	maximumNormSquared := 0.0
-	for _, vector := range vectors {
-		if norm := squaredNorm(vector); norm > maximumNormSquared {
-			maximumNormSquared = norm
+	switch routingMode {
+	case pqRoutingMIPSAugmented:
+		navigationDimensions++
+		for _, vector := range vectors {
+			if norm := squaredNorm(vector); norm > maximumNormSquared {
+				maximumNormSquared = norm
+			}
 		}
+	case pqRoutingSphericalIP:
+	default:
+		return nil, errors.New("index build: unsupported compact IVF-PQ routing mode")
 	}
 	centroids := make([]float32, int(coarse.Lists)*navigationDimensions)
 	samples := compactTrainingSampleIndexes(coarse, ids)
 	transformed := make([]float64, navigationDimensions)
 	for list := 0; list < int(coarse.Lists); list++ {
 		index := samples[list*len(samples)/int(coarse.Lists)]
-		compactTransform(vectors[index], maximumNormSquared, transformed)
+		compactTransformForRouting(vectors[index], maximumNormSquared, routingMode, transformed)
 		writeCompactCentroid(centroids, navigationDimensions, list, transformed)
 	}
 	sums := make([]float64, len(centroids))
@@ -73,8 +88,8 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 					return nil, err
 				}
 			}
-			compactTransform(vectors[index], maximumNormSquared, transformed)
-			list := nearestCompactCentroid(transformed, centroids, navigationDimensions, int(coarse.Lists))
+			compactTransformForRouting(vectors[index], maximumNormSquared, routingMode, transformed)
+			list := nearestCompactCentroid(transformed, centroids, navigationDimensions, int(coarse.Lists), routingMode)
 			counts[list]++
 			base := list * navigationDimensions
 			for component, value := range transformed {
@@ -87,7 +102,7 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 		for list := 0; list < int(coarse.Lists); list++ {
 			if counts[list] == 0 {
 				index := samples[(iteration*int(coarse.Lists)+list)%len(samples)]
-				compactTransform(vectors[index], maximumNormSquared, transformed)
+				compactTransformForRouting(vectors[index], maximumNormSquared, routingMode, transformed)
 				writeCompactCentroid(centroids, navigationDimensions, list, transformed)
 				continue
 			}
@@ -111,8 +126,8 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 				return nil, err
 			}
 		}
-		compactTransform(vector, maximumNormSquared, transformed)
-		list := nearestCompactCentroid(transformed, centroids, navigationDimensions, int(coarse.Lists))
+		compactTransformForRouting(vector, maximumNormSquared, routingMode, transformed)
+		list := nearestCompactCentroid(transformed, centroids, navigationDimensions, int(coarse.Lists), routingMode)
 		assignments[index] = uint16(list)
 		listCounts[list]++
 		if options.Progress != nil && ((index+1)%10_000 == 0 || index+1 == population) {
@@ -163,7 +178,7 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 	}
 
 	result := &pqGraph{
-		configuration: pq, coarse: coarse, dimensions: dimensions, navigationDimensions: navigationDimensions, subvectorSize: subvectorSize,
+		configuration: pq, coarse: coarse, routingMode: routingMode, dimensions: dimensions, navigationDimensions: navigationDimensions, subvectorSize: subvectorSize,
 		ids: packedIDs, offsets: offsets, centroids: centroids, codebooks: codebooks, codes: codes,
 	}
 	result.searchScratchPool.New = func() any {
@@ -176,17 +191,26 @@ func buildCompactPQ(ctx context.Context, ids []uuid.UUID, vectors [][]float32, c
 }
 
 func estimateCompactPQBuildReservedBytes(population int, coarse configuration, pq pqConfiguration) (uint64, error) {
+	return estimateCompactPQBuildReservedBytesForRouting(population, coarse, pq, pqRoutingMIPSAugmented)
+}
+
+func estimateCompactPQBuildReservedBytesForRouting(population int, coarse configuration, pq pqConfiguration, routingMode pqRoutingMode) (uint64, error) {
 	if err := coarse.validate(population); err != nil {
 		return 0, err
 	}
 	if err := pq.validateShape(coarse.Dimensions, coarse.Metric, population); err != nil {
 		return 0, err
 	}
-	resident, err := estimatePQResidentBytes(population, coarse, pq)
+	resident, err := estimatePQResidentBytesForRouting(population, coarse, pq, routingMode)
 	if err != nil {
 		return 0, err
 	}
-	navigationDimensions := uint64(coarse.Dimensions + 1)
+	navigationDimensions := uint64(coarse.Dimensions)
+	if routingMode == pqRoutingMIPSAugmented {
+		navigationDimensions++
+	} else if routingMode != pqRoutingSphericalIP {
+		return 0, errInvalidConfiguration
+	}
 	construction := uint64(population)*14 + uint64(coarse.TrainingSamples)*4 + uint64(coarse.Lists)*navigationDimensions*8 + uint64(coarse.Lists)*8
 	construction += pqCodewords*uint64(coarse.Dimensions/pq.Subquantizers)*8 + pqCodewords*4 + uint64(coarse.Dimensions/pq.Subquantizers)*4
 	if resident > math.MaxUint64-construction-feasibilityWorkspaceBytes {
@@ -220,15 +244,17 @@ func compactTrainingSampleIndexes(configuration configuration, ids []uuid.UUID) 
 	return order[:int(configuration.TrainingSamples)]
 }
 
-func compactTransform(vector []float32, maximumNormSquared float64, destination []float64) {
+func compactTransformForRouting(vector []float32, maximumNormSquared float64, routingMode pqRoutingMode, destination []float64) {
 	for index, value := range vector {
 		destination[index] = float64(value)
 	}
-	delta := maximumNormSquared - squaredNorm(vector)
-	if delta < 0 && delta > -1e-9*math.Max(1, maximumNormSquared) {
-		delta = 0
+	if routingMode == pqRoutingMIPSAugmented {
+		delta := maximumNormSquared - squaredNorm(vector)
+		if delta < 0 && delta > -1e-9*math.Max(1, maximumNormSquared) {
+			delta = 0
+		}
+		destination[len(vector)] = math.Sqrt(math.Max(0, delta))
 	}
-	destination[len(vector)] = math.Sqrt(math.Max(0, delta))
 }
 
 func writeCompactCentroid(centroids []float32, navigationDimensions, list int, value []float64) {
@@ -238,17 +264,34 @@ func writeCompactCentroid(centroids []float32, navigationDimensions, list int, v
 	}
 }
 
-func nearestCompactCentroid(vector []float64, centroids []float32, navigationDimensions, lists int) int {
+func nearestCompactCentroid(vector []float64, centroids []float32, navigationDimensions, lists int, routingMode pqRoutingMode) int {
 	best := 0
-	bestScore := routingScore(indexmodel.MetricInnerProduct, vector, centroids[:navigationDimensions])
+	bestScore := compactCentroidScore(vector, centroids[:navigationDimensions], routingMode)
 	for list := 1; list < lists; list++ {
 		base := list * navigationDimensions
-		score := routingScore(indexmodel.MetricInnerProduct, vector, centroids[base:base+navigationDimensions])
+		score := compactCentroidScore(vector, centroids[base:base+navigationDimensions], routingMode)
 		if score > bestScore || score == bestScore && list < best {
 			best, bestScore = list, score
 		}
 	}
 	return best
+}
+
+func compactCentroidScore(vector []float64, centroid []float32, routingMode pqRoutingMode) float64 {
+	if routingMode == pqRoutingMIPSAugmented {
+		return routingScore(indexmodel.MetricInnerProduct, vector, centroid)
+	}
+	dotProduct := 0.0
+	centroidNorm := 0.0
+	for index, component := range vector {
+		centroidComponent := float64(centroid[index])
+		dotProduct = math.FMA(component, centroidComponent, dotProduct)
+		centroidNorm = math.FMA(centroidComponent, centroidComponent, centroidNorm)
+	}
+	if centroidNorm == 0 {
+		return math.Inf(-1)
+	}
+	return dotProduct / math.Sqrt(centroidNorm)
 }
 
 func trainCompactPQSubquantizer(ctx context.Context, vectors [][]float32, assignments []uint16, desiredSource []uint32, centroids []float32, navigationDimensions int, trainingDestinations []int, subquantizer, subvectorSize int, configuration pqConfiguration, codebooks []float32) error {

@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: IVF-PQ format validation complete — the 96-byte residual-PQ candidate passed the 100k gate and `MYCLIVP1` recovery checks; a compact-build scale screen must now select a candidate-work-safe list configuration before one cold million-vector ARM64 qualification
+Status: spherical IVF-PQ scale control authorized — the 256-list candidate passed 100k and `MYCLIVP1`, but a 1,024-list augmented-L2 screen still needed 95.789% of the population without reaching 0.98 recall; one deterministic spherical inner-product routing control is next before accepting or rejecting million-vector feasibility
 
 Prepared: 2026-12-11
 
@@ -205,10 +205,14 @@ Go SDK → Rust SDK → Console → Mycel Lab.
 8. **Complete and passed:** define and validate the checksummed `MYCLIVP1`
    companion format, aggregate binding and fail-closed recovery contract without
    serving integration.
-9. Run one bounded 100k scale-oriented list/probe screen using the compact
-   builder so the million-vector candidate is projected below the hard 500,000
-   candidate ledger, not merely below the memory ceiling.
-10. Run one cold native ARM64 million-vector stress qualification before
+9. **Augmented-L2 scale screen complete and failed:** 1,024 lists at
+   `nprobe=512` reached only `0.964 / 0.971 / 0.977 / 1.000` recall while
+   examining up to 95,789 of 100,000 vectors. This cannot satisfy the
+   million-vector hard ledger by linear projection.
+10. Run one deterministic spherical inner-product coarse-routing control with
+    compact residual PQ. If it cannot pass recall while examining below half of
+    the 100k population, reject IVF-PQ million-vector feasibility.
+11. Only if that control passes, run one cold native ARM64 million-vector stress qualification before
     representative, repeated ARM64, AMD64 or destructive operational
     qualification.
 
@@ -311,6 +315,14 @@ centroids and residual codebooks from bounded samples, streams assignment and
 encoding into packed identities and byte codes, and admits the projected
 million-vector construction below 512 MiB. This removes the construction-memory
 blocker but does not itself prove million-vector candidate work or latency.
+
+The first compact scale screen is pinned in
+`baselines/phase6h8b-ivf-pq-1024-list-scale-screen-arm64.json`. Increasing the
+augmented-L2 coarse vocabulary from 256 to 1,024 lists did not create usable
+routing selectivity: at 512 probes it still scanned 95.789% of the population
+and missed recall. A final bounded control therefore uses deterministic
+spherical inner-product assignment/routing while retaining residual-PQ codes,
+authoritative Float32 reranking, security filtering and every existing gate.
 
 ## Current authorization boundary
 

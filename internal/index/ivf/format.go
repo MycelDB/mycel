@@ -58,6 +58,9 @@ func writePQFile(ctx context.Context, path string, graph *pqGraph, binding [32]b
 	if err := validatePQGraph(graph); err != nil {
 		return err
 	}
+	if graph.routingMode != pqRoutingMIPSAugmented {
+		return errPQFormatIncompatible
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -294,6 +297,7 @@ func unmarshalPQArtifact(raw []byte, expectedBinding [32]byte) (*pqGraph, error)
 	graph := &pqGraph{
 		configuration: pqConfiguration{Subquantizers: header.subquantizers, TrainingSamples: header.pqTrainingSamples, TrainingIterations: header.pqTrainingIterations},
 		coarse:        configuration{Dimensions: header.dimensions, Metric: indexmodel.MetricInnerProduct, Lists: header.lists, TrainingSamples: header.coarseTrainingSamples, TrainingIterations: header.coarseTrainingIterations},
+		routingMode:   pqRoutingMIPSAugmented,
 		dimensions:    int(header.dimensions), navigationDimensions: int(header.navigationDimensions), subvectorSize: int(header.dimensions / header.subquantizers),
 		ids: ids, offsets: offsets, centroids: centroids, codebooks: codebooks, codes: codes,
 	}
@@ -328,7 +332,11 @@ func validatePQFormatHeader(header pqFormatHeader, actualBytes uint64) error {
 }
 
 func validatePQGraph(graph *pqGraph) error {
-	if graph == nil || graph.coarse.Metric != indexmodel.MetricInnerProduct || graph.dimensions != int(graph.coarse.Dimensions) || graph.navigationDimensions != graph.dimensions+1 || graph.subvectorSize != graph.dimensions/int(graph.configuration.Subquantizers) {
+	if graph == nil {
+		return errPQFormatCorrupt
+	}
+	validNavigationDimensions := graph.routingMode == pqRoutingMIPSAugmented && graph.navigationDimensions == graph.dimensions+1 || graph.routingMode == pqRoutingSphericalIP && graph.navigationDimensions == graph.dimensions
+	if graph.coarse.Metric != indexmodel.MetricInnerProduct || graph.dimensions != int(graph.coarse.Dimensions) || !validNavigationDimensions || graph.subvectorSize != graph.dimensions/int(graph.configuration.Subquantizers) {
 		return errPQFormatCorrupt
 	}
 	population := len(graph.ids)
