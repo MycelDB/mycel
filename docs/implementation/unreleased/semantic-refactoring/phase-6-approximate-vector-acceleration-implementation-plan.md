@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress with HNSW rejected for the stress contract — Tranches 6A through 6G and corrective tranches 6H.1 through 6H.7 are complete at their approved scope, but the native ARM64 million-vector finalist, progressive fan-out, compact packed-global candidates and final full-dimensional HNSW topology upper bounds all failed; an explicit ANN-family design review is now required while AMD64 and operational qualification remain blocked
+Status: In progress with graph ANN families rejected for the stress contract — HNSW and full-dimensional Vamana upper bounds failed the 100,000-vector advancement gate; a qualification-only IVF-Flat routing upper bound is next while serving integration, AMD64 and operational qualification remain blocked
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 

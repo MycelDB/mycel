@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: Final Vamana topology upper bound in progress — the first full-dimensional `R=64`, construction-`L=200` stress run missed recall and latency gates; one construction-`L=400` control remains authorized before the IVF-PQ comparator, with no serving integration or physical format selected
+Status: Vamana rejected; IVF routing upper bound authorized — full-dimensional `R=64` construction-`L=200` and `L=400` stress controls both missed the fixed advancement gate, so compressed Vamana is blocked and the qualification-only IVF-Flat routing control precedes any PQ work
 
 Prepared: 2026-12-11
 
@@ -8,7 +8,7 @@ Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refa
 
 Predecessor: [`phase-6h8-global-navigation-feasibility-plan.md`](phase-6h8-global-navigation-feasibility-plan.md)
 
-Evidence: [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json) and [`baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json`](baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json)
+Evidence: [`baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json`](baselines/phase6h8a-global-navigation-100k-stress-matrix-arm64.json), [`baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json`](baselines/phase6h8a-global-hnsw-topology-upper-bounds-arm64.json) and [`baselines/phase6h8b-vamana-100k-stress-upper-bounds-arm64.json`](baselines/phase6h8b-vamana-100k-stress-upper-bounds-arm64.json)
 
 ## Decision required
 
@@ -124,9 +124,12 @@ list access may be lower than a graph. The first controlled matrix must pin:
 - authoritative Float32 reranking of every surviving candidate.
 
 The random stress population has weak cluster locality and filtered recall may
-require probing many lists. IVF-PQ is rejected if reaching the recall gate
-requires candidate work or latency near the hard ceilings, even when its memory
-is lower.
+require probing many lists. The first IVF diagnostic therefore retains
+full-dimensional Float32 vectors inside lists and exact navigation scores. This
+is a routing-quality upper bound, not a memory candidate. PQ training is
+permitted only if this upper bound passes. IVF is rejected if reaching the
+recall gate requires candidate work or latency near the hard ceilings, even when
+projected PQ memory would be lower.
 
 ## Selection matrix
 
@@ -181,10 +184,15 @@ Go SDK → Rust SDK → Console → Mycel Lab.
    construction, search and source tests without storage or serving integration.
 3. **Initial upper bound complete and failed:** `R=64`, construction `L=200`,
    alpha `1.2` and two passes reached at best `0.924 / 0.883 / 0.843 / 1.000`
-   recall@10 at search effort 1,600, with `136.115083 ms` unfiltered p95.
-4. Run one final `R=64`, construction-`L=400` control after removing
-   qualification-runner search-workspace allocation from the measured hot path.
-5. If Vamana still fails, run the bounded IVF-PQ comparator; if both fail,
+   recall@10 at search effort 1,600.
+4. **Final Vamana upper bound complete and failed:** construction `L=400`
+   reached `0.938 / 0.910 / 0.875 / 1.000` at effort 1,600 with
+   `54.756416 ms` unfiltered p95. Effort 400 met the 25 ms latency gate but
+   reached only `0.574 / 0.484 / 0.390 / 1.000`. Compressed Vamana and further
+   graph sweeps are blocked.
+5. Run a deterministic full-dimensional IVF-Flat routing upper bound before PQ.
+   If exact navigation within probed lists cannot pass, PQ cannot repair routing
+   recall and the IVF family is rejected without codebook work. If IVF fails,
    return to architecture review rather than weakening gates.
 6. If one family passes, evaluate compact navigation and projected
    million-vector admission.
