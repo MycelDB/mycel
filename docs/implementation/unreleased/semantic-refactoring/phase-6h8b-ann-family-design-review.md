@@ -1,6 +1,6 @@
 # Phase 6H.8B ANN-family design review
 
-Status: IVF-PQ qualification authorized — deterministic IVF-Flat reached the 0.98 recall gate by `nprobe=192` with zero truncation and bounded candidates, but full-dimensional scans missed the 25 ms p95 gate; compact deterministic PQ is now authorized solely to test that measured latency defect
+Status: IVF-PQ is the provisional 100k stress finalist — residual PQ with 96 byte codes and `nprobe=160` passed every unchanged advancement gate; physical-format/recovery validation and then one cold million-vector ARM64 qualification are now authorized, while serving and representative runs remain blocked
 
 Prepared: 2026-12-11
 
@@ -196,13 +196,16 @@ Go SDK → Rust SDK → Console → Mycel Lab.
    `nprobe=192`, with zero truncation and at most 99,443 examined vectors, but
    p95 was `72.657041 / 70.226625 / 70.193625 / 0.074917 ms`. This proves
    routing quality while rejecting full-dimensional IVF-Flat advancement.
-6. Implement deterministic PQ or residual-PQ compact navigation over the same
-   routing contract and test whether it passes recall, latency, candidate and
-   memory gates. Stop and return to architecture review if it fails.
-7. If IVF-PQ passes, project million-vector admission.
-8. Only then define a checksummed companion format, aggregate binding, recovery
-   contract and opt-in retrieval integration.
-9. Run cold native ARM64 million-vector stress evidence before representative,
+6. **Complete and passed:** residual IVF-PQ with 96 subquantizers and candidate
+   limit 3,200 qualified at `nprobe=160`, `192` and `224`. The lowest qualified
+   effort reached recall@10 `0.988 / 0.992 / 0.987 / 1.000`, unfiltered p95
+   `12.148833 ms`, at most 98,665 examined vectors and zero truncation.
+7. **Complete and passed:** the million-vector resident graph plus admitted
+   workspace projects to `147,129,348` bytes, below 512 MiB.
+8. Define and validate a checksummed companion format, aggregate binding and
+   recovery contract without serving integration.
+9. Run one cold native ARM64 million-vector stress qualification before
+   representative,
    repeated ARM64, AMD64 or destructive operational qualification.
 
 ## Source checkpoint
@@ -262,7 +265,7 @@ candidate. The evidence now authorizes deterministic compact PQ qualification
 because routing quality and candidate work passed; it does not authorize a
 format, million-vector run or serving integration.
 
-The source-only IVF-PQ checkpoint now adds deterministic residual product
+The source-only IVF-PQ checkpoint adds deterministic residual product
 quantization over that exact coarse-routing contract:
 
 - 256 codewords per subquantizer, deterministic bounded-sample initialization,
@@ -279,9 +282,17 @@ quantization over that exact coarse-routing contract:
 - a controlled `nprobe` matrix recording coarse/PQ build time, recall, latency,
   candidate work, memory and deterministic result provenance.
 
+The passing evidence is pinned in
+`baselines/phase6h8b-ivf-pq-100k-stress-advancement-arm64.json`. `nprobe=160`
+is the provisional lowest-effort finalist; it is runtime qualification policy,
+not immutable logical-index structure. The immutable candidate structure is the
+256-list augmented-L2 coarse routing contract plus 96 residual-PQ byte codes,
+with authoritative Float32 reranking.
+
 ## Current authorization boundary
 
-This document authorizes source-only qualification work. It does not authorize
-a serving reader, physical-format selection, production adaptive default,
-representative run, cloud resource, million-vector run or destructive
-qualification.
+This document now authorizes a qualification-only checksummed IVF-PQ physical
+format, strict reader/recovery tests and one subsequent cold native ARM64
+million-vector stress run. It does not authorize serving integration, a
+production adaptive default, representative data, AMD64, cloud provisioning
+without separate approval, or destructive qualification.

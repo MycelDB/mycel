@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: In progress with IVF-PQ qualification authorized — HNSW and Vamana are rejected; IVF-Flat proved bounded routing recall but failed full-dimensional scan latency, so compact deterministic PQ is the only currently authorized source-only path while serving integration, million-vector, AMD64 and operational qualification remain blocked
+Status: In progress with a provisional IVF-PQ stress finalist — 96-byte residual PQ at `nprobe=160` passed every fixed 100k advancement gate and projects below the million-vector memory ceiling; format/recovery validation and one cold ARM64 million-vector run are next while serving, representative, AMD64 and operational qualification remain blocked
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -155,9 +155,12 @@ approval-bound.
   IVF qualification. Both Vamana controls failed. The subsequent IVF-Flat
   routing upper bound reached recall@10 `0.998 / 0.999 / 0.986 / 1.000` by
   `nprobe=192`, with zero truncation and 99,443 maximum examined vectors, but
-  full-dimensional p95 remained about 70–73 ms. IVF-Flat does not advance;
-  deterministic IVF-PQ is authorized only to determine whether compact list
-  scans can preserve that routing quality below the unchanged 25 ms gate.
+  full-dimensional p95 remained about 70–73 ms. IVF-Flat does not advance.
+  Deterministic residual IVF-PQ then passed at `nprobe=160` with recall@10
+  `0.988 / 0.992 / 0.987 / 1.000`, unfiltered p95 `12.148833 ms`, at most
+  98,665 examined vectors, zero truncation and only `46,329,348` admitted bytes.
+  Its million-vector projection is `147,129,348` bytes. Checksummed format and
+  recovery work are now authorized before one cold ARM64 million-vector run.
 
 ## Fixed implementation decisions
 

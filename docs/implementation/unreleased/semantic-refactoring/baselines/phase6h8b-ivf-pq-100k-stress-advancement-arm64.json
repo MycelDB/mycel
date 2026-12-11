@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-11T07:47:59Z",
+  "status": "IVF_PQ_100K_STRESS_ADVANCEMENT_PASSED",
+  "purpose": "Record the first ANN-family candidate to pass every fixed 100,000-vector stress advancement gate after HNSW and Vamana rejection.",
+  "authority": {
+    "technical_baseline": "2.1",
+    "architecture_gate": "ADR-SR-013",
+    "mycel_revision": "94c840bd4f88a2a4fed5a7e9432a95e627f21cc4",
+    "mycel_lab_revision": "e495a3bcb4d1c17ec84c57b3a4944ec5e1e58ddd",
+    "branches": {
+      "mycel": "refactor_semantic",
+      "mycel_lab": "refactor_semantic"
+    },
+    "source_clean": true
+  },
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "class": "STRESS",
+    "population": 100000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT",
+    "queries": 100,
+    "dataset_sha256": "b68ce6d28d9761ef0accb1a1967e1a467415ba83bdfe48354e3fc74ab6ff765b",
+    "ground_truth_sha256": "3481c0697ed24178bc649eb26c7bb1a09139ef40823fdc94243ad42f525ef549"
+  },
+  "configuration": {
+    "algorithm": "IVF_PQ",
+    "routing_mode": "MIPS_AUGMENTED_L2",
+    "encoding_mode": "RESIDUAL_PRODUCT_QUANTIZATION",
+    "lists": 256,
+    "coarse_training_samples": 16384,
+    "coarse_training_iterations": 8,
+    "subquantizers": 96,
+    "subvector_dimensions": 8,
+    "codewords_per_subquantizer": 256,
+    "bits_per_code": 8,
+    "pq_training_samples": 4096,
+    "pq_training_iterations": 4,
+    "nprobes": [128, 160, 192, 224],
+    "navigation_candidate_limit": 3200,
+    "candidate_budget": 500000,
+    "exact_filtered_candidate_threshold": 256
+  },
+  "build": {
+    "coarse_build_nanoseconds": 36656152750,
+    "pq_build_nanoseconds": 14975242625,
+    "build_total_allocated_bytes": 329663776,
+    "peak_heap_allocated_bytes": 721366168,
+    "peak_system_memory_bytes": 857809352,
+    "build_reserved_bytes": 356335272,
+    "coarse_graph_sha256": "d6e34fc9b1a0ff111f3a803d2743cae6206586e5a481398896dc475d4a029ae7",
+    "pq_graph_sha256": "ca026fc2f70050c41dc52958e696b13315e5f20e3f1f88fd06bae227203e91a1",
+    "result_sha256": "54ecd6dbc3699afc8555202c3546f52c68d61a38e8e49a88cf3ba291be23e6bc",
+    "minimum_list_population": 1,
+    "p50_list_population": 101,
+    "p95_list_population": 1544,
+    "maximum_list_population": 2313
+  },
+  "memory": {
+    "resident_graph_bytes": 12774916,
+    "centroid_bytes": 787456,
+    "codebook_bytes": 786432,
+    "code_bytes": 9600000,
+    "reserved_workspace_bytes": 33554432,
+    "admitted_working_bytes": 46329348,
+    "maximum_working_bytes": 536870912,
+    "projected_million_graph_bytes": 113574916,
+    "projected_million_working_bytes": 147129348,
+    "memory_admission_qualified": true,
+    "million_projection_qualified": true
+  },
+  "results": [
+    {
+      "nprobe": 128,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.959, "1000": 0.959, "100": 0.945, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 14173292, "1000": 6542209, "100": 1843083, "10": 76125},
+      "maximum_examined_per_search": 94805,
+      "maximum_authoritative_vectors_scored_per_search": 3200
+    },
+    {
+      "nprobe": 160,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.988, "1000": 0.992, "100": 0.987, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 12148833, "1000": 5847833, "100": 1772500, "10": 70542},
+      "maximum_examined_per_search": 98665,
+      "maximum_authoritative_vectors_scored_per_search": 3200
+    },
+    {
+      "nprobe": 192,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.995, "1000": 0.999, "100": 0.993, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 12301375, "1000": 5765376, "100": 1805458, "10": 69167},
+      "maximum_examined_per_search": 99443,
+      "maximum_authoritative_vectors_scored_per_search": 3200
+    },
+    {
+      "nprobe": 224,
+      "recall_at_10_by_selectivity_basis_points": {"10000": 0.997, "1000": 1.0, "100": 0.998, "10": 1.0},
+      "p95_nanoseconds_by_selectivity_basis_points": {"10000": 11921625, "1000": 5830500, "100": 1789876, "10": 68708},
+      "maximum_examined_per_search": 99815,
+      "maximum_authoritative_vectors_scored_per_search": 3200
+    }
+  ],
+  "gate_evaluation": {
+    "minimum_recall_at_10": 0.98,
+    "maximum_p95_nanoseconds": 25000000,
+    "maximum_candidates_and_scores_per_search": 250000,
+    "zero_truncation_required": true,
+    "qualified_nprobes": [160, 192, 224],
+    "selected_lowest_qualified_nprobe": 160,
+    "recall_passed": true,
+    "latency_passed": true,
+    "candidate_gate_passed": true,
+    "zero_truncation_passed": true,
+    "memory_passed": true,
+    "advancement_qualified": true
+  },
+  "decision": {
+    "provisional_qualification_finalist": "IVF_PQ_M96_NPROBE160_CANDIDATE3200",
+    "reason": "nprobe 160 is the lowest tested effort that passes recall@10 >= 0.98 at every selectivity while preserving zero truncation, p95 below 25 ms, fewer than 250,000 examined and scored vectors, and admitted memory below 512 MiB.",
+    "physical_format_and_recovery_work_authorized": true,
+    "million_vector_qualification_authorized_after_format_validation": true,
+    "serving_integration_authorized": false,
+    "production_default_authorized": false,
+    "representative_dataset_run_authorized": false,
+    "amd64_run_authorized": false,
+    "destructive_operational_qualification_authorized": false
+  },
+  "artifacts": {
+    "root": "mycel-lab/artifacts/phase6-contract/sr-ann-ivf-pq-001-20261211-074654.563257000",
+    "report_sha256": "db0381a3944dfeae37d393929b14bfeb9a7329164786578f8516865232cec4d5",
+    "controlled_log_sha256": "195c911968faf1263f197b704b175b703b9b297c8fe829a91b1549882e1e57b8",
+    "redaction_scan_sha256": "485df3b069c357fa4068279508e35020808f724739dc8c797e66e4cdfd9a2292",
+    "redaction_passed": true,
+    "bounded_output": true
+  }
+}
