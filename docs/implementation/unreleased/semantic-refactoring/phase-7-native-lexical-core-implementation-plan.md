@@ -104,6 +104,9 @@ serving branch.
   current lexical serving owner.
 - `internal/search/reference/testdata/retrieval_reference_v1.json` contains
   permanent BM25, BM25F, lexical matching, numerical and ordering fixtures.
+- `internal/search/reference/testdata/lexical_target_contract_v1.json` pins the
+  initial stable-field, field-restriction, keyword, phrase-boundary, repeated-
+  term, BM25F union-DF and corruption-classification target contracts.
 - The Phase 3 analyzer catalog already persists immutable index/search pipeline
   versions, dependencies, structural fingerprints, lifecycle and readiness.
 - The Phase 5 unified index catalog already models logical index versions,
@@ -452,7 +455,8 @@ The target format freeze must specify:
 
 ## Reference and test matrix
 
-Permanent exact fixtures cover:
+Permanent exact fixtures, beginning with
+`internal/search/reference/testdata/lexical_target_contract_v1.json`, cover:
 
 - standard, keyword, English, French and technical analysis;
 - Unicode normalization, empty tokens, long identifiers and offset boundaries;

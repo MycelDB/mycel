@@ -54,7 +54,7 @@ func (l indexBuildScopeLister) ListIndexBuildScopes(ctx context.Context) ([]inde
 }
 
 func newPhase5IndexServices(authority indexservice.Authority, embeddingTypes indexservice.EmbeddingTypeReader, populations indexservice.PrincipalPopulationSource, scopes indexservice.BuildScopeLister) (*phase5IndexServices, error) {
-	contracts, err := indexservice.NewCatalogVectorContractResolver(authority, embeddingTypes)
+	contracts, err := indexservice.NewCatalogContractResolver(authority, embeddingTypes)
 	if err != nil {
 		return nil, err
 	}

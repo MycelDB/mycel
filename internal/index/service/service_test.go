@@ -79,13 +79,20 @@ func (a *fakeAuthority) commit(value schemamodel.DomainSchema, expectedRevision 
 }
 
 type fakeContracts struct {
-	calls int
-	value VectorContract
+	calls        int
+	lexicalCalls int
+	value        VectorContract
+	lexicalValue LexicalContract
 }
 
 func (f *fakeContracts) ResolveVectorContract(_ context.Context, _ Scope, _ []string, _ string) (VectorContract, error) {
 	f.calls++
 	return f.value, nil
+}
+
+func (f *fakeContracts) ResolveLexicalContract(_ context.Context, _ Scope, _ []indexmodel.LexicalDocumentProjection) (LexicalContract, error) {
+	f.lexicalCalls++
+	return f.lexicalValue, nil
 }
 
 type fakePopulations struct {
@@ -129,6 +136,66 @@ func TestResolveVectorAlgorithmsDefaultsAndValidatesHNSW(t *testing.T) {
 	}
 	if _, _, err := resolveVectorAlgorithms([]indexmodel.Algorithm{indexmodel.AlgorithmFlat}, &indexmodel.HNSWConstructionConfiguration{}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("unpermitted HNSW error = %v", err)
+	}
+}
+
+func TestLexicalIndexVersionCatalogLifecycle(t *testing.T) {
+	ctx := context.Background()
+	domainID := uuid.New()
+	scope := Scope{SpaceID: "space-a", DomainID: domainID.String()}
+	authority := newFakeAuthority(domainID)
+	dependencyFingerprint, _ := indexmodel.RequestDigest("lexical-dependency")
+	entityTypeID := uuid.NewString()
+	sourceFieldID := uuid.NewString()
+	analyzerID := uuid.NewString()
+	analyzerVersionID := uuid.NewString()
+	contracts := &fakeContracts{lexicalValue: LexicalContract{Dependencies: []catalogmodel.ResolvedDependency{
+		{Identity: catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: entityTypeID, VersionID: sourceFieldID, SpaceID: scope.SpaceID, DomainID: scope.DomainID}, StructuralFingerprint: dependencyFingerprint, DependencyKind: "LEXICAL_SOURCE"},
+		{Identity: catalogmodel.ResourceIdentity{ResourceType: "analyzer_version", ResourceID: analyzerID, VersionID: analyzerVersionID, SpaceID: scope.SpaceID, DomainID: scope.DomainID}, StructuralFingerprint: dependencyFingerprint, DependencyKind: "LEXICAL_ANALYZER"},
+	}}}
+	policyFingerprint, _ := indexmodel.RequestDigest("policy")
+	populations := &fakePopulations{value: PopulationClassification{Class: indexmodel.SecurityPopulationHomogeneous, MembershipPolicyFingerprint: policyFingerprint, AuthorizationRevision: "opaque-auth-1"}}
+	module, err := New(authority, contracts, populations, &fakeReadiness{}, fixedClock{now: time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, _, err := module.CreateIndex(ctx, CreateIndexInput{Scope: scope, PrincipalID: "principal-a", Key: "lexical", DisplayName: "Lexical", Kind: indexmodel.KindLexical, IdempotencyKey: "create-lexical"})
+	if err != nil {
+		t.Fatalf("CreateIndex() error = %v", err)
+	}
+	fieldID := uuid.NewString()
+	result, err := module.CreateVersion(ctx, CreateVersionInput{
+		Scope: scope, PrincipalID: "principal-a", IndexID: created.ID, IndexETag: created.ETag, IdempotencyKey: "create-lexical-v1",
+		Membership: indexmodel.MembershipDefinition{
+			LexicalProjections: []indexmodel.LexicalDocumentProjection{
+				{
+					ProjectionID: uuid.NewString(), EntityKind: "node",
+					Fields: []indexmodel.LexicalFieldConfiguration{
+						{LexicalFieldID: fieldID, SourceFieldID: sourceFieldID, IndexAnalyzerVersionID: analyzerVersionID, SearchAnalyzerVersionID: analyzerVersionID, EmitPositions: true},
+					},
+				},
+			},
+		},
+		Partitioning:         indexmodel.PartitionDefinition{Mode: indexmodel.PartitionModeSingle, MissingValuePolicy: indexmodel.MissingPartitionValueReject},
+		LexicalConfiguration: &indexmodel.LexicalConfiguration{DefaultRanking: indexmodel.LexicalRankingConfiguration{Algorithm: indexmodel.LexicalRankingBM25}},
+	})
+	if err != nil {
+		t.Fatalf("CreateVersion() error = %v", err)
+	}
+	if contracts.calls != 0 || contracts.lexicalCalls != 1 {
+		t.Fatalf("vector/lexical contract calls = %d/%d", contracts.calls, contracts.lexicalCalls)
+	}
+	if result.Version.Kind != indexmodel.KindLexical || result.Version.LexicalConfiguration == nil || result.Version.LexicalConfiguration.DefaultRanking.K1 == nil || *result.Version.LexicalConfiguration.DefaultRanking.K1 != indexmodel.LexicalDefaultK1 {
+		t.Fatalf("CreateVersion() = %#v", result.Version)
+	}
+	if len(result.Version.VectorConfiguration.PermittedAlgorithms) != 0 || result.Version.VectorConfiguration.EmbeddingTypeID != "" {
+		t.Fatalf("lexical version retained vector configuration: %#v", result.Version.VectorConfiguration)
+	}
+	authority.mu.Lock()
+	usageCount := len(authority.current.Catalog.Usage)
+	authority.mu.Unlock()
+	if usageCount != 2 {
+		t.Fatalf("lexical dependency usage count = %d, want 2", usageCount)
 	}
 }
 

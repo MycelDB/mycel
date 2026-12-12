@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	"google.golang.org/grpc/codes"
@@ -70,6 +71,38 @@ func TestAdminIndexMapsHNSWConstructionWithoutClientFingerprints(t *testing.T) {
 	}
 	if len(manager.input.PermittedAlgorithms) != 2 || manager.input.HNSW == nil || manager.input.HNSW.MaximumConnections != maximumConnections || manager.input.HNSW.ConstructionEffort != constructionEffort {
 		t.Fatalf("mapped input = %+v", manager.input)
+	}
+}
+
+func TestAdminIndexMapsLexicalConfigurationAndProjection(t *testing.T) {
+	manager := &capturingIndexAPITestManager{}
+	service, err := NewAdminIndexService(manager, indexAPITestStore{}, &maintenanceTestSpaces{}, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fieldID := uuid.NewString()
+	b := 0.25
+	_, err = service.CreateIndexVersion(maintenanceTestContext(), &adminv1.CreateIndexVersionRequest{
+		Scope: maintenanceTestScope(),
+		Membership: &adminv1.IndexMembershipDefinition{LexicalProjections: []*adminv1.LexicalDocumentProjection{{
+			ProjectionId: uuid.NewString(), EntityKind: commonv1.EntityKind_ENTITY_KIND_NODE,
+			Fields: []*adminv1.LexicalFieldConfiguration{{LexicalFieldId: fieldID, SourceFieldId: uuid.NewString(), IndexAnalyzerVersionId: uuid.NewString(), SearchAnalyzerVersionId: uuid.NewString(), EmitPositions: true}},
+		}}},
+		Partitioning: &adminv1.IndexPartitionDefinition{Mode: adminv1.IndexPartitionMode_INDEX_PARTITION_MODE_SINGLE, MissingValuePolicy: adminv1.MissingPartitionValuePolicy_MISSING_PARTITION_VALUE_POLICY_REJECT},
+		LexicalConfiguration: &adminv1.LexicalIndexConfiguration{DefaultRanking: &commonv1.LexicalRankingConfiguration{
+			Algorithm: commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F,
+			Fields:    []*commonv1.LexicalFieldRanking{{LexicalFieldId: fieldID, Weight: 2, B: &b}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.input.LexicalConfiguration == nil || manager.input.LexicalConfiguration.DefaultRanking.Algorithm != indexmodel.LexicalRankingBM25F || len(manager.input.Membership.LexicalProjections) != 1 || manager.input.Membership.LexicalProjections[0].Fields[0].LexicalFieldID != fieldID {
+		t.Fatalf("mapped lexical input = %+v", manager.input)
+	}
+	projected := indexVersionToProto(indexmodel.Version{Kind: indexmodel.KindLexical, Membership: manager.input.Membership, LexicalConfiguration: manager.input.LexicalConfiguration})
+	if projected.GetVectorConfiguration() != nil || projected.GetLexicalConfiguration() == nil || projected.GetLexicalConfiguration().GetDefaultRanking().GetFields()[0].GetB() != b {
+		t.Fatalf("projected lexical version = %+v", projected)
 	}
 }
 

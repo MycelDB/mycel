@@ -114,6 +114,53 @@ func TestHNSWPhysicalPackageDoesNotDependOnAuthorities(t *testing.T) {
 	}
 }
 
+func TestLexicalTargetPackagesDoNotDependOnServingAdapters(t *testing.T) {
+	root := repositoryRoot(t)
+	packageRoots := []string{"analyzer", "document", "codec", "segment", "statistics", "ranking", "merge", "target"}
+	forbidden := []string{
+		modulePath + "/internal/daemon",
+		modulePath + "/internal/gen",
+		modulePath + "/internal/search/lexical/service",
+		modulePath + "/internal/search/lexical/storage",
+	}
+	for _, name := range packageRoots {
+		packageRoot := filepath.Join(root, "internal", "search", "lexical", name)
+		if _, err := os.Stat(packageRoot); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			t.Fatalf("inspect lexical target package %s: %v", name, err)
+		}
+		err := filepath.WalkDir(packageRoot, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if err != nil {
+				return fmt.Errorf("parse imports %s: %w", path, err)
+			}
+			for _, imported := range file.Imports {
+				value, err := strconv.Unquote(imported.Path.Value)
+				if err != nil {
+					return fmt.Errorf("decode import %s in %s: %w", imported.Path.Value, path, err)
+				}
+				for _, prefix := range forbidden {
+					if value == prefix || strings.HasPrefix(value, prefix+"/") {
+						relative, _ := filepath.Rel(root, path)
+						return fmt.Errorf("%s imports forbidden lexical serving adapter %s", filepath.ToSlash(relative), value)
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func collectSemanticImports(t *testing.T, root string) semanticImportInventory {
 	t.Helper()
 	edges := make(map[semanticImportEdge]struct{})

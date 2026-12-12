@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "stable_fields": {
+    "title": "11111111-1111-4111-8111-111111111111",
+    "body": "22222222-2222-4222-8222-222222222222",
+    "slug": "33333333-3333-4333-8333-333333333333"
+  },
+  "documents": [
+    {
+      "id": "d1",
+      "fields": {
+        "11111111-1111-4111-8111-111111111111": ["graph"],
+        "22222222-2222-4222-8222-222222222222": ["memory", "graph", "graph"],
+        "33333333-3333-4333-8333-333333333333": ["rfc-9110"]
+      }
+    },
+    {
+      "id": "d2",
+      "fields": {
+        "11111111-1111-4111-8111-111111111111": ["graph", "memory"],
+        "22222222-2222-4222-8222-222222222222": ["storage"],
+        "33333333-3333-4333-8333-333333333333": ["draft"]
+      }
+    },
+    {
+      "id": "d3",
+      "fields": {
+        "11111111-1111-4111-8111-111111111111": ["other"],
+        "22222222-2222-4222-8222-222222222222": ["graph"],
+        "33333333-3333-4333-8333-333333333333": ["archive"]
+      }
+    }
+  ],
+  "matching_cases": [
+    {
+      "name": "field_restriction",
+      "kind": "term",
+      "field_id": "11111111-1111-4111-8111-111111111111",
+      "values": ["graph"],
+      "expected_ids": ["d1", "d2"]
+    },
+    {
+      "name": "keyword_normalization",
+      "kind": "keyword",
+      "field_id": "33333333-3333-4333-8333-333333333333",
+      "values": ["rfc-9110"],
+      "expected_ids": ["d1"]
+    },
+    {
+      "name": "phrase_same_field",
+      "kind": "phrase",
+      "field_id": "11111111-1111-4111-8111-111111111111",
+      "values": ["graph", "memory"],
+      "expected_ids": ["d2"]
+    },
+    {
+      "name": "phrase_cannot_cross_fields",
+      "kind": "phrase",
+      "field_id": "11111111-1111-4111-8111-111111111111",
+      "values": ["graph", "memory"],
+      "forbidden_continuation_field_id": "22222222-2222-4222-8222-222222222222",
+      "expected_ids": ["d2"]
+    },
+    {
+      "name": "repeated_term_phrase",
+      "kind": "phrase",
+      "field_id": "22222222-2222-4222-8222-222222222222",
+      "values": ["graph", "graph"],
+      "expected_ids": ["d1"]
+    }
+  ],
+  "bm25f_union_df": {
+    "term": "graph",
+    "field_ids": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+    ],
+    "expected_document_ids": ["d1", "d2", "d3"],
+    "expected_document_frequency": 3,
+    "summed_field_document_frequency": 4
+  },
+  "repeated_terms": [
+    {
+      "document_id": "d1",
+      "field_id": "22222222-2222-4222-8222-222222222222",
+      "term": "graph",
+      "expected_term_frequency": 2
+    }
+  ],
+  "corruption_cases": [
+    {"name": "section_checksum_mismatch", "expected_classification": "corrupt"},
+    {"name": "missing_required_dictionary", "expected_classification": "corrupt"},
+    {"name": "unknown_required_section", "expected_classification": "incompatible"},
+    {"name": "truncated_section_directory", "expected_classification": "corrupt"}
+  ]
+}

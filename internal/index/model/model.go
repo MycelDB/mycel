@@ -4,6 +4,7 @@ import (
 	"time"
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 )
 
 type (
@@ -36,8 +37,9 @@ const (
 type Algorithm string
 
 const (
-	AlgorithmFlat Algorithm = "FLAT"
-	AlgorithmHNSW Algorithm = "HNSW"
+	AlgorithmFlat          Algorithm = "FLAT"
+	AlgorithmHNSW          Algorithm = "HNSW"
+	AlgorithmLexicalNative Algorithm = "LEXICAL_NATIVE"
 
 	HNSWMinimumMaximumConnections = uint32(4)
 	HNSWMaximumMaximumConnections = uint32(64)
@@ -106,7 +108,50 @@ const (
 )
 
 type MembershipDefinition struct {
-	EmbeddingDefinitionVersionIDs []string `json:"embedding_definition_version_ids"`
+	EmbeddingDefinitionVersionIDs []string                    `json:"embedding_definition_version_ids"`
+	LexicalProjections            []LexicalDocumentProjection `json:"lexical_projections,omitempty"`
+}
+
+type LexicalDocumentProjection struct {
+	ProjectionID string                      `json:"projection_id"`
+	EntityKind   derivedmodel.EntityKind     `json:"entity_kind"`
+	Fields       []LexicalFieldConfiguration `json:"fields"`
+}
+
+type LexicalFieldConfiguration struct {
+	LexicalFieldID          string `json:"lexical_field_id"`
+	SourceFieldID           string `json:"source_field_id"`
+	IndexAnalyzerVersionID  string `json:"index_analyzer_version_id"`
+	SearchAnalyzerVersionID string `json:"search_analyzer_version_id"`
+	EmitPositions           bool   `json:"emit_positions"`
+	EmitOffsets             bool   `json:"emit_offsets"`
+}
+
+type LexicalRankingAlgorithm string
+
+const (
+	LexicalRankingBM25  LexicalRankingAlgorithm = "BM25"
+	LexicalRankingBM25F LexicalRankingAlgorithm = "BM25F"
+
+	LexicalDefaultK1 = 1.2
+	LexicalDefaultB  = 0.75
+)
+
+type LexicalFieldRanking struct {
+	LexicalFieldID string   `json:"lexical_field_id"`
+	Weight         float64  `json:"weight"`
+	B              *float64 `json:"b,omitempty"`
+}
+
+type LexicalRankingConfiguration struct {
+	Algorithm LexicalRankingAlgorithm `json:"algorithm"`
+	K1        *float64                `json:"k1,omitempty"`
+	B         *float64                `json:"b,omitempty"`
+	Fields    []LexicalFieldRanking   `json:"fields,omitempty"`
+}
+
+type LexicalConfiguration struct {
+	DefaultRanking LexicalRankingConfiguration `json:"default_ranking"`
 }
 
 type PartitionDefinition struct {
@@ -163,6 +208,7 @@ type Version struct {
 	Membership            MembershipDefinition                `json:"membership"`
 	Partitioning          PartitionDefinition                 `json:"partitioning"`
 	VectorConfiguration   VectorConfiguration                 `json:"vector_configuration"`
+	LexicalConfiguration  *LexicalConfiguration               `json:"lexical_configuration,omitempty"`
 	SecurityPopulation    SecurityPopulationBinding           `json:"security_population"`
 	ResolvedDependencies  []catalogmodel.ResolvedDependency   `json:"resolved_dependencies,omitempty"`
 	StructuralFingerprint string                              `json:"structural_fingerprint"`

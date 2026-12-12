@@ -7,8 +7,11 @@ import (
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
+	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 )
 
 type fakeEmbeddingTypes struct {
@@ -19,7 +22,7 @@ func (f fakeEmbeddingTypes) GetEmbeddingType(context.Context, catalogmodel.Embed
 	return f.value, nil
 }
 
-func TestCatalogVectorContractResolverPinsDefinitionsAndType(t *testing.T) {
+func TestCatalogContractResolverPinsDefinitionsAndType(t *testing.T) {
 	domainID := uuid.New()
 	authority := newFakeAuthority(domainID)
 	typeID := uuid.NewString()
@@ -35,7 +38,7 @@ func TestCatalogVectorContractResolverPinsDefinitionsAndType(t *testing.T) {
 		ETag: "opaque", CreateRevision: 1, UpdateRevision: 1, CreateTime: time.Now().UTC(), UpdateTime: time.Now().UTC(),
 	}
 	authority.history[1] = cloneSchema(authority.current)
-	resolver, err := NewCatalogVectorContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{
+	resolver, err := NewCatalogContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{
 		ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "space-a", Dimensions: 4,
 		NumericalContract:     catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricInnerProduct, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true},
 		StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleDeprecated,
@@ -52,7 +55,7 @@ func TestCatalogVectorContractResolverPinsDefinitionsAndType(t *testing.T) {
 	}
 }
 
-func TestCatalogVectorContractResolverRejectsUnboundDefinition(t *testing.T) {
+func TestCatalogContractResolverRejectsUnboundDefinition(t *testing.T) {
 	domainID := uuid.New()
 	authority := newFakeAuthority(domainID)
 	typeID := uuid.NewString()
@@ -64,12 +67,53 @@ func TestCatalogVectorContractResolverRejectsUnboundDefinition(t *testing.T) {
 		StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady,
 	}
 	authority.history[1] = cloneSchema(authority.current)
-	resolver, err := NewCatalogVectorContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "space-a", StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive}})
+	resolver, err := NewCatalogContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "space-a", StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resolver.ResolveVectorContract(context.Background(), Scope{SpaceID: "space-a", DomainID: domainID.String()}, []string{string(versionID)}, typeID); err == nil {
 		t.Fatal("ResolveVectorContract() accepted an unbound definition version")
+	}
+}
+
+func TestCatalogContractResolverPinsLexicalFieldsAndAnalyzers(t *testing.T) {
+	domainID := uuid.New()
+	authority := newFakeAuthority(domainID)
+	fieldID := uuid.New()
+	entityTypeID := uuid.New()
+	analyzerID := analyzercatalog.ID(uuid.NewString())
+	analyzerVersionID := analyzercatalog.VersionID(uuid.NewString())
+	fingerprint, _ := populationDigestForTest("analyzer")
+	authority.current.NodeTypes = []schemamodel.NodeType{{
+		ID: entityTypeID, Name: "Document", Properties: []schemamodel.FieldSpec{{ID: fieldID, Name: "body", Type: schemamodel.FieldTypeString}},
+	}}
+	authority.current.Catalog.AnalyzerVersions[analyzerVersionID] = analyzercatalog.Version{
+		ID: analyzerVersionID, AnalyzerID: analyzerID, Version: 1, SpaceID: "space-a", DomainID: domainID.String(),
+		IndexPipeline: analyzercatalog.Pipeline{EmitPositions: true, EmitOffsets: true}, SearchPipeline: analyzercatalog.Pipeline{EmitPositions: true, EmitOffsets: true},
+		StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady,
+	}
+	authority.history[1] = cloneSchema(authority.current)
+	resolver, err := NewCatalogContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract, err := resolver.ResolveLexicalContract(context.Background(), Scope{SpaceID: "space-a", DomainID: domainID.String()}, []indexmodel.LexicalDocumentProjection{{
+		ProjectionID: uuid.NewString(), EntityKind: derivedmodel.EntityKindNode,
+		Fields: []indexmodel.LexicalFieldConfiguration{{LexicalFieldID: uuid.NewString(), SourceFieldID: fieldID.String(), IndexAnalyzerVersionID: string(analyzerVersionID), SearchAnalyzerVersionID: string(analyzerVersionID), EmitPositions: true, EmitOffsets: true}},
+	}})
+	if err != nil {
+		t.Fatalf("ResolveLexicalContract() error = %v", err)
+	}
+	if len(contract.Dependencies) != 2 || contract.Dependencies[0].Identity.ResourceType != "analyzer_version" || contract.Dependencies[1].Identity.ResourceType != "schema_field" || contract.Dependencies[1].Identity.ResourceID != entityTypeID.String() || contract.Dependencies[1].Identity.VersionID != fieldID.String() {
+		t.Fatalf("ResolveLexicalContract() dependencies = %#v", contract.Dependencies)
+	}
+
+	authority.current.NodeTypes[0].Properties[0].Type = schemamodel.FieldTypeInt
+	if _, err := resolver.ResolveLexicalContract(context.Background(), Scope{SpaceID: "space-a", DomainID: domainID.String()}, []indexmodel.LexicalDocumentProjection{{
+		ProjectionID: uuid.NewString(), EntityKind: derivedmodel.EntityKindNode,
+		Fields: []indexmodel.LexicalFieldConfiguration{{LexicalFieldID: uuid.NewString(), SourceFieldID: fieldID.String(), IndexAnalyzerVersionID: string(analyzerVersionID), SearchAnalyzerVersionID: string(analyzerVersionID)}},
+	}}); err == nil {
+		t.Fatal("ResolveLexicalContract() accepted a non-string source field")
 	}
 }
 

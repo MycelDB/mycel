@@ -249,6 +249,11 @@ func (w *BuildWorker) runScope(ctx context.Context, scope Scope) error {
 	}
 	var joined error
 	for _, version := range versions {
+		if version.Kind != indexmodel.KindVector {
+			// Phase 7 lexical generations are built by the isolated target lexical
+			// builder. The legacy vector worker must not consume their intents.
+			continue
+		}
 		if version.Lifecycle != indexmodel.VersionLifecyclePreparing && version.Lifecycle != indexmodel.VersionLifecycleActive {
 			continue
 		}
