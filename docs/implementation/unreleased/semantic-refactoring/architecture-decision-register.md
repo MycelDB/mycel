@@ -293,6 +293,33 @@ population. Deterministic spherical routing balanced lists but reached only
 rejected without a dominated million run. No ANN family is selected; a new
 explicit architecture review is required.
 
+## Phase 6 closure — no production ANN selection
+
+**Decision.** Close and defer the Phase 6 production ANN objective without
+selecting a family. Flat/exact is the only production-vetted vector path. HNSW
+remains readable and explicitly configurable for informed experimental use but
+has no production recall, latency, scale, recovery or upgrade guarantee. Vamana,
+IVF-Flat and IVF-PQ remain qualification-only and are not serving families.
+`AUTO` resolves to exact until a future family passes the unchanged gates.
+
+**Consequences.** No family registry, schema abstraction or capability machinery
+is added solely to label this status. Explicit family requests never silently
+fall back to another algorithm. Production adaptive defaults and benchmark-only
+crossovers remain disabled. Existing algorithm-tagged artifacts remain
+replica-local and rebuildable, while authoritative Float32 bytes, security
+checks, exact semantics and hard resource ceilings remain unchanged. A new
+architecture review is mandatory before any further ANN construction, routing,
+quantization, format or production-enablement work.
+
+**Sequencing.** Phase 7 may begin because its native lexical core depends on the
+completed Phase 0–5 transaction, catalog, projection and exact-retrieval
+foundations, not on a successful ANN selection. This closure does not claim the
+original Phase 6 production ANN exit gates passed.
+
+**Evidence.** See
+[`phase-6-closure-review.md`](phase-6-closure-review.md) and the HNSW, Vamana,
+IVF-Flat and IVF-PQ baseline artifacts referenced there.
+
 ## Approval and change control
 
 All thirteen ADRs are accepted through Technical Design Baseline 2.1. A change to

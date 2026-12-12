@@ -2,8 +2,15 @@
 
 ## Status
 
-Phase 0 is approved and Phase 1 is implementation-complete on the coordinated
-`refactor_semantic` branches. Phase 2 and later phases remain planned.
+Phases 0 through 5 are complete and approved on `develop`. Phase 6 implemented
+and qualified multiple approximate-vector families, but no family met the fixed
+production gates. The Phase 6 ANN objective is therefore closed and deferred:
+Flat/exact remains the only production-vetted vector path, HNSW remains explicit
+experimental opt-in, and Vamana plus IVF variants remain qualification-only.
+Further ANN work requires a new architecture review.
+
+Phase 7 is the active implementation phase on the coordinated
+`refactor_retrieval_phase7` branches. Phases 8 through 13 remain planned.
 
 Repositories:
 
@@ -57,8 +64,10 @@ contracts.
 
 ## Delivery rules
 
-1. Work only on `refactor_semantic`, based on each repository's `develop`
-   branch.
+1. Work on the coordinated branch for the active phase, based on each
+   repository's current `develop` branch. Phase 7 uses
+   `refactor_retrieval_phase7`; published phase branches are advanced only with
+   additive commits and are never rebased or rewritten.
 2. The contract order for every public tranche is:
    `mycel-api` -> generated daemon bindings -> daemon core and adapters -> Go
    SDK -> Rust SDK -> Mycel Console Tauri/UI -> Mycel Lab and cross-repository
@@ -1292,6 +1301,18 @@ retrieval.
 
 ## Phase 6 — Approximate vector acceleration
 
+### Closure status
+
+Closed without a production ANN selection. HNSW, Vamana, IVF-Flat and IVF-PQ
+were evaluated under the fixed quality, latency, candidate, memory, recovery and
+scale gates; none qualified for serving advancement. Flat/exact remains the only
+production-vetted family. `AUTO` resolves to exact unless a future
+architecture-reviewed ANN family qualifies. This closure authorizes Phase 7 but
+does not relax or waive any Phase 6 gate.
+
+See
+[`semantic-refactoring/phase-6-closure-review.md`](semantic-refactoring/phase-6-closure-review.md).
+
 ### Outcome
 
 Add replica-local HNSW acceleration and adaptive Flat/HNSW generations without
@@ -1351,6 +1372,9 @@ action. No authoritative migration.
 continues to use only authoritative precision and exact operators.
 
 ## Phase 7 — Native lexical core and physical format
+
+Status: active under
+[`semantic-refactoring/phase-7-native-lexical-core-implementation-plan.md`](semantic-refactoring/phase-7-native-lexical-core-implementation-plan.md).
 
 ### Outcome
 

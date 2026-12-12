@@ -1,6 +1,6 @@
 # Phase 6 approximate vector acceleration implementation plan
 
-Status: Blocked with no million-vector ANN finalist — HNSW and Vamana failed quality; IVF-PQ passed 100k and format checks but both augmented-L2 and spherical routing failed candidate-ledger-safe scale feasibility, so cold million-vector, serving and operational advancement require a new architecture review
+Status: Closed and deferred without a production ANN selection — HNSW and Vamana failed quality; IVF-PQ passed 100k and format checks but both augmented-L2 and spherical routing failed candidate-ledger-safe scale feasibility. Flat/exact remains the only production-vetted family, and any renewed ANN qualification requires a new architecture review
 
 Authority: [`docs/design/semantic-refactoring.md`](../../../design/semantic-refactoring.md), Technical Design Baseline 2.1, sections 7, 9, 10, 18, 19, 27, 31 and 32, plus ADR-SR-005/006/007/009/010/011/012
 
@@ -8,9 +8,13 @@ Corrective tranches: [`phase-6h-hnsw-quality-scale-implementation-plan.md`](phas
 
 ## Outcome and boundaries
 
-Phase 6 adds replica-local HNSW acceleration and adaptive Flat/HNSW physical
-generations without changing authoritative vector data, logical index identity,
-exact retrieval semantics or current-security finalization.
+Phase 6 implemented replica-local HNSW acceleration and adaptive Flat/HNSW
+physical generations without changing authoritative vector data, logical index
+identity, exact retrieval semantics or current-security finalization. The
+qualification program later evaluated Vamana, IVF-Flat and IVF-PQ, but no ANN
+family passed the complete fixed production gates. The production ANN objective
+is closed and deferred under
+[`phase-6-closure-review.md`](phase-6-closure-review.md).
 
 `APPROXIMATE` and `AUTO` become functional and explicitly evidenced. `EXACT`
 continues to score every eligible vector from authoritative little-endian
@@ -369,7 +373,10 @@ controlled warm-engine latency/memory/storage reports. Hard exit gates are:
   violation;
 - generated bindings show no drift and all source/image revisions are pinned.
 
-Phase 7 cannot begin until the Phase 6 exit review is approved.
+Phase 7 is authorized to begin under the Phase 6 closure review. This is a
+sequencing decision, not a Phase 6 gate waiver: no ANN family is production
+qualified, production adaptive defaults remain disabled, and further ANN work
+requires a new architecture review.
 
 ## Validation commands
 
