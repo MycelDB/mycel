@@ -236,7 +236,8 @@ Work:
 - extend deterministic reference fixtures for stable fields, field restriction,
   keyword, phrase boundaries, BM25F union DF, repeated terms and corruption;
 - record baseline allocations, bytes and latency for the legacy reference path
-  without making a production claim.
+  without making a production claim. Completed by
+  [`baselines/phase7a-legacy-lexical-development-arm64.json`](baselines/phase7a-legacy-lexical-development-arm64.json).
 
 Exit:
 

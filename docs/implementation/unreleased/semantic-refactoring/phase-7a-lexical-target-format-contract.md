@@ -179,3 +179,12 @@ generation and segment identities. Keys, plaintext source values and local paths
 never appear in manifests or diagnostics.
 
 Phase 7 does not delete, migrate or reinterpret files below `search/lexical/`.
+
+## Development reference baseline
+
+[`baselines/phase7a-legacy-lexical-development-arm64.json`](baselines/phase7a-legacy-lexical-development-arm64.json)
+records five allocation, byte and latency samples for the existing 10,000-document
+broad-term reference benchmark at source revision `af6498a3`. It is explicitly a
+development-only legacy-path baseline: it did not exercise `MYCLLEX1`, was not
+run on an isolated qualification host, changes no serving authority, and makes
+no production performance or Phase 7 target qualification claim.
