@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "runtime_version": "mycel-lexical-analyzer-runtime-v1",
+  "unicode_version": "15.0.0",
+  "analyzer_cases": [
+    {
+      "name": "standard_unicode_nfc",
+      "builtin": "standard",
+      "input": "Café 世界",
+      "expected": [
+        {"term": "café", "position": 0, "position_increment": 1, "start_byte": 0, "end_byte": 6, "original": false},
+        {"term": "世界", "position": 1, "position_increment": 1, "start_byte": 7, "end_byte": 13, "original": false}
+      ]
+    },
+    {
+      "name": "keyword_exact_normalization",
+      "builtin": "keyword",
+      "input": "RFC-9110 Draft",
+      "expected": [
+        {"term": "rfc-9110 draft", "position": 0, "position_increment": 1, "start_byte": 0, "end_byte": 14, "original": false}
+      ]
+    },
+    {
+      "name": "english_stop_and_stem",
+      "builtin": "english",
+      "input": "The runners running graphs",
+      "expected": [
+        {"term": "runner", "position": 1, "position_increment": 2, "start_byte": 4, "end_byte": 11, "original": false},
+        {"term": "run", "position": 2, "position_increment": 1, "start_byte": 12, "end_byte": 19, "original": false},
+        {"term": "graph", "position": 3, "position_increment": 1, "start_byte": 20, "end_byte": 26, "original": false}
+      ]
+    },
+    {
+      "name": "french_stop_and_stem",
+      "builtin": "french",
+      "input": "Les mémoires et organisations",
+      "expected": [
+        {"term": "mémoire", "position": 1, "position_increment": 2, "start_byte": 4, "end_byte": 13, "original": false},
+        {"term": "organis", "position": 3, "position_increment": 2, "start_byte": 17, "end_byte": 30, "original": false}
+      ]
+    },
+    {
+      "name": "technical_original_and_constituents",
+      "builtin": "technical",
+      "input": "MycelDB.HTTPServer_v2",
+      "expected": [
+        {"term": "myceldb.httpserver_v2", "position": 0, "position_increment": 1, "start_byte": 0, "end_byte": 21, "original": true},
+        {"term": "mycel", "position": 0, "position_increment": 0, "start_byte": 0, "end_byte": 5, "original": false},
+        {"term": "db", "position": 1, "position_increment": 1, "start_byte": 5, "end_byte": 7, "original": false},
+        {"term": "http", "position": 2, "position_increment": 1, "start_byte": 8, "end_byte": 12, "original": false},
+        {"term": "server", "position": 3, "position_increment": 1, "start_byte": 12, "end_byte": 18, "original": false},
+        {"term": "v2", "position": 4, "position_increment": 1, "start_byte": 19, "end_byte": 21, "original": false}
+      ]
+    }
+  ],
+  "logical_document": {
+    "space_id": "00000000-0000-4000-8000-000000000001",
+    "domain_id": "00000000-0000-4000-8000-000000000010",
+    "entity_type_id": "00000000-0000-4000-8000-000000000020",
+    "source_field_id": "00000000-0000-4000-8000-000000000030",
+    "analyzer_id": "00000000-0000-4000-8000-000000000040",
+    "analyzer_version_id": "00000000-0000-4000-8000-000000000041",
+    "index_version_id": "00000000-0000-4000-8000-000000000050",
+    "projection_id": "00000000-0000-4000-8000-000000000060",
+    "lexical_field_id": "00000000-0000-4000-8000-000000000070",
+    "owner_id": "00000000-0000-4000-8000-000000000080",
+    "source_revision": 9,
+    "field_revision": 7,
+    "source_value": "Graph Memory",
+    "expected_document_id": "e63c1430-d6ed-5ee9-82e1-f3bab4f9e048",
+    "expected_plan_fingerprint": "f1afd33e743774e55124bea8971fa48fa77b1b5fa48a88d3cf2acbc5faf388ba",
+    "expected_document_digest": "06dae3ccab22afef052c75c6efebb3d8ce45029bbf8ac7a5dfff8e4fdc507184"
+  }
+}

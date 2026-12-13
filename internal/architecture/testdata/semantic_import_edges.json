@@ -257,6 +257,12 @@
       "toZone": "graph"
     },
     {
+      "from": "internal/search/lexical/document",
+      "fromZone": "lexical",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
       "from": "internal/search/lexical/service",
       "fromZone": "lexical",
       "to": "internal/graph/change",

@@ -1,7 +1,8 @@
 # Phase 7 native lexical core and physical format implementation plan
 
 Status: Active; Phase 6 is closed and deferred without a production ANN
-selection, and Phase 7A inventory/contract work is authorized
+selection, Phases 7A–7C are implemented, and Phase 7D immutable target
+segments are next
 
 Branch: `refactor_retrieval_phase7` in `mycel-api`, `mycel`, `mycel-go-sdk`,
 `mycel-rust-sdk`, `mycel-console` and `mycel-lab`
@@ -22,6 +23,26 @@ Phase 7 ends with a deterministic, crash-safe, replica-local target lexical
 generation that can be built, reopened, validated, merged and compared against
 permanent exhaustive references offline and in bounded side-effect-free shadow
 runs. The current lexical engine remains the serving authority until Phase 8.
+
+## Implementation checkpoint
+
+- Phase 7A freezes target root `search/lexical-target/`, magic `MYCLLEX1`,
+  format version 1, section identities, checksums, limits, iterator semantics,
+  publication order and corruption/incompatibility classification in
+  [`phase-7a-lexical-target-format-contract.md`](phase-7a-lexical-target-format-contract.md)
+  and a machine-readable permanent fixture.
+- Phase 7B publishes the additive typed expression, ranking, lexical membership
+  and immutable index-version contracts across API, daemon, SDKs, Console and
+  Lab without a retrieval execution branch.
+- Phase 7C compiles immutable analyzer catalog versions into a deterministic
+  runtime for standard, keyword, English, French and technical pipelines. It
+  also builds UUID-identified logical documents from canonical stable fields or
+  the accepted permissive wildcard identity without using legacy `Content`,
+  `Props` or display paths. The exact runtime and logical-document contract is
+  recorded in
+  [`phase-7c-lexical-analyzer-document-contract.md`](phase-7c-lexical-analyzer-document-contract.md).
+- No target segment writer, serving reader, generation publication or lexical
+  retrieval cutover is enabled by these completed tranches.
 
 ## Non-goals
 
@@ -128,14 +149,7 @@ serving branch.
 
 ### Gaps
 
-- No typed public TERM/AND/OR/NOT/PHRASE/FIELD/KEYWORD expression contract exists.
-- No target lexical ranking or lexical index-version configuration exists.
-- Analyzer catalog versions are not executed by the legacy analyzer runtime.
-- Built-in standard, keyword, English, French and technical analyzers are not
-  implemented as one deterministic versioned pipeline runtime.
-- Logical documents use string paths and legacy graph fallbacks rather than
-  stable field/projection identities and explicit permissive wildcard identity.
-- The v1 format is directory-based and does not provide one independently
+- The v1 legacy serving format is directory-based and does not provide one independently
   addressable target segment with a section directory/footer, field-aware term
   keys, separate posting/position/offset streams, block headers, forward term
   inventories or coherent statistics.
@@ -563,7 +577,8 @@ Phase 7 closes only when:
 
 ## Immediate next action
 
-Phase 7A begins with an API/format gap audit against current `develop`, followed
-by the additive typed lexical configuration contract in `mycel-api`. No daemon
-serving behavior changes until that contract and the target format decisions are
-reviewed and validated.
+Begin Phase 7D against the frozen `MYCLLEX1` contract: implement the reference
+and production dictionaries/postings/position/offset codecs, strict iterators,
+and one checksummed immutable target segment. Keep the implementation below
+`search/lexical-target/` and disconnected from legacy serving and
+`RetrievalService`.

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "target_root": "search/lexical-target",
+  "magic": "MYCLLEX1",
+  "footer_magic": "MYCLLXF1",
+  "format_version": 1,
+  "byte_order": "LITTLE_ENDIAN",
+  "checksum_algorithm": "SHA-256",
+  "header_bytes": 64,
+  "footer_bytes": 64,
+  "directory_entry_bytes": 80,
+  "section_alignment": 8,
+  "posting_block_size": 128,
+  "limits": {
+    "maximum_segment_bytes": 2147483648,
+    "maximum_section_bytes": 1073741824,
+    "maximum_sections": 32,
+    "maximum_documents": 16777216,
+    "maximum_lexical_fields": 65536,
+    "maximum_fields_per_document": 4096,
+    "maximum_values_per_field": 65536,
+    "maximum_tokens_per_document": 1048576,
+    "maximum_normalized_term_bytes": 32768,
+    "maximum_postings": 100000000,
+    "maximum_positions": 250000000,
+    "maximum_positions_per_posting": 1048576,
+    "maximum_unsigned_varint_bytes": 10,
+    "maximum_source_value_bytes": 16777216,
+    "maximum_mutable_document_bytes": 67108864,
+    "maximum_mapped_segment_bytes": 536870912
+  },
+  "sections": [
+    {"id": 1, "name": "DOCUMENTS", "required": true},
+    {"id": 2, "name": "FIELDS", "required": true},
+    {"id": 3, "name": "DICTIONARY", "required": true},
+    {"id": 4, "name": "POSTINGS", "required": true},
+    {"id": 5, "name": "POSITIONS", "required": true},
+    {"id": 6, "name": "OFFSETS", "required": false},
+    {"id": 7, "name": "FORWARD_INVENTORY", "required": true},
+    {"id": 8, "name": "STATISTICS", "required": true}
+  ],
+  "iterator": {
+    "states": ["BEFORE_FIRST", "POSITIONED", "EXHAUSTED", "FAILED"],
+    "advance_is_monotonic": true,
+    "advance_at_or_beyond_target_is_noop": true,
+    "exhaustion_is_sticky": true,
+    "failure_is_sticky": true
+  },
+  "validation_order": [
+    "file-size-and-private-permissions",
+    "header-magic-version-and-reserved-bits",
+    "footer-bounds-and-whole-file-checksum",
+    "directory-bounds-order-and-non-overlap",
+    "required-and-unknown-section-rules",
+    "per-section-checksums",
+    "section-local-counts-varints-and-identities",
+    "aggregate-binding-and-statistics-compatibility"
+  ],
+  "publication": {
+    "private_temporary_file": true,
+    "fsync_file_before_validation": true,
+    "reopen_and_validate_before_rename": true,
+    "atomic_rename": true,
+    "fsync_directory_before_manifest": true,
+    "manifest_references_only_validated_files": true,
+    "partial_generation_eligible": false,
+    "legacy_root_mutated": false
+  },
+  "failure_classification": {
+    "unknown_format_version": "INCOMPATIBLE",
+    "unknown_required_section": "INCOMPATIBLE",
+    "aggregate_binding_mismatch": "INCOMPATIBLE",
+    "missing_required_section": "CORRUPT",
+    "checksum_mismatch": "CORRUPT",
+    "truncation_overlap_or_overflow": "CORRUPT"
+  }
+}

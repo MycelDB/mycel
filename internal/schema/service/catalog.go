@@ -17,6 +17,7 @@ import (
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	schemacompile "github.com/myceldb/mycel/internal/schema/compile"
 	schema "github.com/myceldb/mycel/internal/schema/model"
+	lexicalanalyzer "github.com/myceldb/mycel/internal/search/lexical/analyzer"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1135,59 +1136,10 @@ func validLifecycleTransition(current, target catalogmodel.Lifecycle) bool {
 }
 
 func validateAnalyzerPipeline(pipeline analyzercatalog.Pipeline, path string) error {
-	if pipeline.Tokenizer.Implementation == "" || pipeline.Tokenizer.Kind != analyzercatalog.ComponentTokenizer {
-		return status.Errorf(codes.InvalidArgument, "%s tokenizer is required", path)
-	}
-	if !supportedAnalyzerImplementation(pipeline.Tokenizer.Kind, pipeline.Tokenizer.Implementation) {
-		return status.Errorf(codes.InvalidArgument, "%s tokenizer implementation %q is unsupported", path, pipeline.Tokenizer.Implementation)
-	}
-	seen := map[string]bool{}
-	validate := func(component analyzercatalog.Component, expected analyzercatalog.ComponentKind, componentPath string) error {
-		if component.Kind != expected || strings.TrimSpace(component.Implementation) == "" {
-			return status.Errorf(codes.InvalidArgument, "%s has invalid component kind or implementation", componentPath)
-		}
-		if !supportedAnalyzerImplementation(component.Kind, component.Implementation) {
-			return status.Errorf(codes.InvalidArgument, "%s implementation %q is unsupported", componentPath, component.Implementation)
-		}
-		if component.ComponentID != "" {
-			if seen[component.ComponentID] {
-				return status.Errorf(codes.InvalidArgument, "%s component_id is duplicated", componentPath)
-			}
-			seen[component.ComponentID] = true
-		}
-		return nil
-	}
-	for index, component := range pipeline.CharacterFilters {
-		if err := validate(component, analyzercatalog.ComponentCharacterFilter, fmt.Sprintf("%s.character_filters[%d]", path, index)); err != nil {
-			return err
-		}
-	}
-	if err := validate(pipeline.Tokenizer, analyzercatalog.ComponentTokenizer, path+".tokenizer"); err != nil {
-		return err
-	}
-	for index, component := range pipeline.TokenFilters {
-		if err := validate(component, analyzercatalog.ComponentTokenFilter, fmt.Sprintf("%s.token_filters[%d]", path, index)); err != nil {
-			return err
-		}
-	}
-	if pipeline.EmitOffsets && strings.TrimSpace(pipeline.OffsetUnit) != "UTF8_BYTES" {
-		return status.Errorf(codes.InvalidArgument, "%s offset_unit must be UTF8_BYTES when offsets are enabled", path)
+	if err := lexicalanalyzer.ValidatePipeline(pipeline); err != nil {
+		return status.Errorf(codes.InvalidArgument, "%s is invalid: %v", path, err)
 	}
 	return nil
-}
-
-func supportedAnalyzerImplementation(kind analyzercatalog.ComponentKind, implementation string) bool {
-	implementation = strings.ToLower(strings.TrimSpace(implementation))
-	switch kind {
-	case analyzercatalog.ComponentCharacterFilter:
-		return implementation == "html_strip" || implementation == "mapping"
-	case analyzercatalog.ComponentTokenizer:
-		return implementation == "standard" || implementation == "keyword" || implementation == "technical"
-	case analyzercatalog.ComponentTokenFilter:
-		return implementation == "lowercase" || implementation == "stop" || implementation == "stemmer" || implementation == "asciifolding"
-	default:
-		return false
-	}
 }
 
 func normalizeAnalyzerComponentIDs(versionID analyzercatalog.VersionID, pipeline *analyzercatalog.Pipeline, prefix string) {

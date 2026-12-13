@@ -12,7 +12,9 @@ import (
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
+	lexicalanalyzer "github.com/myceldb/mycel/internal/search/lexical/analyzer"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
+	lexicaldocument "github.com/myceldb/mycel/internal/search/lexical/document"
 )
 
 type EmbeddingTypeReader interface {
@@ -127,25 +129,23 @@ func (r *CatalogContractResolver) ResolveLexicalContract(ctx context.Context, sc
 			return LexicalContract{}, fmt.Errorf("%w: lexical projection entity kind is required", ErrInvalidArgument)
 		}
 		for _, field := range projection.Fields {
-			entityTypeID, source, ok := lexicalSourceField(schema, projection.EntityKind, field.SourceFieldID)
-			if !ok {
-				return LexicalContract{}, fmt.Errorf("%w: lexical source field %s was not found", ErrNotFound, field.SourceFieldID)
-			}
-			if source.Type != schemamodel.FieldTypeString {
-				return LexicalContract{}, fmt.Errorf("%w: lexical source field %s must be a string", ErrInvalidArgument, field.SourceFieldID)
+			source, err := resolveLexicalSource(schema, projection.EntityKind, field.SourceFieldID)
+			if err != nil {
+				return LexicalContract{}, err
 			}
 			fingerprint, err := indexmodel.RequestDigest(struct {
 				EntityKind   derivedmodel.EntityKind `json:"entity_kind"`
-				EntityTypeID string                  `json:"entity_type_id"`
+				EntityTypeID string                  `json:"entity_type_id,omitempty"`
 				FieldID      string                  `json:"field_id"`
 				Type         schemamodel.FieldType   `json:"type"`
 				Repeated     bool                    `json:"repeated"`
-			}{projection.EntityKind, entityTypeID, source.ID.String(), source.Type, source.Repeated})
+				Wildcard     bool                    `json:"wildcard"`
+			}{projection.EntityKind, source.entityTypeID, field.SourceFieldID, source.field.Type, source.field.Repeated, source.wildcard})
 			if err != nil {
 				return LexicalContract{}, err
 			}
 			dependencies = appendUniqueDependency(dependencies, seenDependencies, catalogmodel.ResolvedDependency{
-				Identity:              catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: entityTypeID, VersionID: source.ID.String(), SpaceID: scope.SpaceID, DomainID: scope.DomainID},
+				Identity:              catalogmodel.ResourceIdentity{ResourceType: source.resourceType, ResourceID: source.resourceID, VersionID: source.versionID, SpaceID: scope.SpaceID, DomainID: scope.DomainID},
 				StructuralFingerprint: fingerprint, DependencyKind: "LEXICAL_SOURCE",
 			})
 			for _, binding := range []struct {
@@ -161,6 +161,9 @@ func (r *CatalogContractResolver) ResolveLexicalContract(ctx context.Context, sc
 				}
 				if version.SpaceID != scope.SpaceID || version.DomainID != scope.DomainID || version.Lifecycle != catalogmodel.LifecycleActive || version.Readiness != catalogmodel.ReadinessReady {
 					return LexicalContract{}, fmt.Errorf("%w: analyzer version is not active and ready in the index scope", ErrPreconditionChanged)
+				}
+				if _, err := lexicalanalyzer.CompileVersion(version); err != nil {
+					return LexicalContract{}, fmt.Errorf("%w: analyzer version %s is not executable: %v", ErrPreconditionChanged, version.ID, err)
 				}
 				pipeline := binding.pipeline(version)
 				if field.EmitPositions && !pipeline.EmitPositions {
@@ -187,6 +190,35 @@ func (r *CatalogContractResolver) ResolveLexicalContract(ctx context.Context, sc
 		return left.VersionID < right.VersionID
 	})
 	return LexicalContract{Dependencies: dependencies}, nil
+}
+
+type resolvedLexicalSource struct {
+	field        schemamodel.FieldSpec
+	entityTypeID string
+	resourceType string
+	resourceID   string
+	versionID    string
+	wildcard     bool
+}
+
+func resolveLexicalSource(schema schemamodel.DomainSchema, kind derivedmodel.EntityKind, fieldID string) (resolvedLexicalSource, error) {
+	if lexicaldocument.IsPermissiveWildcardFieldID(schema.DomainID.String(), kind, fieldID) {
+		if schema.Mode != schemamodel.SchemaModePermissive {
+			return resolvedLexicalSource{}, fmt.Errorf("%w: permissive lexical wildcard requires a permissive schema", ErrInvalidArgument)
+		}
+		return resolvedLexicalSource{
+			field:        schemamodel.FieldSpec{ID: uuid.MustParse(fieldID), Type: schemamodel.FieldTypeString, Repeated: true},
+			resourceType: "schema_permissive_wildcard", resourceID: strings.TrimSpace(fieldID), wildcard: true,
+		}, nil
+	}
+	entityTypeID, field, ok := lexicalSourceField(schema, kind, fieldID)
+	if !ok {
+		return resolvedLexicalSource{}, fmt.Errorf("%w: lexical source field %s was not found", ErrNotFound, fieldID)
+	}
+	if field.Type != schemamodel.FieldTypeString {
+		return resolvedLexicalSource{}, fmt.Errorf("%w: lexical source field %s must be a string", ErrInvalidArgument, fieldID)
+	}
+	return resolvedLexicalSource{field: field, entityTypeID: entityTypeID, resourceType: "schema_field", resourceID: entityTypeID, versionID: field.ID.String()}, nil
 }
 
 func lexicalSourceField(schema schemamodel.DomainSchema, kind derivedmodel.EntityKind, fieldID string) (string, schemamodel.FieldSpec, bool) {

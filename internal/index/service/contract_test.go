@@ -11,7 +11,9 @@ import (
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
+	lexicalanalyzer "github.com/myceldb/mycel/internal/search/lexical/analyzer"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
+	lexicaldocument "github.com/myceldb/mycel/internal/search/lexical/document"
 )
 
 type fakeEmbeddingTypes struct {
@@ -89,7 +91,7 @@ func TestCatalogContractResolverPinsLexicalFieldsAndAnalyzers(t *testing.T) {
 	}}
 	authority.current.Catalog.AnalyzerVersions[analyzerVersionID] = analyzercatalog.Version{
 		ID: analyzerVersionID, AnalyzerID: analyzerID, Version: 1, SpaceID: "space-a", DomainID: domainID.String(),
-		IndexPipeline: analyzercatalog.Pipeline{EmitPositions: true, EmitOffsets: true}, SearchPipeline: analyzercatalog.Pipeline{EmitPositions: true, EmitOffsets: true},
+		IndexPipeline: testLexicalPipeline(), SearchPipeline: testLexicalPipeline(),
 		StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady,
 	}
 	authority.history[1] = cloneSchema(authority.current)
@@ -114,6 +116,54 @@ func TestCatalogContractResolverPinsLexicalFieldsAndAnalyzers(t *testing.T) {
 		Fields: []indexmodel.LexicalFieldConfiguration{{LexicalFieldID: uuid.NewString(), SourceFieldID: fieldID.String(), IndexAnalyzerVersionID: string(analyzerVersionID), SearchAnalyzerVersionID: string(analyzerVersionID)}},
 	}}); err == nil {
 		t.Fatal("ResolveLexicalContract() accepted a non-string source field")
+	}
+}
+
+func TestCatalogContractResolverAcceptsOnlyTheStablePermissiveWildcard(t *testing.T) {
+	domainID := uuid.New()
+	authority := newFakeAuthority(domainID)
+	authority.current.Mode = schemamodel.SchemaModePermissive
+	analyzerID := analyzercatalog.ID(uuid.NewString())
+	analyzerVersionID := analyzercatalog.VersionID(uuid.NewString())
+	fingerprint, _ := populationDigestForTest("analyzer")
+	authority.current.Catalog.AnalyzerVersions[analyzerVersionID] = analyzercatalog.Version{
+		ID: analyzerVersionID, AnalyzerID: analyzerID, Version: 1, SpaceID: "space-a", DomainID: domainID.String(),
+		IndexPipeline: testLexicalPipeline(), SearchPipeline: testLexicalPipeline(), StructuralFingerprint: fingerprint,
+		Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady,
+	}
+	authority.history[1] = cloneSchema(authority.current)
+	resolver, err := NewCatalogContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wildcardID, err := lexicaldocument.PermissiveWildcardFieldID(domainID.String(), derivedmodel.EntityKindNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract, err := resolver.ResolveLexicalContract(context.Background(), Scope{SpaceID: "space-a", DomainID: domainID.String()}, []indexmodel.LexicalDocumentProjection{{
+		ProjectionID: uuid.NewString(), EntityKind: derivedmodel.EntityKindNode,
+		Fields: []indexmodel.LexicalFieldConfiguration{{LexicalFieldID: uuid.NewString(), SourceFieldID: wildcardID, IndexAnalyzerVersionID: string(analyzerVersionID), SearchAnalyzerVersionID: string(analyzerVersionID), EmitPositions: true, EmitOffsets: true}},
+	}})
+	if err != nil {
+		t.Fatalf("ResolveLexicalContract() wildcard error = %v", err)
+	}
+	if len(contract.Dependencies) != 2 || contract.Dependencies[1].Identity.ResourceType != "schema_permissive_wildcard" || contract.Dependencies[1].Identity.ResourceID != wildcardID {
+		t.Fatalf("wildcard dependencies = %#v", contract.Dependencies)
+	}
+	authority.current.Mode = schemamodel.SchemaModeStrict
+	if _, err := resolver.ResolveLexicalContract(context.Background(), Scope{SpaceID: "space-a", DomainID: domainID.String()}, []indexmodel.LexicalDocumentProjection{{
+		ProjectionID: uuid.NewString(), EntityKind: derivedmodel.EntityKindNode,
+		Fields: []indexmodel.LexicalFieldConfiguration{{LexicalFieldID: uuid.NewString(), SourceFieldID: wildcardID, IndexAnalyzerVersionID: string(analyzerVersionID), SearchAnalyzerVersionID: string(analyzerVersionID)}},
+	}}); err == nil {
+		t.Fatal("ResolveLexicalContract() accepted wildcard in strict mode")
+	}
+}
+
+func testLexicalPipeline() analyzercatalog.Pipeline {
+	return analyzercatalog.Pipeline{
+		Tokenizer:     analyzercatalog.Component{Kind: analyzercatalog.ComponentTokenizer, Implementation: "standard"},
+		TokenFilters:  []analyzercatalog.Component{{Kind: analyzercatalog.ComponentTokenFilter, Implementation: "lowercase"}},
+		EmitPositions: true, EmitOffsets: true, OffsetUnit: lexicalanalyzer.OffsetUnitUTF8Bytes,
 	}
 }
 
