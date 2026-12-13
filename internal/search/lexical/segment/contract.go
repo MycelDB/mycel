@@ -54,7 +54,7 @@ const (
 	SectionFlagRequired = uint16(1 << 0)
 )
 
-var RequiredSections = [...]SectionID{
+var requiredSections = [...]SectionID{
 	SectionDocuments,
 	SectionFields,
 	SectionDictionary,
@@ -64,7 +64,15 @@ var RequiredSections = [...]SectionID{
 	SectionStatistics,
 }
 
-var OptionalSections = [...]SectionID{SectionOffsets}
+var optionalSections = [...]SectionID{SectionOffsets}
+
+func RequiredSectionIDs() []SectionID {
+	return append([]SectionID(nil), requiredSections[:]...)
+}
+
+func OptionalSectionIDs() []SectionID {
+	return append([]SectionID(nil), optionalSections[:]...)
+}
 
 type IteratorState string
 

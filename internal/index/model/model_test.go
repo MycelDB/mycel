@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +98,30 @@ func TestLexicalVersionValidationAndCanonicalFingerprint(t *testing.T) {
 	if left != right {
 		t.Fatalf("lexical fingerprint is not canonical: %q != %q", left, right)
 	}
+	caseVariant := version
+	caseVariant.Membership.LexicalProjections = append([]LexicalDocumentProjection(nil), version.Membership.LexicalProjections...)
+	caseVariant.Membership.LexicalProjections[0].ProjectionID = strings.ToUpper(caseVariant.Membership.LexicalProjections[0].ProjectionID)
+	caseVariant.Membership.LexicalProjections[0].Fields = append([]LexicalFieldConfiguration(nil), version.Membership.LexicalProjections[0].Fields...)
+	for index := range caseVariant.Membership.LexicalProjections[0].Fields {
+		field := &caseVariant.Membership.LexicalProjections[0].Fields[index]
+		field.LexicalFieldID = strings.ToUpper(field.LexicalFieldID)
+		field.SourceFieldID = strings.ToUpper(field.SourceFieldID)
+		field.IndexAnalyzerVersionID = strings.ToUpper(field.IndexAnalyzerVersionID)
+		field.SearchAnalyzerVersionID = strings.ToUpper(field.SearchAnalyzerVersionID)
+	}
+	ranking := *version.LexicalConfiguration
+	ranking.DefaultRanking.Fields = append([]LexicalFieldRanking(nil), version.LexicalConfiguration.DefaultRanking.Fields...)
+	for index := range ranking.DefaultRanking.Fields {
+		ranking.DefaultRanking.Fields[index].LexicalFieldID = strings.ToUpper(ranking.DefaultRanking.Fields[index].LexicalFieldID)
+	}
+	caseVariant.LexicalConfiguration = &ranking
+	caseFingerprint, err := StructuralFingerprint(caseVariant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != caseFingerprint {
+		t.Fatalf("lexical UUID case changed the fingerprint: %q != %q", left, caseFingerprint)
+	}
 
 	invalid := validLexicalVersion(t)
 	invalid.VectorConfiguration.EmbeddingTypeID = uuid.NewString()
@@ -111,6 +136,13 @@ func TestLexicalVersionValidationAndCanonicalFingerprint(t *testing.T) {
 	invalid.ETag, _ = VersionETag(invalid)
 	if err := invalid.Validate(); err == nil {
 		t.Fatal("Validate() accepted duplicate BM25F field configuration")
+	}
+	invalid = validLexicalVersion(t)
+	invalid.Membership.LexicalProjections = append(invalid.Membership.LexicalProjections, invalid.Membership.LexicalProjections[0])
+	invalid.StructuralFingerprint, _ = StructuralFingerprint(invalid)
+	invalid.ETag, _ = VersionETag(invalid)
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted duplicate lexical projection identity")
 	}
 }
 

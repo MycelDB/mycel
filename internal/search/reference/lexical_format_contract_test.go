@@ -94,8 +94,13 @@ func TestLexicalTargetPhysicalFormatContract(t *testing.T) {
 			optional = append(optional, section.ID)
 		}
 	}
-	if !reflect.DeepEqual(required, lexicalsegment.RequiredSections[:]) || !reflect.DeepEqual(optional, lexicalsegment.OptionalSections[:]) {
+	if !reflect.DeepEqual(required, lexicalsegment.RequiredSectionIDs()) || !reflect.DeepEqual(optional, lexicalsegment.OptionalSectionIDs()) {
 		t.Fatalf("lexical target sections drifted: required=%v optional=%v", required, optional)
+	}
+	requiredCopy := lexicalsegment.RequiredSectionIDs()
+	requiredCopy[0] = lexicalsegment.SectionOffsets
+	if lexicalsegment.RequiredSectionIDs()[0] != lexicalsegment.SectionDocuments {
+		t.Fatal("lexical target section contract is externally mutable")
 	}
 	if !reflect.DeepEqual(fixture.Iterator.States, []lexicalsegment.IteratorState{lexicalsegment.IteratorBeforeFirst, lexicalsegment.IteratorPositioned, lexicalsegment.IteratorExhausted, lexicalsegment.IteratorFailed}) || !fixture.Iterator.AdvanceMonotonic || !fixture.Iterator.AdvanceAtTargetNoop || !fixture.Iterator.ExhaustionSticky || !fixture.Iterator.FailureSticky {
 		t.Fatal("lexical iterator contract drifted")

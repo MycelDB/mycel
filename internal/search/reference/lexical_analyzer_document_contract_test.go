@@ -17,6 +17,7 @@ import (
 	lexicalanalyzer "github.com/myceldb/mycel/internal/search/lexical/analyzer"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 	lexicaldocument "github.com/myceldb/mycel/internal/search/lexical/document"
+	lexicalsegment "github.com/myceldb/mycel/internal/search/lexical/segment"
 )
 
 func TestLexicalAnalyzerAndLogicalDocumentPermanentContract(t *testing.T) {
@@ -29,7 +30,15 @@ func TestLexicalAnalyzerAndLogicalDocumentPermanentContract(t *testing.T) {
 		SchemaVersion  int    `json:"schema_version"`
 		RuntimeVersion string `json:"runtime_version"`
 		UnicodeVersion string `json:"unicode_version"`
-		AnalyzerCases  []struct {
+		Limits         struct {
+			SourceValueBytes uint32 `json:"maximum_source_value_bytes"`
+			MappedRunes      int    `json:"maximum_mapped_runes"`
+			MappingChecks    int    `json:"maximum_mapping_comparisons"`
+			TermBytes        uint32 `json:"maximum_normalized_term_bytes"`
+			Tokens           uint32 `json:"maximum_tokens_per_document"`
+			StopWordBytes    int    `json:"maximum_stop_word_bytes"`
+		} `json:"limits"`
+		AnalyzerCases []struct {
 			Name     string                          `json:"name"`
 			Builtin  string                          `json:"builtin"`
 			Input    string                          `json:"input"`
@@ -59,6 +68,9 @@ func TestLexicalAnalyzerAndLogicalDocumentPermanentContract(t *testing.T) {
 	}
 	if fixture.SchemaVersion != 1 || fixture.RuntimeVersion != lexicalanalyzer.PipelineRuntimeVersion || fixture.UnicodeVersion != unicode.Version || len(fixture.AnalyzerCases) != 5 {
 		t.Fatalf("analyzer fixture identity drifted: runtime=%q unicode=%q", fixture.RuntimeVersion, fixture.UnicodeVersion)
+	}
+	if fixture.Limits.SourceValueBytes != lexicalsegment.MaximumSourceValueBytes || fixture.Limits.MappedRunes != lexicalanalyzer.MaximumAnalyzerMappedRunes || fixture.Limits.MappingChecks != lexicalanalyzer.MaximumAnalyzerMappingComparisons || fixture.Limits.TermBytes != lexicalsegment.MaximumNormalizedTermBytes || fixture.Limits.Tokens != lexicalsegment.MaximumTokensPerDocument || fixture.Limits.StopWordBytes != lexicalanalyzer.MaximumAnalyzerStopWordBytes {
+		t.Fatalf("analyzer admission limits drifted: %+v", fixture.Limits)
 	}
 	for _, contract := range fixture.AnalyzerCases {
 		t.Run(contract.Name, func(t *testing.T) {

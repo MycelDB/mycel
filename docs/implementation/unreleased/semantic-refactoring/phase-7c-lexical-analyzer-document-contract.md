@@ -25,9 +25,11 @@ index/search pipelines, Go Unicode table version and runtime contract identity.
 A Unicode table change therefore requires explicit compatibility review and a
 new target generation; it cannot silently reuse an older generation.
 
-Input must be valid UTF-8 and is limited to 16 MiB per invocation. Character
-filters run in declared order, then output is normalized to Unicode NFC, then
-the tokenizer and token filters run in declared order. Offsets always refer to
+Input must be valid UTF-8 and is limited to 16 MiB per invocation. The runtime
+also admits at most 524,288 mapped runes, rejecting source or character-filter
+expansion before unbounded allocation. Character filters run in declared order,
+then output is normalized to Unicode NFC, then the tokenizer and token filters
+run in declared order. Offsets always refer to
 byte ranges in the original UTF-8 source value. A normalized or mapped token
 may cover the complete original byte span that produced it.
 
@@ -47,8 +49,9 @@ Character filters:
 - `html_strip`: no parameters; removes bounded tag forms, decodes standard HTML
   entities and preserves original-source offset spans.
 - `mapping`: exactly one `mappings` string-list parameter. Entries use
-  `source=>replacement`; sources are unique and longest-match-first. At most
-  1,024 entries and 4,096 bytes per entry are admitted.
+  `source=>replacement`; sources are unique, bucketed by first rune and
+  longest-match-first. At most 1,024 entries, 4,096 bytes per entry and
+  4,194,304 rune comparisons per invocation are admitted.
 
 Tokenizers:
 
@@ -65,7 +68,7 @@ Token filters:
 
 - `lowercase`: deterministic Unicode lowercase conversion; no parameters.
 - `stop`: exactly one of `language` (`english` or `french`) or a bounded explicit
-  `words` string list.
+  `words` string list. Explicit words admit at most 1 MiB in aggregate.
 - `stemmer`: exactly one `language` (`english` or `french`). Runtime version one
   uses the checked-in conservative deterministic suffix rules; changing those
   rules requires a new runtime contract.

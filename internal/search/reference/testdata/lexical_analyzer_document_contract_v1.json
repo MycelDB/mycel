@@ -2,6 +2,14 @@
   "schema_version": 1,
   "runtime_version": "mycel-lexical-analyzer-runtime-v1",
   "unicode_version": "15.0.0",
+  "limits": {
+    "maximum_source_value_bytes": 16777216,
+    "maximum_mapped_runes": 524288,
+    "maximum_mapping_comparisons": 4194304,
+    "maximum_normalized_term_bytes": 32768,
+    "maximum_tokens_per_document": 1048576,
+    "maximum_stop_word_bytes": 1048576
+  },
   "analyzer_cases": [
     {
       "name": "standard_unicode_nfc",

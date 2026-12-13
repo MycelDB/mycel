@@ -22,10 +22,13 @@ const (
 	PipelineRuntimeVersion = "mycel-lexical-analyzer-runtime-v1"
 	OffsetUnitUTF8Bytes    = "UTF8_BYTES"
 
-	maximumCharacterFilters = 8
-	maximumTokenFilters     = 16
-	maximumMappings         = 1024
-	maximumMappingBytes     = 4096
+	maximumCharacterFilters           = 8
+	maximumTokenFilters               = 16
+	maximumMappings                   = 1024
+	maximumMappingBytes               = 4096
+	MaximumAnalyzerStopWordBytes      = 1 << 20
+	MaximumAnalyzerMappedRunes        = int(lexicalsegment.MaximumMutableDocumentBytes / 128)
+	MaximumAnalyzerMappingComparisons = 4 << 20
 )
 
 var ErrInvalidPipeline = errors.New("lexical analyzer: invalid pipeline")
@@ -57,7 +60,7 @@ type CompiledVersion struct {
 
 type compiledCharacterFilter struct {
 	implementation string
-	mappings       []mappingRule
+	mappings       map[rune][]mappingRule
 }
 
 type mappingRule struct {
@@ -246,27 +249,39 @@ func (p CompiledPipeline) Analyze(text string) ([]PipelineToken, error) {
 	if len(text) > int(lexicalsegment.MaximumSourceValueBytes) {
 		return nil, fmt.Errorf("%w: source text exceeds %d bytes", ErrInvalidPipeline, lexicalsegment.MaximumSourceValueBytes)
 	}
-	mapped := sourceRunes(text)
+	mapped, err := sourceRunes(text)
+	if err != nil {
+		return nil, err
+	}
 	for _, filter := range p.characterFilters {
 		switch filter.implementation {
 		case "html_strip":
-			mapped = stripHTML(mapped)
+			mapped, err = stripHTML(mapped)
 		case "mapping":
-			mapped = applyMappings(mapped, filter.mappings)
+			mapped, err = applyMappings(mapped, filter.mappings)
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	mapped = normalizeMappedNFC(mapped)
+	mapped, err = normalizeMappedNFC(mapped)
+	if err != nil {
+		return nil, err
+	}
 
 	var tokens []rawToken
 	switch p.tokenizer {
 	case "standard":
-		tokens = tokenizeStandard(mapped)
+		tokens, err = tokenizeStandard(mapped)
 	case "keyword":
-		tokens = tokenizeKeyword(mapped)
+		tokens, err = tokenizeKeyword(mapped)
 	case "technical":
-		tokens = tokenizeTechnical(mapped)
+		tokens, err = tokenizeTechnical(mapped)
 	default:
 		return nil, fmt.Errorf("%w: compiled tokenizer is unavailable", ErrInvalidPipeline)
+	}
+	if err != nil {
+		return nil, err
 	}
 	for _, filter := range p.tokenFilters {
 		switch filter.implementation {
@@ -287,16 +302,26 @@ func (p CompiledPipeline) Analyze(text string) ([]PipelineToken, error) {
 				tokens[index].term = stem(tokens[index].term, filter.language)
 			}
 		case "asciifolding":
-			filtered := make([]rawToken, 0, len(tokens)*2)
+			capacity := len(tokens)
+			if filter.preserveOriginal && capacity <= int(lexicalsegment.MaximumTokensPerDocument)/2 {
+				capacity *= 2
+			}
+			filtered := make([]rawToken, 0, capacity)
 			for _, token := range tokens {
 				folded := asciiFold(token.term)
 				if filter.preserveOriginal && folded != token.term {
+					if len(filtered)+2 > int(lexicalsegment.MaximumTokensPerDocument) {
+						return nil, fmt.Errorf("%w: token count exceeds %d", ErrInvalidPipeline, lexicalsegment.MaximumTokensPerDocument)
+					}
 					filtered = append(filtered, token)
 					copy := token
 					copy.term = folded
 					copy.original = false
 					filtered = append(filtered, copy)
 				} else {
+					if len(filtered) >= int(lexicalsegment.MaximumTokensPerDocument) {
+						return nil, fmt.Errorf("%w: token count exceeds %d", ErrInvalidPipeline, lexicalsegment.MaximumTokensPerDocument)
+					}
 					token.term = folded
 					filtered = append(filtered, token)
 				}
@@ -341,18 +366,22 @@ func (p CompiledPipeline) Analyze(text string) ([]PipelineToken, error) {
 	return out, nil
 }
 
-func sourceRunes(text string) []mappedRune {
-	out := make([]mappedRune, 0, utf8.RuneCountInString(text))
+func sourceRunes(text string) ([]mappedRune, error) {
+	runeCount := utf8.RuneCountInString(text)
+	if runeCount > MaximumAnalyzerMappedRunes {
+		return nil, fmt.Errorf("%w: source rune count exceeds %d", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+	}
+	out := make([]mappedRune, 0, runeCount)
 	for start, value := range text {
 		_, width := utf8.DecodeRuneInString(text[start:])
 		out = append(out, mappedRune{value: value, startByte: start, endByte: start + width})
 	}
-	return out
+	return out, nil
 }
 
-func normalizeMappedNFC(input []mappedRune) []mappedRune {
+func normalizeMappedNFC(input []mappedRune) ([]mappedRune, error) {
 	if len(input) == 0 {
-		return nil
+		return nil, nil
 	}
 	var builder strings.Builder
 	byteStarts := make([]int, len(input)+1)
@@ -380,16 +409,19 @@ func normalizeMappedNFC(input []mappedRune) []mappedRune {
 		sourceStart := input[first].startByte
 		sourceEnd := input[last-1].endByte
 		for len(normalized) > 0 {
+			if len(out) >= MaximumAnalyzerMappedRunes {
+				return nil, fmt.Errorf("%w: normalized rune count exceeds %d", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+			}
 			value, width := utf8.DecodeRune(normalized)
 			out = append(out, mappedRune{value: value, startByte: sourceStart, endByte: sourceEnd})
 			normalized = normalized[width:]
 		}
 		segmentStart = segmentEnd
 	}
-	return out
+	return out, nil
 }
 
-func stripHTML(input []mappedRune) []mappedRune {
+func stripHTML(input []mappedRune) ([]mappedRune, error) {
 	out := make([]mappedRune, 0, len(input))
 	for index := 0; index < len(input); {
 		if input[index].value == '<' {
@@ -398,10 +430,19 @@ func stripHTML(input []mappedRune) []mappedRune {
 				end++
 			}
 			if end < len(input) {
-				out = appendMappedSpace(out, input[index].startByte, input[end].endByte)
+				var err error
+				out, err = appendMappedSpace(out, input[index].startByte, input[end].endByte)
+				if err != nil {
+					return nil, err
+				}
 				index = end + 1
 				continue
 			}
+			if len(input)-index > MaximumAnalyzerMappedRunes-len(out) {
+				return nil, fmt.Errorf("%w: character-filter output exceeds %d runes", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+			}
+			out = append(out, input[index:]...)
+			return out, nil
 		}
 		if input[index].value == '&' {
 			end := index + 1
@@ -416,6 +457,9 @@ func stripHTML(input []mappedRune) []mappedRune {
 				decoded := html.UnescapeString(entity.String())
 				if decoded != entity.String() {
 					for _, value := range decoded {
+						if len(out) >= MaximumAnalyzerMappedRunes {
+							return nil, fmt.Errorf("%w: character-filter output exceeds %d runes", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+						}
 						out = append(out, mappedRune{value: value, startByte: input[index].startByte, endByte: input[end].endByte})
 					}
 					index = end + 1
@@ -423,29 +467,43 @@ func stripHTML(input []mappedRune) []mappedRune {
 				}
 			}
 		}
+		if len(out) >= MaximumAnalyzerMappedRunes {
+			return nil, fmt.Errorf("%w: character-filter output exceeds %d runes", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+		}
 		out = append(out, input[index])
 		index++
 	}
-	return out
+	return out, nil
 }
 
-func appendMappedSpace(out []mappedRune, start, end int) []mappedRune {
+func appendMappedSpace(out []mappedRune, start, end int) ([]mappedRune, error) {
 	if len(out) > 0 && unicode.IsSpace(out[len(out)-1].value) {
-		return out
+		return out, nil
 	}
-	return append(out, mappedRune{value: ' ', startByte: start, endByte: end})
+	if len(out) >= MaximumAnalyzerMappedRunes {
+		return nil, fmt.Errorf("%w: character-filter output exceeds %d runes", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+	}
+	return append(out, mappedRune{value: ' ', startByte: start, endByte: end}), nil
 }
 
-func applyMappings(input []mappedRune, mappings []mappingRule) []mappedRune {
+func applyMappings(input []mappedRune, mappings map[rune][]mappingRule) ([]mappedRune, error) {
 	out := make([]mappedRune, 0, len(input))
+	comparisons := 0
 	for index := 0; index < len(input); {
 		matched := false
-		for _, mapping := range mappings {
-			if !mappedRunesEqual(input, index, mapping.from) {
+		for _, mapping := range mappings[input[index].value] {
+			equal, err := mappedRunesEqual(input, index, mapping.from, &comparisons)
+			if err != nil {
+				return nil, err
+			}
+			if !equal {
 				continue
 			}
 			start := input[index].startByte
 			end := input[index+len(mapping.from)-1].endByte
+			if len(mapping.to) > MaximumAnalyzerMappedRunes-len(out) {
+				return nil, fmt.Errorf("%w: mapping output exceeds %d runes", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+			}
 			for _, value := range mapping.to {
 				out = append(out, mappedRune{value: value, startByte: start, endByte: end})
 			}
@@ -454,26 +512,33 @@ func applyMappings(input []mappedRune, mappings []mappingRule) []mappedRune {
 			break
 		}
 		if !matched {
+			if len(out) >= MaximumAnalyzerMappedRunes {
+				return nil, fmt.Errorf("%w: mapping output exceeds %d runes", ErrInvalidPipeline, MaximumAnalyzerMappedRunes)
+			}
 			out = append(out, input[index])
 			index++
 		}
 	}
-	return out
+	return out, nil
 }
 
-func mappedRunesEqual(input []mappedRune, start int, want []rune) bool {
+func mappedRunesEqual(input []mappedRune, start int, want []rune, comparisons *int) (bool, error) {
 	if len(want) == 0 || start+len(want) > len(input) {
-		return false
+		return false, nil
 	}
 	for index, value := range want {
+		(*comparisons)++
+		if *comparisons > MaximumAnalyzerMappingComparisons {
+			return false, fmt.Errorf("%w: mapping comparisons exceed %d", ErrInvalidPipeline, MaximumAnalyzerMappingComparisons)
+		}
 		if input[start+index].value != value {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
-func tokenizeStandard(input []mappedRune) []rawToken {
+func tokenizeStandard(input []mappedRune) ([]rawToken, error) {
 	var out []rawToken
 	position := uint32(0)
 	for index := 0; index < len(input); {
@@ -485,21 +550,32 @@ func tokenizeStandard(input []mappedRune) []rawToken {
 		for end < len(input) && isTokenRune(input[end].value) {
 			end++
 		}
-		out = append(out, makeRawToken(input[index:end], position, false))
+		token := makeRawToken(input[index:end], position, false)
+		if len(token.term) > int(lexicalsegment.MaximumNormalizedTermBytes) {
+			return nil, fmt.Errorf("%w: normalized term exceeds %d bytes", ErrInvalidPipeline, lexicalsegment.MaximumNormalizedTermBytes)
+		}
+		if len(out) >= int(lexicalsegment.MaximumTokensPerDocument) {
+			return nil, fmt.Errorf("%w: token count exceeds %d", ErrInvalidPipeline, lexicalsegment.MaximumTokensPerDocument)
+		}
+		out = append(out, token)
 		position++
 		index = end
 	}
-	return out
+	return out, nil
 }
 
-func tokenizeKeyword(input []mappedRune) []rawToken {
+func tokenizeKeyword(input []mappedRune) ([]rawToken, error) {
 	if len(input) == 0 {
-		return nil
+		return nil, nil
 	}
-	return []rawToken{makeRawToken(input, 0, false)}
+	token := makeRawToken(input, 0, false)
+	if len(token.term) > int(lexicalsegment.MaximumNormalizedTermBytes) {
+		return nil, fmt.Errorf("%w: normalized term exceeds %d bytes", ErrInvalidPipeline, lexicalsegment.MaximumNormalizedTermBytes)
+	}
+	return []rawToken{token}, nil
 }
 
-func tokenizeTechnical(input []mappedRune) []rawToken {
+func tokenizeTechnical(input []mappedRune) ([]rawToken, error) {
 	var out []rawToken
 	position := uint32(0)
 	for index := 0; index < len(input); {
@@ -523,10 +599,23 @@ func tokenizeTechnical(input []mappedRune) []rawToken {
 		span := input[index:end]
 		parts := technicalParts(span)
 		whole := makeRawToken(span, position, true)
+		if len(whole.term) > int(lexicalsegment.MaximumNormalizedTermBytes) {
+			return nil, fmt.Errorf("%w: normalized term exceeds %d bytes", ErrInvalidPipeline, lexicalsegment.MaximumNormalizedTermBytes)
+		}
+		if len(out) >= int(lexicalsegment.MaximumTokensPerDocument) {
+			return nil, fmt.Errorf("%w: token count exceeds %d", ErrInvalidPipeline, lexicalsegment.MaximumTokensPerDocument)
+		}
 		out = append(out, whole)
 		if len(parts) > 1 {
 			for partIndex, part := range parts {
-				out = append(out, makeRawToken(span[part[0]:part[1]], position+uint32(partIndex), false))
+				token := makeRawToken(span[part[0]:part[1]], position+uint32(partIndex), false)
+				if len(token.term) > int(lexicalsegment.MaximumNormalizedTermBytes) {
+					return nil, fmt.Errorf("%w: normalized term exceeds %d bytes", ErrInvalidPipeline, lexicalsegment.MaximumNormalizedTermBytes)
+				}
+				if len(out) >= int(lexicalsegment.MaximumTokensPerDocument) {
+					return nil, fmt.Errorf("%w: token count exceeds %d", ErrInvalidPipeline, lexicalsegment.MaximumTokensPerDocument)
+				}
+				out = append(out, token)
 			}
 			position += uint32(len(parts))
 		} else {
@@ -534,7 +623,7 @@ func tokenizeTechnical(input []mappedRune) []rawToken {
 		}
 		index = end
 	}
-	return out
+	return out, nil
 }
 
 func makeRawToken(values []mappedRune, position uint32, original bool) rawToken {
@@ -579,7 +668,7 @@ func isTechnicalRune(value rune) bool {
 	return isTokenRune(value) || strings.ContainsRune("._-/+#:@", value)
 }
 
-func compileMappings(parameters map[string]catalogmodel.ParameterValue) ([]mappingRule, error) {
+func compileMappings(parameters map[string]catalogmodel.ParameterValue) (map[rune][]mappingRule, error) {
 	if len(parameters) != 1 {
 		return nil, fmt.Errorf("%w: mapping requires only the mappings string-list parameter", ErrInvalidPipeline)
 	}
@@ -603,13 +692,21 @@ func compileMappings(parameters map[string]catalogmodel.ParameterValue) ([]mappi
 		seen[parts[0]] = struct{}{}
 		out = append(out, mappingRule{from: []rune(parts[0]), to: []rune(parts[1])})
 	}
-	sort.Slice(out, func(left, right int) bool {
-		if len(out[left].from) == len(out[right].from) {
-			return string(out[left].from) < string(out[right].from)
-		}
-		return len(out[left].from) > len(out[right].from)
-	})
-	return out, nil
+	buckets := make(map[rune][]mappingRule)
+	for _, mapping := range out {
+		buckets[mapping.from[0]] = append(buckets[mapping.from[0]], mapping)
+	}
+	for first := range buckets {
+		values := buckets[first]
+		sort.Slice(values, func(left, right int) bool {
+			if len(values[left].from) == len(values[right].from) {
+				return string(values[left].from) < string(values[right].from)
+			}
+			return len(values[left].from) > len(values[right].from)
+		})
+		buckets[first] = values
+	}
+	return buckets, nil
 }
 
 func compileStopWords(parameters map[string]catalogmodel.ParameterValue) (map[string]struct{}, error) {
@@ -632,10 +729,15 @@ func compileStopWords(parameters map[string]catalogmodel.ParameterValue) (map[st
 		return nil, fmt.Errorf("%w: stop words must be a non-empty bounded string list", ErrInvalidPipeline)
 	}
 	words := make([]string, 0, len(value.StringList))
+	totalBytes := 0
 	for _, word := range value.StringList {
 		word = norm.NFC.String(strings.TrimSpace(word))
 		if word == "" || len(word) > int(lexicalsegment.MaximumNormalizedTermBytes) {
 			return nil, fmt.Errorf("%w: stop word is empty or too large", ErrInvalidPipeline)
+		}
+		totalBytes += len(word)
+		if totalBytes > MaximumAnalyzerStopWordBytes {
+			return nil, fmt.Errorf("%w: stop words exceed %d admitted bytes", ErrInvalidPipeline, MaximumAnalyzerStopWordBytes)
 		}
 		words = append(words, word)
 	}

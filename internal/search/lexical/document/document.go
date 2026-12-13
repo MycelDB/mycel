@@ -114,8 +114,9 @@ func Compile(schema schemamodel.DomainSchema, version indexmodel.Version) (*Plan
 	if schema.DomainID == uuid.Nil || strings.TrimSpace(version.DomainID) != schema.DomainID.String() || version.Kind != indexmodel.KindLexical || len(version.Membership.LexicalProjections) == 0 {
 		return nil, fmt.Errorf("%w: lexical version and matching domain schema are required", ErrInvalidPlan)
 	}
-	if version.ID == "" {
-		return nil, fmt.Errorf("%w: index version identity is required", ErrInvalidPlan)
+	versionID, err := uuid.Parse(strings.TrimSpace(string(version.ID)))
+	if err != nil || versionID == uuid.Nil || strings.TrimSpace(version.SpaceID) == "" {
+		return nil, fmt.Errorf("%w: index version identity and space scope are required", ErrInvalidPlan)
 	}
 
 	sources, err := compileSourceFields(schema)
@@ -141,15 +142,33 @@ func Compile(schema schemamodel.DomainSchema, version indexmodel.Version) (*Plan
 	}
 
 	plan := &Plan{DomainID: schema.DomainID.String(), IndexVersionID: version.ID}
+	projectionIDs := make(map[string]struct{}, len(version.Membership.LexicalProjections))
 	lexicalFieldIDs := make(map[string]struct{})
 	for _, projection := range version.Membership.LexicalProjections {
-		if _, err := uuid.Parse(projection.ProjectionID); err != nil || (projection.EntityKind != derivedmodel.EntityKindNode && projection.EntityKind != derivedmodel.EntityKindEdge) || len(projection.Fields) == 0 {
+		projectionID, err := uuid.Parse(projection.ProjectionID)
+		if err != nil || projectionID == uuid.Nil || (projection.EntityKind != derivedmodel.EntityKindNode && projection.EntityKind != derivedmodel.EntityKindEdge) || len(projection.Fields) == 0 {
 			return nil, fmt.Errorf("%w: projection identity, entity kind and fields are required", ErrInvalidPlan)
 		}
+		if _, duplicate := projectionIDs[projection.ProjectionID]; duplicate {
+			return nil, fmt.Errorf("%w: projection_id %s is duplicated", ErrInvalidPlan, projection.ProjectionID)
+		}
+		projectionIDs[projection.ProjectionID] = struct{}{}
 		compiledProjection := compiledProjection{projectionID: projection.ProjectionID, entityKind: projection.EntityKind}
 		for _, field := range projection.Fields {
-			if _, err := uuid.Parse(field.LexicalFieldID); err != nil {
-				return nil, fmt.Errorf("%w: lexical_field_id must be a UUID", ErrInvalidPlan)
+			identities := []struct {
+				name  string
+				value string
+			}{
+				{"lexical_field_id", field.LexicalFieldID},
+				{"source_field_id", field.SourceFieldID},
+				{"index_analyzer_version_id", field.IndexAnalyzerVersionID},
+				{"search_analyzer_version_id", field.SearchAnalyzerVersionID},
+			}
+			for _, identity := range identities {
+				id, err := uuid.Parse(identity.value)
+				if err != nil || id == uuid.Nil {
+					return nil, fmt.Errorf("%w: %s must be a non-nil UUID", ErrInvalidPlan, identity.name)
+				}
 			}
 			if _, duplicate := lexicalFieldIDs[field.LexicalFieldID]; duplicate {
 				return nil, fmt.Errorf("%w: lexical_field_id %s is duplicated", ErrInvalidPlan, field.LexicalFieldID)
@@ -207,8 +226,9 @@ func (p *Plan) build(kind derivedmodel.EntityKind, ownerID, domainID string, sou
 	if p == nil || strings.TrimSpace(domainID) != p.DomainID || sourceRevision == 0 {
 		return nil, fmt.Errorf("%w: entity scope and source revision must match the plan", ErrInvalidDocument)
 	}
-	if _, err := uuid.Parse(ownerID); err != nil {
-		return nil, fmt.Errorf("%w: owner_id must be a UUID", ErrInvalidDocument)
+	owner, err := uuid.Parse(ownerID)
+	if err != nil || owner == uuid.Nil {
+		return nil, fmt.Errorf("%w: owner_id must be a non-nil UUID", ErrInvalidDocument)
 	}
 	out := make([]Document, 0, len(p.projections))
 	for _, projection := range p.projections {

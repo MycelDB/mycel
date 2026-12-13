@@ -235,11 +235,16 @@ func validateLexicalVersion(v Version) error {
 	if len(v.Membership.LexicalProjections) == 0 {
 		return fmt.Errorf("%w: lexical index membership is required", ErrInvalid)
 	}
+	projectionIDs := make(map[string]struct{}, len(v.Membership.LexicalProjections))
 	fieldIDs := make(map[string]struct{})
 	for _, projection := range v.Membership.LexicalProjections {
 		if !validUUID(projection.ProjectionID) {
 			return fmt.Errorf("%w: lexical projection id must be a UUID", ErrInvalid)
 		}
+		if _, exists := projectionIDs[projection.ProjectionID]; exists {
+			return fmt.Errorf("%w: duplicate lexical projection id %s", ErrInvalid, projection.ProjectionID)
+		}
+		projectionIDs[projection.ProjectionID] = struct{}{}
 		if projection.EntityKind != derivedmodel.EntityKindNode && projection.EntityKind != derivedmodel.EntityKindEdge {
 			return fmt.Errorf("%w: lexical projection entity kind is required", ErrInvalid)
 		}
@@ -587,13 +592,13 @@ func sortedUniqueStrings(values []string) []string {
 func normalizedLexicalProjections(values []LexicalDocumentProjection) []LexicalDocumentProjection {
 	out := make([]LexicalDocumentProjection, len(values))
 	for i, projection := range values {
-		projection.ProjectionID = strings.TrimSpace(projection.ProjectionID)
+		projection.ProjectionID = normalizedUUIDString(projection.ProjectionID)
 		projection.Fields = append([]LexicalFieldConfiguration(nil), projection.Fields...)
 		for j := range projection.Fields {
-			projection.Fields[j].LexicalFieldID = strings.TrimSpace(projection.Fields[j].LexicalFieldID)
-			projection.Fields[j].SourceFieldID = strings.TrimSpace(projection.Fields[j].SourceFieldID)
-			projection.Fields[j].IndexAnalyzerVersionID = strings.TrimSpace(projection.Fields[j].IndexAnalyzerVersionID)
-			projection.Fields[j].SearchAnalyzerVersionID = strings.TrimSpace(projection.Fields[j].SearchAnalyzerVersionID)
+			projection.Fields[j].LexicalFieldID = normalizedUUIDString(projection.Fields[j].LexicalFieldID)
+			projection.Fields[j].SourceFieldID = normalizedUUIDString(projection.Fields[j].SourceFieldID)
+			projection.Fields[j].IndexAnalyzerVersionID = normalizedUUIDString(projection.Fields[j].IndexAnalyzerVersionID)
+			projection.Fields[j].SearchAnalyzerVersionID = normalizedUUIDString(projection.Fields[j].SearchAnalyzerVersionID)
 		}
 		sort.Slice(projection.Fields, func(left, right int) bool {
 			return projection.Fields[left].LexicalFieldID < projection.Fields[right].LexicalFieldID
@@ -624,7 +629,7 @@ func normalizedLexicalRanking(value LexicalRankingConfiguration) LexicalRankingC
 	}
 	value.Fields = append([]LexicalFieldRanking(nil), value.Fields...)
 	for i := range value.Fields {
-		value.Fields[i].LexicalFieldID = strings.TrimSpace(value.Fields[i].LexicalFieldID)
+		value.Fields[i].LexicalFieldID = normalizedUUIDString(value.Fields[i].LexicalFieldID)
 		if value.Fields[i].B != nil {
 			b := *value.Fields[i].B
 			value.Fields[i].B = &b
@@ -632,6 +637,15 @@ func normalizedLexicalRanking(value LexicalRankingConfiguration) LexicalRankingC
 	}
 	sort.Slice(value.Fields, func(i, j int) bool { return value.Fields[i].LexicalFieldID < value.Fields[j].LexicalFieldID })
 	return value
+}
+
+func normalizedUUIDString(value string) string {
+	value = strings.TrimSpace(value)
+	id, err := uuid.Parse(value)
+	if err != nil || id == uuid.Nil {
+		return value
+	}
+	return id.String()
 }
 
 func containsAlgorithm(values []Algorithm, target Algorithm) bool {

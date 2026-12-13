@@ -1,7 +1,9 @@
 package analyzer
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -138,6 +140,56 @@ func TestCompiledCharacterFiltersAndMalformedParameters(t *testing.T) {
 	}
 	if _, err := CompilePipeline(invalid); err == nil {
 		t.Fatal("CompilePipeline() accepted an unsupported stemmer language")
+	}
+}
+
+func TestAnalyzerAdmissionBoundsFailBeforeUnboundedExpansion(t *testing.T) {
+	standard := mustCompilePipeline(t, analyzercatalog.Pipeline{Tokenizer: component(analyzercatalog.ComponentTokenizer, "standard", nil)})
+	if _, err := standard.Analyze(strings.Repeat("a", MaximumAnalyzerMappedRunes+1)); err == nil {
+		t.Fatal("Analyze() accepted a source above the mapped-rune admission bound")
+	}
+
+	mapping := mustCompilePipeline(t, analyzercatalog.Pipeline{
+		CharacterFilters: []analyzercatalog.Component{component(analyzercatalog.ComponentCharacterFilter, "mapping", map[string]catalogmodel.ParameterValue{
+			"mappings": {Kind: catalogmodel.ParameterStringList, StringList: []string{"x=>xx"}},
+		})},
+		Tokenizer: component(analyzercatalog.ComponentTokenizer, "standard", nil),
+	})
+	if _, err := mapping.Analyze(strings.Repeat("x", MaximumAnalyzerMappedRunes)); err == nil {
+		t.Fatal("Analyze() accepted mapping expansion above the mapped-rune admission bound")
+	}
+
+	entries := make([]string, maximumMappings)
+	for index := range entries {
+		entries[index] = fmt.Sprintf("x%04d=>z", index)
+	}
+	comparisonBound := mustCompilePipeline(t, analyzercatalog.Pipeline{
+		CharacterFilters: []analyzercatalog.Component{component(analyzercatalog.ComponentCharacterFilter, "mapping", map[string]catalogmodel.ParameterValue{
+			"mappings": {Kind: catalogmodel.ParameterStringList, StringList: entries},
+		})},
+		Tokenizer: component(analyzercatalog.ComponentTokenizer, "standard", nil),
+	})
+	if _, err := comparisonBound.Analyze(strings.Repeat("xy", MaximumAnalyzerMappingComparisons/2048+4)); err == nil {
+		t.Fatal("Analyze() accepted mapping work above the comparison bound")
+	}
+
+	keyword := mustCompilePipeline(t, analyzercatalog.Pipeline{Tokenizer: component(analyzercatalog.ComponentTokenizer, "keyword", nil)})
+	if _, err := keyword.Analyze(strings.Repeat("k", 32<<10+1)); err == nil {
+		t.Fatal("Analyze() accepted a keyword above the normalized-term bound")
+	}
+
+	word := strings.Repeat("w", 32<<10)
+	words := make([]string, MaximumAnalyzerStopWordBytes/len(word)+1)
+	for index := range words {
+		words[index] = word
+	}
+	if _, err := CompilePipeline(analyzercatalog.Pipeline{
+		Tokenizer: component(analyzercatalog.ComponentTokenizer, "standard", nil),
+		TokenFilters: []analyzercatalog.Component{component(analyzercatalog.ComponentTokenFilter, "stop", map[string]catalogmodel.ParameterValue{
+			"words": {Kind: catalogmodel.ParameterStringList, StringList: words},
+		})},
+	}); err == nil {
+		t.Fatal("CompilePipeline() accepted stop-word parameters above the aggregate byte bound")
 	}
 }
 

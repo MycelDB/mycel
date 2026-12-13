@@ -199,6 +199,40 @@ func TestBuildEdgeRetainsRepeatedValueBoundaries(t *testing.T) {
 	}
 }
 
+func TestCompileRejectsDuplicateProjectionAndNilIdentities(t *testing.T) {
+	spaceID := uuid.NewString()
+	domainID := uuid.New()
+	fieldID := uuid.New()
+	analyzerVersion := testAnalyzerVersion(spaceID, domainID.String(), "identity-standard", testPipeline("standard"))
+	schema := schemamodel.DomainSchema{
+		DomainID:  domainID,
+		NodeTypes: []schemamodel.NodeType{{ID: uuid.New(), Properties: []schemamodel.FieldSpec{{ID: fieldID, Type: schemamodel.FieldTypeString}}}},
+		Catalog:   schemamodel.DomainCatalog{AnalyzerVersions: map[analyzercatalog.VersionID]analyzercatalog.Version{analyzerVersion.ID: analyzerVersion}},
+	}
+	projection := indexmodel.LexicalDocumentProjection{ProjectionID: uuid.NewString(), EntityKind: derivedmodel.EntityKindNode, Fields: []indexmodel.LexicalFieldConfiguration{{LexicalFieldID: uuid.NewString(), SourceFieldID: fieldID.String(), IndexAnalyzerVersionID: string(analyzerVersion.ID), SearchAnalyzerVersionID: string(analyzerVersion.ID)}}}
+	version := indexmodel.Version{ID: uuidIndexVersionID("identity"), SpaceID: spaceID, DomainID: domainID.String(), Kind: indexmodel.KindLexical, Membership: indexmodel.MembershipDefinition{LexicalProjections: []indexmodel.LexicalDocumentProjection{projection}}}
+
+	duplicate := version
+	duplicate.Membership.LexicalProjections = append(duplicate.Membership.LexicalProjections, projection)
+	if _, err := Compile(schema, duplicate); err == nil {
+		t.Fatal("Compile() accepted a duplicate projection identity")
+	}
+	nilField := version
+	nilField.Membership.LexicalProjections = append([]indexmodel.LexicalDocumentProjection(nil), version.Membership.LexicalProjections...)
+	nilField.Membership.LexicalProjections[0].Fields = append([]indexmodel.LexicalFieldConfiguration(nil), version.Membership.LexicalProjections[0].Fields...)
+	nilField.Membership.LexicalProjections[0].Fields[0].LexicalFieldID = uuid.Nil.String()
+	if _, err := Compile(schema, nilField); err == nil {
+		t.Fatal("Compile() accepted a nil lexical field identity")
+	}
+	plan, err := Compile(schema, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.BuildNode(graphmodel.Node{ID: uuid.Nil, DomainID: domainID, EntityRevision: 1}); err == nil {
+		t.Fatal("BuildNode() accepted a nil owner identity")
+	}
+}
+
 func TestCompileRejectsUnavailableOrIncompatibleAnalyzer(t *testing.T) {
 	spaceID := uuid.NewString()
 	domainID := uuid.New()
