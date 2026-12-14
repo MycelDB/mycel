@@ -17,6 +17,7 @@ const (
 	ReasonCursorExpired                             Reason = "CURSOR_EXPIRED"
 	ReasonSecurityPopulationUnsupported             Reason = "SECURITY_POPULATION_UNSUPPORTED"
 	ReasonAuthorizationChanged                      Reason = "AUTHORIZATION_CHANGED"
+	ReasonMissingDerivedData                        Reason = "MISSING_DERIVED_DATA"
 	ReasonPendingRevisionSpanLimitExceeded          Reason = "PENDING_REVISION_SPAN_LIMIT_EXCEEDED"
 	ReasonPendingExactVectorLimitExceeded           Reason = "PENDING_EXACT_VECTOR_LIMIT_EXCEEDED"
 	ReasonAuthoritativeVectorBytesLimitExceeded     Reason = "AUTHORITATIVE_VECTOR_BYTES_LIMIT_EXCEEDED"

@@ -38,6 +38,23 @@ func TestRetrievalErrorUsesStableTypedDetailsWithoutCauseText(t *testing.T) {
 	}
 }
 
+func TestMissingDerivedRetrievalDataUsesStablePublicReason(t *testing.T) {
+	err := Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonMissingDerivedData, "lexical acquisition", "sanitized", errors.New("source path and value must not escape")), nil)
+	st := status.Convert(err)
+	if st.Code() != codes.FailedPrecondition || st.Message() != "required derived retrieval data is missing" {
+		t.Fatalf("status=%v", st)
+	}
+	for _, item := range st.Details() {
+		if info, ok := item.(*errdetails.ErrorInfo); ok {
+			if info.GetReason() != string(retrievalmodel.ReasonMissingDerivedData) {
+				t.Fatalf("reason=%s", info.GetReason())
+			}
+			return
+		}
+	}
+	t.Fatal("missing ErrorInfo")
+}
+
 func TestRetrievalLimitErrorCarriesBoundedLimitIdentity(t *testing.T) {
 	cases := []struct {
 		reason retrievalmodel.Reason
@@ -48,6 +65,7 @@ func TestRetrievalLimitErrorCarriesBoundedLimitIdentity(t *testing.T) {
 		{retrievalmodel.ReasonLexicalCatchupDocumentLimitExceeded, "maximum_query_local_lexical_documents", "documents"},
 		{retrievalmodel.ReasonLexicalCatchupByteLimitExceeded, "maximum_lexical_source_bytes", "bytes"},
 		{retrievalmodel.ReasonLexicalFallbackDocumentLimitExceeded, "maximum_lexical_fallback_documents", "documents"},
+		{retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded, "maximum_full_fallback_population", "entities"},
 	}
 	for _, test := range cases {
 		t.Run(string(test.reason), func(t *testing.T) {

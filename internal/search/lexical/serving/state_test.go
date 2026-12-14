@@ -110,6 +110,57 @@ func TestOwnerPublishesOneCoherentStateAndFencesInvalidReplacement(t *testing.T)
 	}
 }
 
+func TestSameVisibleRevisionRejectsSearchableRegression(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	base := servingDocument("00000000-0000-4000-8000-000000000001", 1, "alpha")
+	store, generation, _ := servingGeneration(t, root, servingBinding(1), []lexicaldocument.Document{base}, "")
+	owner, _ := NewOwner(servingIndex, servingBinding(1), Options{})
+	defer owner.Close()
+	delta := servingSnapshot(t, servingBinding(2), "searchable-two", servingDocument("00000000-0000-4000-8000-000000000002", 2, "beta"))
+	publication := Publication{
+		Generation:                        generation,
+		SearchableDelta:                   []lexicaltarget.Snapshot{delta},
+		OrdinarySuppressions:              lexicalmerge.DeletionOverlay{base.ID: 3},
+		VisibleSuppressionCompleteThrough: 3,
+		AnalyzerBindings:                  servingAnalyzers(),
+		Watermarks:                        Watermarks{BaseIndexed: 1, Durable: 2, Searchable: 2, Visible: 3},
+		GraphVersion:                      servingGraphVersion(3, nil),
+	}
+	if _, err := owner.Publish(ctx, publication); err != nil {
+		t.Fatal(err)
+	}
+	regressed, err := store.Pin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = owner.Publish(ctx, Publication{
+		Generation:                        regressed,
+		OrdinarySuppressions:              lexicalmerge.DeletionOverlay{base.ID: 3},
+		VisibleSuppressionCompleteThrough: 3,
+		AnalyzerBindings:                  servingAnalyzers(),
+		Watermarks:                        Watermarks{BaseIndexed: 1, Durable: 1, Searchable: 1, Visible: 3},
+		GraphVersion:                      servingGraphVersion(3, nil),
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("searchable regression error = %v", err)
+	}
+	_ = regressed.Close()
+	current, err := owner.Pin(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	if current.Revisions.Searchable != 2 {
+		t.Fatalf("current searchable revision = %d", current.Revisions.Searchable)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := owner.WaitUntilSearchable(cancelled, 3); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled wait error = %v", err)
+	}
+}
+
 func TestFlushMergeReplacementPreservesOldPinnedReadersScoresAndOrdering(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

@@ -108,6 +108,8 @@ func retrievalDisposition(reason retrievalmodel.Reason) (codes.Code, commonv1.Re
 		return codes.FailedPrecondition, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, "retrieval contract is incompatible"
 	case retrievalmodel.ReasonAuthorizationChanged:
 		return codes.Aborted, commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, "retrieval authorization changed"
+	case retrievalmodel.ReasonMissingDerivedData:
+		return codes.FailedPrecondition, commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, "required derived retrieval data is missing"
 	case retrievalmodel.ReasonPendingRevisionSpanLimitExceeded,
 		retrievalmodel.ReasonPendingExactVectorLimitExceeded,
 		retrievalmodel.ReasonAuthoritativeVectorBytesLimitExceeded,

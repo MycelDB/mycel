@@ -121,6 +121,7 @@ type Owner struct {
 	closed            bool
 	current           *state
 	retained          map[uint64]*state
+	changed           chan struct{}
 }
 
 type state struct {
@@ -191,6 +192,7 @@ func NewOwner(indexVersionID string, populationBinding lexicaltarget.Binding, op
 		requireEncryption: options.RequireEncryption,
 		now:               now,
 		retained:          make(map[uint64]*state),
+		changed:           make(chan struct{}),
 	}, nil
 }
 
@@ -220,7 +222,7 @@ func (o *Owner) Publish(ctx context.Context, publication Publication) (StateInfo
 			_ = errors.Join(publication.Generation.Close(), publication.GraphVersion.Release())
 			return info, nil
 		}
-		if candidate.semanticDigest != o.current.semanticDigest {
+		if candidate.watermarks.Searchable < o.current.watermarks.Searchable || candidate.watermarks.Searchable == o.current.watermarks.Searchable && candidate.semanticDigest != o.current.semanticDigest {
 			o.mu.Unlock()
 			return StateInfo{}, ErrConflict
 		}
@@ -229,6 +231,7 @@ func (o *Owner) Publish(ctx context.Context, publication Publication) (StateInfo
 		previous.retired = true
 		o.current = candidate
 		o.retained[candidate.watermarks.Visible] = candidate
+		o.notifyLocked()
 		releases := o.releasableLocked(previous)
 		releases = append(releases, o.pruneLocked(o.now())...)
 		info := o.infoLocked(candidate)
@@ -239,6 +242,7 @@ func (o *Owner) Publish(ctx context.Context, publication Publication) (StateInfo
 
 	o.current = candidate
 	o.retained[candidate.watermarks.Visible] = candidate
+	o.notifyLocked()
 	releases := o.pruneLocked(o.now())
 	info := o.infoLocked(candidate)
 	o.mu.Unlock()
@@ -252,6 +256,45 @@ func (o *Owner) Pin(revision uint64) (*PinnedState, error) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.pinLocked(revision)
+}
+
+// WaitUntilSearchable waits for one exact retained visible revision to become
+// contiguously searchable and returns it already pinned. Publication wakes
+// waiters; callers own cancellation and deadline policy through ctx.
+func (o *Owner) WaitUntilSearchable(ctx context.Context, revision uint64) (*PinnedState, error) {
+	if o == nil || revision == 0 {
+		return nil, ErrInvalid
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		o.mu.Lock()
+		pinned, err := o.pinLocked(revision)
+		if err == nil && pinned.Revisions.Searchable >= revision {
+			o.mu.Unlock()
+			return pinned, nil
+		}
+		if err == nil {
+			// Release the temporary reference without invoking external resource
+			// callbacks while the state remains retained.
+			pinned.state.refs--
+		} else if errors.Is(err, ErrExpired) || errors.Is(err, ErrClosed) {
+			o.mu.Unlock()
+			return nil, err
+		}
+		changed := o.changed
+		o.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func (o *Owner) pinLocked(revision uint64) (*PinnedState, error) {
 	if o.closed {
 		return nil, ErrClosed
 	}
@@ -370,6 +413,7 @@ func (o *Owner) Close() error {
 		return nil
 	}
 	o.closed = true
+	close(o.changed)
 	var releases []func() error
 	for revision, current := range o.retained {
 		delete(o.retained, revision)
@@ -565,6 +609,11 @@ func (o *Owner) releasableLocked(current *state) []func() error {
 	}
 	current.resourcesReleased = true
 	return []func() error{current.generation.Close, current.graphVersion.Release}
+}
+
+func (o *Owner) notifyLocked() {
+	close(o.changed)
+	o.changed = make(chan struct{})
 }
 
 func (o *Owner) historicalFromLocked() uint64 {

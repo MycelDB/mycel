@@ -363,8 +363,8 @@ func selectSnapshots(input Input, policy retrievalmodel.RetrievalPolicy, budget 
 		if policy.Coverage != retrievalmodel.CoverageSnapshotComplete || policy.PartialResults == retrievalmodel.PartialResultsAllow {
 			return nil, lexicaltarget.Binding{}, fmt.Errorf("%w: mixed populations require complete non-partial authorized fallback", ErrSecurityPopulation)
 		}
-		if input.Base != nil || len(input.SearchableDelta) != 0 || input.Proof.FallbackDocuments == 0 {
-			return nil, lexicaltarget.Binding{}, fmt.Errorf("%w: mixed populations cannot use shared generations or statistics", ErrSecurityPopulation)
+		if input.Base != nil || len(input.SearchableDelta) != 0 || len(input.Catchup) == 0 {
+			return nil, lexicaltarget.Binding{}, fmt.Errorf("%w: mixed populations require one complete authorized fallback snapshot and cannot use shared generations or statistics", ErrSecurityPopulation)
 		}
 	}
 

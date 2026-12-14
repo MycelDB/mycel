@@ -1,6 +1,6 @@
 # Phase 8 lexical serving read views and cutover implementation plan
 
-Status: In progress — Phase 8A and 8B complete; Phase 8C next
+Status: In progress — Phase 8A through 8C complete; Phase 8D next
 
 Branch: `refactor_retrieval_phase8`
 
@@ -246,8 +246,59 @@ rejection under required encryption, flush/merge equivalence, exact score and
 tie preservation, restart/replay determinism, replay gaps, bounded historical
 retention, old pinned readers, and concurrent publication/pin/prune behavior.
 The serving owner remains disconnected from daemon request execution; Phase 8C
-will acquire current authorization/security context and construct policy-specific
+acquires current authorization/security context and constructs policy-specific
 read views from these pinned states.
+
+## Phase 8C implementation checkpoint
+
+`internal/search/lexical/acquisition` now performs security-first, transport-neutral
+read-view acquisition. It captures and validates one current authorization
+binding, certifies the exact index/document-plan/security-population contract and
+stable projection identities, and only then opens a shared serving state or reads
+canonical source entities.
+
+The acquisition path implements the three coverage policies without silent
+fallback:
+
+- `INDEX_ONLY` pins the exact retained visible revision, uses only the coherent
+  base plus searchable delta, and applies ordinary suppressions plus current
+  security invalidations;
+- `WAIT_FOR_INDEX` uses publication notifications rather than polling, preserves
+  exact revision pinning, and returns a distinct bounded wait-timeout error; and
+- `SNAPSHOT_COMPLETE` performs bounded query-local catch-up through the requested
+  revision and replaces pending-update suppressions only when an equal-or-newer
+  analyzed logical document is present.
+
+`MaterializingSource` owns canonical node/edge to stable logical-document mapping,
+certified analyzer execution, deterministic query-local native snapshots, source
+byte/document/memory admission, cancellation, and fail-closed source/binding
+validation. Its `EntitySource` boundary receives the resolved coverage budget so
+a daemon graph/session adapter can bound canonical reads before allocation; that
+composition wiring remains intentionally disconnected from public request
+execution until Phase 8E.
+
+Mixed and fine-grained populations cannot open shared generations or statistics.
+They enumerate current-authorized, projection-eligible entity identities first,
+read exactly that set, require every certified logical representation (including
+empty documents), compute statistics only from the authorized query-local
+snapshot, and reject extra, duplicate, omitted, raced, or partial materialization.
+Current authorization and the complete security-invalidation overlay are
+rechecked during acquisition and again before and after search publication.
+
+The serving owner now exposes notification-backed `WaitUntilSearchable`, rejects
+same-visible-revision searchable regressions, and retains exact historical pin,
+cancellation, and expiry behavior. Structured retrieval mapping now distinguishes
+`MISSING_DERIVED_DATA` from coverage lag. Architecture checks include the
+acquisition package while preserving the target/legacy/daemon import fences.
+
+Focused and race-enabled tests cover base + delta + catch-up composition,
+update-suppression replacement, `INDEX_ONLY`, wait notification and timeout,
+stable node/edge projection mapping, authorized-first fallback including an empty
+population, omitted/unauthorized representations, every lexical coverage budget,
+current-overlay and authorization races, certification changes, historical
+expiry, cancellation, and concurrent serving-state behavior. The typed lexical
+RPC remains fenced with `INDEX_NOT_READY`; exact public execution begins in Phase
+8D/8E and legacy serving remains authoritative until Phase 8F.
 
 ## Validation
 
