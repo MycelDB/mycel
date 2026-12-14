@@ -20,19 +20,21 @@ type Registration struct {
 	IndexID          indexmodel.IndexID
 	IndexVersionID   indexmodel.IndexVersionID
 	DefaultForDomain bool
+	DefaultForIndex  bool
 	Acquirer         *lexicalacquisition.Acquirer
 	AnalyzerResolver lexicalexecution.AnalyzerResolver
 	AnalyzerBindings []lexicalreadview.AnalyzerBinding
 }
 
 type Registry struct {
-	mu       sync.RWMutex
-	versions map[string]Registration
-	defaults map[string]string
+	mu             sync.RWMutex
+	versions       map[string]Registration
+	domainDefaults map[string]string
+	indexDefaults  map[string]string
 }
 
 func NewRegistry() *Registry {
-	return &Registry{versions: make(map[string]Registration), defaults: make(map[string]string)}
+	return &Registry{versions: make(map[string]Registration), domainDefaults: make(map[string]string), indexDefaults: make(map[string]string)}
 }
 
 func (r *Registry) Register(value Registration) error {
@@ -41,6 +43,7 @@ func (r *Registry) Register(value Registration) error {
 	}
 	key := registryVersionKey(value.SpaceID, value.DomainID, value.IndexVersionID)
 	domainKey := registryDomainKey(value.SpaceID, value.DomainID)
+	indexKey := registryIndexKey(value.SpaceID, value.DomainID, value.IndexID)
 	value.SpaceID = strings.TrimSpace(value.SpaceID)
 	value.DomainID = strings.TrimSpace(value.DomainID)
 	value.AnalyzerBindings = append([]lexicalreadview.AnalyzerBinding(nil), value.AnalyzerBindings...)
@@ -50,12 +53,20 @@ func (r *Registry) Register(value Registration) error {
 		return fmt.Errorf("%w: lexical index version is already registered", ErrUnavailable)
 	}
 	if value.DefaultForDomain {
-		if _, exists := r.defaults[domainKey]; exists {
+		if _, exists := r.domainDefaults[domainKey]; exists {
 			return fmt.Errorf("%w: default lexical index is already registered", ErrUnavailable)
 		}
-		r.defaults[domainKey] = key
 	}
 	r.versions[key] = value
+	if value.DefaultForDomain {
+		r.domainDefaults[domainKey] = key
+	}
+	if value.DefaultForIndex {
+		// Active-version replacement is atomic for index-scoped selectors. The
+		// old immutable version remains addressable by explicit version ID until
+		// its registration is retired.
+		r.indexDefaults[indexKey] = key
+	}
 	return nil
 }
 
@@ -67,9 +78,16 @@ func (r *Registry) Unregister(spaceID, domainID string, versionID indexmodel.Ind
 	domainKey := registryDomainKey(spaceID, domainID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	value, ok := r.versions[key]
 	delete(r.versions, key)
-	if r.defaults[domainKey] == key {
-		delete(r.defaults, domainKey)
+	if r.domainDefaults[domainKey] == key {
+		delete(r.domainDefaults, domainKey)
+	}
+	if ok {
+		indexKey := registryIndexKey(spaceID, domainID, value.IndexID)
+		if r.indexDefaults[indexKey] == key {
+			delete(r.indexDefaults, indexKey)
+		}
 	}
 }
 
@@ -105,7 +123,11 @@ func (r *Registry) registration(request retrievalservice.LexicalExecuteRequest) 
 	var ok bool
 	if request.IndexVersionID != "" {
 		value, ok = r.versions[registryVersionKey(request.Scope.SpaceID, request.Scope.DomainID, request.IndexVersionID)]
-	} else if key := r.defaults[registryDomainKey(request.Scope.SpaceID, request.Scope.DomainID)]; key != "" {
+	} else if request.IndexID != "" {
+		if key := r.indexDefaults[registryIndexKey(request.Scope.SpaceID, request.Scope.DomainID, request.IndexID)]; key != "" {
+			value, ok = r.versions[key]
+		}
+	} else if key := r.domainDefaults[registryDomainKey(request.Scope.SpaceID, request.Scope.DomainID)]; key != "" {
 		value, ok = r.versions[key]
 	}
 	if !ok || request.IndexID != "" && request.IndexID != value.IndexID {
@@ -118,8 +140,35 @@ func registryVersionKey(spaceID, domainID string, versionID indexmodel.IndexVers
 	return strings.TrimSpace(spaceID) + "\x00" + strings.TrimSpace(domainID) + "\x00" + strings.TrimSpace(string(versionID))
 }
 
+func (r *Registry) ClearDomainDefault(spaceID, domainID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	delete(r.domainDefaults, registryDomainKey(spaceID, domainID))
+	r.mu.Unlock()
+}
+
+func (r *Registry) SetDomainDefault(spaceID, domainID string, versionID indexmodel.IndexVersionID) error {
+	if r == nil {
+		return ErrUnavailable
+	}
+	key := registryVersionKey(spaceID, domainID, versionID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.versions[key]; !ok {
+		return fmt.Errorf("%w: default lexical index version is not registered", ErrUnavailable)
+	}
+	r.domainDefaults[registryDomainKey(spaceID, domainID)] = key
+	return nil
+}
+
 func registryDomainKey(spaceID, domainID string) string {
 	return strings.TrimSpace(spaceID) + "\x00" + strings.TrimSpace(domainID)
+}
+
+func registryIndexKey(spaceID, domainID string, indexID indexmodel.IndexID) string {
+	return registryDomainKey(spaceID, domainID) + "\x00" + strings.TrimSpace(string(indexID))
 }
 
 var _ Provider = (*Registry)(nil)

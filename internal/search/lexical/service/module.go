@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/myceldb/mycel/internal/runtime"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	"github.com/myceldb/mycel/internal/search/lexical/analyzer"
+	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
 	"github.com/myceldb/mycel/internal/search/lexical/index"
 )
 
@@ -34,6 +36,7 @@ type Module struct {
 	services             map[string]*Service
 	started              bool
 	legacyWritesEnabled  bool
+	cutover              *lexicalcutover.Controller
 	startedAt            time.Time
 	lastErr              error
 	encryption           *encryption.Service
@@ -70,13 +73,13 @@ func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, localNode 
 
 func (m *Module) Init(_ context.Context, host runtime.Host) runtime.InitResult {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.root = host.DataDir()
 	if m.gate == nil {
 		m.gate = quiesce.NewGate(ModuleName)
 	}
 	if registrar, ok := host.(runtime.QuiesceRegistrar); ok {
 		if err := registrar.RegisterQuiesceParticipant(m.gate); err != nil {
+			m.mu.Unlock()
 			return runtime.Abort(ModuleName, "quiesce", "register lexical search quiesce participant", err)
 		}
 	}
@@ -86,6 +89,18 @@ func (m *Module) Init(_ context.Context, host runtime.Host) runtime.InitResult {
 	if m.services == nil {
 		m.services = map[string]*Service{}
 	}
+	m.mu.Unlock()
+	store, err := lexicalcutover.NewFileStore(filepath.Join(host.DataDir(), "control", "lexical-cutover.json"))
+	if err != nil {
+		return runtime.Abort(ModuleName, "cutover-storage", "configure lexical cutover storage", err)
+	}
+	controller, err := lexicalcutover.NewPersistent(store, m)
+	if err != nil {
+		return runtime.Abort(ModuleName, "cutover-recovery", "recover lexical cutover authority", err)
+	}
+	m.mu.Lock()
+	m.cutover = controller
+	m.mu.Unlock()
 	return runtime.OK(ModuleName)
 }
 
@@ -132,6 +147,15 @@ func (m *Module) SetLegacyWritesEnabled(enabled bool) error {
 	m.legacyWritesEnabled = enabled
 	m.mu.Unlock()
 	return nil
+}
+
+func (m *Module) CutoverController() *lexicalcutover.Controller {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cutover
 }
 
 func (m *Module) LegacyWritesEnabled() bool {

@@ -31,6 +31,13 @@ type Evidence struct {
 	CompleteIndexVersionIDs []string
 }
 
+type RollbackEvidence struct {
+	ExpectedRevision uint64
+	LegacyCaughtUp   bool
+	CatchupRevision  uint64
+	CatchupDigest    string
+}
+
 type State struct {
 	Authority               Authority
 	Revision                uint64
@@ -47,12 +54,37 @@ type Controller struct {
 	mu           sync.RWMutex
 	state        State
 	legacyWrites LegacyWriteController
+	store        StateStore
 }
 
 func New() *Controller { return NewWithLegacyWrites(nil) }
 
 func NewWithLegacyWrites(legacyWrites LegacyWriteController) *Controller {
 	return &Controller{state: State{Authority: AuthorityLegacy, Revision: 1, LegacyWritesEnabled: true}, legacyWrites: legacyWrites}
+}
+
+func NewPersistent(store StateStore, legacyWrites LegacyWriteController) (*Controller, error) {
+	if store == nil {
+		return nil, ErrInvalid
+	}
+	state, err := store.Load()
+	if errors.Is(err, ErrStateNotFound) {
+		state = State{Authority: AuthorityLegacy, Revision: 1, LegacyWritesEnabled: true}
+		if err := store.CompareAndSwap(0, state); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	if err := validateState(state); err != nil {
+		return nil, err
+	}
+	if legacyWrites != nil {
+		if err := legacyWrites.SetLegacyWritesEnabled(state.LegacyWritesEnabled); err != nil {
+			return nil, errors.Join(ErrPrecondition, err)
+		}
+	}
+	return &Controller{state: cloneState(state), legacyWrites: legacyWrites, store: store}, nil
 }
 
 func (c *Controller) State() State {
@@ -92,30 +124,61 @@ func (c *Controller) Promote(evidence Evidence) (State, error) {
 			return State{}, errors.Join(ErrPrecondition, err)
 		}
 	}
-	c.state = State{Authority: AuthorityNative, Revision: c.state.Revision + 1, QualificationDigest: evidence.QualificationDigest, CompleteIndexVersionIDs: ids, LegacyWritesEnabled: false}
+	next := State{Authority: AuthorityNative, Revision: c.state.Revision + 1, QualificationDigest: evidence.QualificationDigest, CompleteIndexVersionIDs: ids, LegacyWritesEnabled: false}
+	if c.store != nil {
+		if err := c.store.CompareAndSwap(c.state.Revision, next); err != nil {
+			if c.legacyWrites != nil {
+				_ = c.legacyWrites.SetLegacyWritesEnabled(true)
+			}
+			return State{}, err
+		}
+	}
+	c.state = next
 	return cloneState(c.state), nil
 }
 
-func (c *Controller) Rollback(expectedRevision uint64) (State, error) {
+func (c *Controller) Rollback(evidence RollbackEvidence) (State, error) {
 	if c == nil {
 		return State{}, ErrInvalid
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if expectedRevision != c.state.Revision {
+	evidence.CatchupDigest = strings.ToLower(strings.TrimSpace(evidence.CatchupDigest))
+	if evidence.ExpectedRevision != c.state.Revision {
 		return State{}, ErrConflict
 	}
 	if c.state.Authority == AuthorityLegacy {
 		return cloneState(c.state), nil
 	}
+	if !evidence.LegacyCaughtUp || evidence.CatchupRevision == 0 || evidence.CatchupDigest == "" {
+		return State{}, ErrPrecondition
+	}
+	previous := cloneState(c.state)
+	next := cloneState(c.state)
+	next.Authority = AuthorityLegacy
+	next.Revision++
+	next.LegacyWritesEnabled = true
+	if c.store != nil {
+		if err := c.store.CompareAndSwap(c.state.Revision, next); err != nil {
+			return State{}, err
+		}
+	}
 	if c.legacyWrites != nil {
 		if err := c.legacyWrites.SetLegacyWritesEnabled(true); err != nil {
+			if c.store != nil {
+				compensating := previous
+				compensating.Revision = next.Revision + 1
+				if persistErr := c.store.CompareAndSwap(next.Revision, compensating); persistErr != nil {
+					return State{}, errors.Join(ErrPrecondition, err, persistErr)
+				}
+				c.state = compensating
+			} else {
+				c.state = previous
+			}
 			return State{}, errors.Join(ErrPrecondition, err)
 		}
 	}
-	c.state.Authority = AuthorityLegacy
-	c.state.Revision++
-	c.state.LegacyWritesEnabled = true
+	c.state = next
 	return cloneState(c.state), nil
 }
 

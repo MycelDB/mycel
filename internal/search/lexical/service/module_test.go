@@ -9,6 +9,7 @@ import (
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	"github.com/myceldb/mycel/internal/runtime/runtimetest"
+	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -42,6 +43,28 @@ func TestModuleLegacyWriteGateSkipsCommittedGraphMutation(t *testing.T) {
 	}
 	if !m.LegacyWritesEnabled() || len(m.services) != 1 {
 		t.Fatalf("enabled legacy writes services=%d enabled=%v", len(m.services), m.LegacyWritesEnabled())
+	}
+}
+
+func TestModuleInitRestoresPersistentNativeAuthorityBeforeStart(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	first := NewModule()
+	if result := first.Init(ctx, runtimetest.New(root, nil)); !result.OK {
+		t.Fatalf("first Init() error=%v", result.Error)
+	}
+	if _, err := first.CutoverController().Promote(lexicalcutover.Evidence{ExpectedRevision: 1, TargetReady: true, EquivalenceQualified: true, RollbackReady: true, QualificationDigest: "digest", CompleteIndexVersionIDs: []string{"version"}}); err != nil {
+		t.Fatal(err)
+	}
+	second := NewModule()
+	if result := second.Init(ctx, runtimetest.New(root, nil)); !result.OK {
+		t.Fatalf("second Init() error=%v", result.Error)
+	}
+	if second.LegacyWritesEnabled() {
+		t.Fatal("legacy writes were enabled before module start under persisted native authority")
+	}
+	if state := second.CutoverController().State(); state.Authority != lexicalcutover.AuthorityNative || state.Revision != 2 {
+		t.Fatalf("restored cutover state=%+v", state)
 	}
 }
 

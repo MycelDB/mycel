@@ -273,8 +273,9 @@ certified analyzer execution, deterministic query-local native snapshots, source
 byte/document/memory admission, cancellation, and fail-closed source/binding
 validation. Its `EntitySource` boundary receives the resolved coverage budget so
 a daemon graph/session adapter can bound canonical reads before allocation. The
-production graph/session adapter and qualified per-version registrations remain
-pending; incomplete versions continue to fail with `INDEX_NOT_READY`.
+daemon now supplies the production graph adapter and qualified per-version
+registrations for active, ready native versions. Mixed/fine-grained fallback
+still fails closed until a production entity authorizer is installed.
 
 Mixed and fine-grained populations cannot open shared generations or statistics.
 They enumerate current-authorized, projection-eligible entity identities first,
@@ -318,8 +319,16 @@ phrase combinatoric limits, and expression limits fail closed.
 DAAT, bounded evidence, and redacted Explain operators. Runtime tests exercise a
 homogeneous shared-statistics execution and an authorized mixed-population
 fallback. The daemon installs a registry-backed runtime, while unregistered
-versions remain unavailable; production registration from catalog/build/serving
-state is still an exit blocker.
+versions remain unavailable. A replica-local reconciler now discovers
+`PREPARING` and `ACTIVE` lexical versions, builds complete encrypted generations
+at retained graph revisions under maintenance admission, completes matching
+build operations, and registers only `ACTIVE` plus `READY` versions. Index
+selectors atomically advance to replacement active versions; a domain default is
+published only when exactly one active, ready native version is unambiguous.
+Native generation publication pins the authoritative graph MVCC revision before
+snapshot capture and transfers that pin to the serving owner; pruning includes
+both active read sessions and native generation pins. Open merge stores can
+advance source fences without dropping historical artifact pins.
 
 `RetrievalService` now accepts typed lexical Execute and Explain requests,
 returns lexical rather than vector result evidence, maps lexical access paths and
@@ -335,18 +344,22 @@ analyzed by the pinned native search analyzer; the legacy path no longer owns a
 second native execution algorithm. The serving-authority controller starts at
 revision 1 in `LEGACY`, requires target, equivalence, rollback, qualification,
 and complete-version evidence, and uses exact revision compare-and-swap for
-promotion and rollback.
+promotion and rollback. The authority state is now checksum-protected,
+atomically replaced under the daemon data directory, restored on restart, and
+reapplies the legacy-write gate before serving begins.
 
 Successful promotion disables legacy graph-change writes through the lexical
-module write gate. Rollback re-enables them only when its compare-and-swap
+module write gate. Rollback now also requires explicit non-empty catch-up
+evidence and re-enables legacy writes only after its persistent compare-and-swap
 succeeds. While native lexical authority is active, the unqualified legacy
 hybrid channel and the legacy-only status endpoint fail closed with structured
 `INDEX_NOT_READY`; Phase 8 does not introduce a replacement hybrid planner,
 fusion algorithm, or misleading legacy status projection.
 
-Promotion remains intentionally unreachable until production runtime
-registrations, equivalence/shadow evidence, rollback catch-up procedure, restart
-qualification, and explicit operator tooling are complete.
+Promotion remains intentionally unreachable through production operator
+surfaces until equivalence/shadow evidence ingestion, verified rollback catch-up,
+restart qualification, and explicit operator tooling are complete. The local
+persistent controller is not distributed cutover authority.
 
 ## Phase 8G implementation checkpoint
 
@@ -382,8 +395,9 @@ report SHA-256 values were:
 - typed retrieval: `a2e4ad33237363e215b4dbadab8e6e8f6dc04f1692f5dd78a7f0faa977fdada1`.
 
 These are development/source-contract results, not distributed or production
-performance evidence. Phase 8H remains open for production runtime registration,
-operator promotion tooling, rollback catch-up, non-destructive daemon restart,
+performance evidence. Production runtime registration and graph-revision
+retention are now implemented and locally qualified. Phase 8H remains open for
+operator promotion tooling, verified rollback catch-up, non-destructive daemon restart,
 three-node promotion/rollback qualification, synchronized clean repository
 heads, and the final exit review.
 

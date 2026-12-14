@@ -277,6 +277,30 @@ func (s *Store) Recover(ctx context.Context) error {
 	return s.reclaimLocked()
 }
 
+// AdvanceBinding moves one open store to a newer source fence while retaining
+// its in-process generation pins. Immutable population and plan bindings cannot
+// change; callers must publish a replacement generation before serving the new
+// source revision.
+func (s *Store) AdvanceBinding(binding lexicaltarget.Binding) error {
+	if s == nil {
+		return ErrCorrupt
+	}
+	binding = binding.Normalized()
+	if err := binding.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.binding.CompatiblePopulation(binding) || binding.SourceRevision < s.binding.SourceRevision {
+		return ErrIncompatible
+	}
+	if s.current != nil && !s.current.Binding.Normalized().CompatibleAtOrBefore(binding) {
+		return ErrIncompatible
+	}
+	s.binding = binding
+	return nil
+}
+
 func (s *Store) Current() (Manifest, bool) {
 	if s == nil {
 		return Manifest{}, false

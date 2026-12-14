@@ -37,7 +37,6 @@ import (
 	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
-	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
 	lexicalruntime "github.com/myceldb/mycel/internal/search/lexical/runtime"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 	semanticmaintenance "github.com/myceldb/mycel/internal/semantic/maintenance"
@@ -239,7 +238,22 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: configure lexical retrieval runtime: %v\n", err)
 		return 1
 	}
-	lexicalCutover := lexicalcutover.NewWithLegacyWrites(lexicalService)
+	nativeLexical, err := newNativeLexicalRuntimeService(cfg.DataDir, lexicalRegistry, phase5Services.indexes, phase5Services.buildScopes, graphService, retrievalSecurity, rt.Encryption, phase5Services.maintenance, rt.Logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: native lexical registration: %v\n", err)
+		return 1
+	}
+	phase5Services.activationReady.SetLexicalReadiness(nativeLexical)
+	if err := nativeLexical.Start(serverCtx); err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: start native lexical registration: %v\n", err)
+		return 1
+	}
+	defer nativeLexical.Close()
+	lexicalCutover := lexicalService.CutoverController()
+	if lexicalCutover == nil {
+		fmt.Fprintln(os.Stderr, "myceld initialization failed: lexical cutover authority is unavailable")
+		return 1
+	}
 	queryEmbeddings, err := retrievalservice.NewQueryEmbeddingResolver(embeddingDefinitionResolver{schema: schemaService}, catalogService, inferenceService)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: query embedding resolver: %v\n", err)

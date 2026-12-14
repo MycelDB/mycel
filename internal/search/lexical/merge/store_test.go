@@ -114,6 +114,56 @@ func TestConcurrentPinPublicationAndReclamationPreserveHeldGeneration(t *testing
 	}
 }
 
+func TestOpenStoreCanAdvanceBindingWithoutDroppingPinnedHistory(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	binding := mergeBinding()
+	binding.SourceRevision = 8
+	store, err := OpenStore(ctx, root, "00000000-0000-4000-8000-000000000050", binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, statistics, err := store.PublishSegment(ctx, lexicaltarget.BuildInput{SegmentID: "00000000-0000-4000-8000-000000000421", IndexVersionID: store.indexVersionID, Binding: binding, Documents: []lexicaldocument.Document{mergeDocument("00000000-0000-4000-8000-000000000081", 8, "graph")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Publish(ctx, Manifest{GenerationID: "00000000-0000-4000-8000-000000000422", Segments: []SegmentReference{first}, Statistics: statistics}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := store.Pin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advanced := binding
+	advanced.SourceRevision = 9
+	if err := store.AdvanceBinding(advanced); err != nil {
+		t.Fatal(err)
+	}
+	second, secondStatistics, err := store.PublishSegment(ctx, lexicaltarget.BuildInput{SegmentID: "00000000-0000-4000-8000-000000000423", IndexVersionID: store.indexVersionID, Binding: advanced, Documents: []lexicaldocument.Document{mergeDocument("00000000-0000-4000-8000-000000000082", 9, "memory")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Publish(ctx, Manifest{GenerationID: "00000000-0000-4000-8000-000000000424", Segments: []SegmentReference{second}, Statistics: secondStatistics}, initial.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Reclaim(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store.indexDirectory, first.FileName)); err != nil {
+		t.Fatalf("pinned segment was reclaimed: %v", err)
+	}
+	if err := pinned.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Reclaim(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store.indexDirectory, first.FileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("released segment stat error=%v, want not exist", err)
+	}
+}
+
 func TestGenerationCanAdvanceSourceFenceWhileReusingOlderSegments(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
