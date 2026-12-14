@@ -275,6 +275,13 @@ func Run(ctx context.Context) int {
 		return 1
 	}
 	defer stopServer()
+	distributedCutover := strings.EqualFold(strings.TrimSpace(cfg.Mode), "mesh") || (cfg.Cluster.RaftRuntimeConfigured() && cfg.Cluster.RaftNodeCount > 1) || len(cfg.Cluster.RaftNodeAddrs) > 1
+	cutoverOperator, err := startLexicalCutoverOperator(serverCtx, cfg.DataDir, lexicalCutover, nativeLexical, lexicalService, graphService, rt.Quiesce, distributedCutover, rt.Logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: lexical cutover operator: %v\n", err)
+		return 1
+	}
+	defer cutoverOperator.Close()
 
 	rt.Logger.Info("daemon ready", "grpc_addr", grpcServer.Addr())
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.started", "Daemon started", nil)

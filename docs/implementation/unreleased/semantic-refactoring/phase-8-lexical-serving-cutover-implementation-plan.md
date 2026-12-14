@@ -351,17 +351,37 @@ atomically replaced under the daemon data directory, restored on restart, and
 reapplies the legacy-write gate before serving begins.
 
 Successful promotion disables legacy graph-change writes through the lexical
-module write gate. Rollback now also requires explicit non-empty catch-up
-evidence and re-enables legacy writes only after its persistent compare-and-swap
-succeeds. While native lexical authority is active, the unqualified legacy
+module write gate. Rollback performs a bounded full legacy snapshot rebuild for
+every promoted scope, quiesces local writes, rechecks every authoritative
+revision and fresh legacy cursor, records a deterministic catch-up digest, and
+re-enables legacy writes only after its persistent compare-and-swap succeeds.
+While native lexical authority is active, the unqualified legacy
 hybrid channel and the legacy-only status endpoint fail closed with structured
 `INDEX_NOT_READY`; Phase 8 does not introduce a replacement hybrid planner,
 fusion algorithm, or misleading legacy status projection.
 
-Promotion remains intentionally unreachable through production operator
-surfaces until equivalence/shadow evidence ingestion, verified rollback catch-up,
-restart qualification, and explicit operator tooling are complete. The local
-persistent controller is not distributed cutover authority.
+A local-host operator mailbox and explicit CLI commands are now available for
+standalone and single-node Raft deployments:
+
+```text
+mycel admin lexical-cutover status --control-dir DATA_DIR/control
+mycel admin lexical-cutover promote --control-dir DATA_DIR/control \
+  --expected-revision REVISION --equivalence-report REPORT.json
+mycel admin lexical-cutover rollback --control-dir DATA_DIR/control \
+  --expected-revision REVISION
+```
+
+Promotion ingests a bounded, strict `native-lexical-equivalence.v1` report with
+`qualified`, `compared_queries`, `mismatch_count`,
+`complete_index_version_ids`, one `{index_version_id, space_id, domain_id,
+revision}` record per version, and an RFC 3339 `completed_at`. It requires zero
+mismatches and at least one comparison, checks the exact complete active-ready
+version set and per-scope graph revisions twice with local writes
+quiesced for the final check, and stores only its canonical digest. Commands use
+private local files and bounded responses; ambiguous client timeouts require a
+status read rather than a blind retry. Multi-node commands fail closed with
+`DISTRIBUTED_CUTOVER_UNAVAILABLE`: the local persistent controller is not
+cluster-wide cutover authority.
 
 ## Phase 8G implementation checkpoint
 
@@ -399,8 +419,8 @@ report SHA-256 values were:
 These are development/source-contract results, not distributed or production
 performance evidence. Production runtime registration and graph-revision
 retention are now implemented and locally qualified. Phase 8H remains open for
-operator promotion tooling, verified rollback catch-up, non-destructive daemon restart,
-three-node promotion/rollback qualification, synchronized clean repository
+non-destructive daemon restart and standalone operator-command qualification,
+cluster-wide cutover authority, three-node promotion/rollback qualification, synchronized clean repository
 heads, and the final exit review.
 
 ## Validation

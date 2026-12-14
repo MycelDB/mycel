@@ -190,6 +190,10 @@ func TestNativeLexicalRuntimeReconcilesActiveVersionAndExecutes(t *testing.T) {
 	version.Lifecycle = indexmodel.VersionLifecycleActive
 	version.Readiness = catalogmodel.ReadinessReady
 	service.reconcile(ctx)
+	promotionScopes, err := service.PromotionScopes(ctx)
+	if err != nil || len(promotionScopes) != 1 || promotionScopes[0].IndexVersionID != string(version.ID) || promotionScopes[0].Revision != 1 {
+		t.Fatalf("promotion scopes=%+v err=%v", promotionScopes, err)
+	}
 	runtime, err := lexicalruntime.New(registry)
 	if err != nil {
 		t.Fatal(err)

@@ -87,6 +87,13 @@ type nativeLexicalRuntimeService struct {
 	reconcileLock sync.Mutex
 }
 
+type nativeLexicalPromotionScope struct {
+	IndexVersionID string
+	SpaceID        string
+	DomainID       string
+	Revision       uint64
+}
+
 type nativeLexicalVersion struct {
 	version          indexmodel.Version
 	plan             *lexicaldocument.Plan
@@ -494,6 +501,62 @@ func (s *nativeLexicalRuntimeService) ReadyForLexicalActivation(ctx context.Cont
 		}
 	}
 	return false, nil
+}
+
+func (s *nativeLexicalRuntimeService) PromotionScopes(ctx context.Context) ([]nativeLexicalPromotionScope, error) {
+	if s == nil {
+		return nil, errors.New("native lexical runtime is unavailable")
+	}
+	s.reconcileLock.Lock()
+	defer s.reconcileLock.Unlock()
+	scopes, err := s.scopes.ListIndexBuildScopes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]nativeLexicalPromotionScope, 0)
+	for _, scope := range scopes {
+		versions, _, err := s.catalog.ListVersions(ctx, scope, "", []indexmodel.VersionLifecycle{indexmodel.VersionLifecycleActive}, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, version := range versions {
+			if version.Kind != indexmodel.KindLexical || version.Lifecycle != indexmodel.VersionLifecycleActive {
+				continue
+			}
+			if version.Readiness != catalogmodel.ReadinessReady {
+				return nil, fmt.Errorf("native lexical version %s is not ready", version.ID)
+			}
+			ready := false
+			for attempt := 0; attempt < 3; attempt++ {
+				if err := s.reconcileVersion(ctx, version); err != nil {
+					return nil, err
+				}
+				current, err := s.graph.IndexBuildCurrentRevision(ctx, version.SpaceID, version.DomainID)
+				if err != nil {
+					return nil, err
+				}
+				s.mu.Lock()
+				state := s.versions[nativeLexicalVersionKey(version)]
+				s.mu.Unlock()
+				if state != nil && state.published == current && state.binding.SourceRevision == current {
+					if _, err := s.registry.Describe(ctx, retrievalservice.LexicalExecuteRequest{Scope: scope, IndexVersionID: version.ID}); err != nil {
+						return nil, err
+					}
+					out = append(out, nativeLexicalPromotionScope{IndexVersionID: string(version.ID), SpaceID: version.SpaceID, DomainID: version.DomainID, Revision: current})
+					ready = true
+					break
+				}
+			}
+			if !ready {
+				return nil, fmt.Errorf("native lexical version %s did not reach the current graph revision", version.ID)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no active ready native lexical versions are available")
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].IndexVersionID < out[j].IndexVersionID })
+	return out, nil
 }
 
 func (s *nativeLexicalRuntimeService) prepareVersion(ctx context.Context, version indexmodel.Version, revision uint64) (*nativeLexicalVersion, error) {
