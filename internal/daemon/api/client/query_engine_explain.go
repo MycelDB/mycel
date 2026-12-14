@@ -72,37 +72,138 @@ func protoQueryDiagnostics(diagnostics querylogical.Diagnostics) *clientv1.Query
 	case string(queryphysical.FamilyBoundedFullScan):
 		planKind = "fallback"
 	}
+	preconditions := make([]*clientv1.QueryExecutionPrecondition, 0, len(diagnostics.ExecutionPreconditions))
+	for _, precondition := range diagnostics.ExecutionPreconditions {
+		preconditions = append(preconditions, &clientv1.QueryExecutionPrecondition{Code: precondition.Code, Description: precondition.Description, Satisfied: precondition.Satisfied})
+	}
+	resourceEvidence := make([]*clientv1.QueryResourceLimitEvidence, 0, len(diagnostics.ResourceLimitEvidence))
+	for _, evidence := range diagnostics.ResourceLimitEvidence {
+		item := &clientv1.QueryResourceLimitEvidence{
+			Resource: queryResourceKindToProto(evidence.Resource), EffectiveLimit: evidence.EffectiveLimit, Used: evidence.Used,
+			Exhausted: evidence.Exhausted, ExhaustionReason: queryResourceReasonToProto(evidence.ExhaustionReason),
+		}
+		if evidence.HasCallerLimit {
+			caller := evidence.CallerLimit
+			item.CallerLimit = &caller
+		}
+		resourceEvidence = append(resourceEvidence, item)
+	}
+	cacheStatistics := &clientv1.QueryPlanCacheStatistics{
+		Hits: diagnostics.PlanCacheStatistics.Hits, Misses: diagnostics.PlanCacheStatistics.Misses,
+		Evictions: diagnostics.PlanCacheStatistics.Evictions, Entries: diagnostics.PlanCacheStatistics.Entries,
+		RetainedBytes: diagnostics.PlanCacheStatistics.RetainedBytes,
+	}
 	return &clientv1.QueryDiagnostics{
-		Plan:                diagnostics.Plan,
-		Indexes:             append([]string(nil), diagnostics.Indexes...),
-		FullScan:            diagnostics.FullScan,
-		IndexEntriesScanned: diagnosticInt32(diagnostics.IndexEntriesScanned),
-		NodesLoaded:         diagnosticInt32(diagnostics.NodesLoaded),
-		EdgesLoaded:         diagnosticInt32(diagnostics.EdgesLoaded),
-		RowsReturned:        diagnosticInt32(diagnostics.RowsReturned),
-		NextCursorKind:      diagnostics.NextCursorKind,
-		RejectedReason:      diagnostics.RejectedReason,
-		RequiredIndex:       diagnostics.RequiredIndex,
-		RootCount:           diagnosticInt32(diagnostics.RootCount),
-		Truncated:           diagnostics.Truncated,
-		TruncationReason:    diagnostics.TruncationReason,
-		RootScanMillis:      diagnostics.RootScanMillis,
-		ExpansionMillis:     diagnostics.ExpansionMillis,
-		AdjacencyScanCalls:  diagnosticInt32(diagnostics.AdjacencyScanCalls),
-		NodeReadCalls:       diagnosticInt32(diagnostics.NodeReadCalls),
-		Planner:             diagnostics.Planner,
-		PlannerVersion:      diagnostics.PlannerVersion,
-		PlanKind:            planKind,
-		PushedPredicates:    append([]string(nil), diagnostics.PushedPredicates...),
-		ResidualPredicates:  append([]string(nil), diagnostics.ResidualPredicates...),
-		RowsScanned:         diagnosticInt32(diagnostics.RowsScanned),
-		RowsProduced:        diagnosticInt32(diagnostics.RowsProduced),
-		CandidateCount:      diagnosticInt32(diagnostics.CandidateCount),
-		ExplainOnly:         diagnostics.ExplainOnly,
-		PlanningMillis:      diagnostics.PlanningMillis,
-		ExecutionMillis:     diagnostics.ExecutionMillis,
-		ShapingMillis:       diagnostics.ShapingMillis,
-		FallbackMode:        diagnostics.FallbackMode,
+		Plan:                            diagnostics.Plan,
+		Indexes:                         append([]string(nil), diagnostics.Indexes...),
+		FullScan:                        diagnostics.FullScan,
+		IndexEntriesScanned:             diagnosticInt32(diagnostics.IndexEntriesScanned),
+		NodesLoaded:                     diagnosticInt32(diagnostics.NodesLoaded),
+		EdgesLoaded:                     diagnosticInt32(diagnostics.EdgesLoaded),
+		RowsReturned:                    diagnosticInt32(diagnostics.RowsReturned),
+		NextCursorKind:                  diagnostics.NextCursorKind,
+		RejectedReason:                  diagnostics.RejectedReason,
+		RequiredIndex:                   diagnostics.RequiredIndex,
+		RootCount:                       diagnosticInt32(diagnostics.RootCount),
+		Truncated:                       diagnostics.Truncated,
+		TruncationReason:                diagnostics.TruncationReason,
+		RootScanMillis:                  diagnostics.RootScanMillis,
+		ExpansionMillis:                 diagnostics.ExpansionMillis,
+		AdjacencyScanCalls:              diagnosticInt32(diagnostics.AdjacencyScanCalls),
+		NodeReadCalls:                   diagnosticInt32(diagnostics.NodeReadCalls),
+		Planner:                         diagnostics.Planner,
+		PlannerVersion:                  diagnostics.PlannerVersion,
+		GqlRetrievalExtensionVersion:    diagnostics.GQLRetrievalExtensionVersion,
+		PlannerResourcePolicyVersion:    diagnostics.PlannerResourcePolicyVersion,
+		ResourceLimitEvidence:           resourceEvidence,
+		ExecutionPreconditions:          preconditions,
+		ExecutableInSelectedTransaction: diagnostics.ExecutableInSelectedTransaction,
+		PlanCacheStatistics:             cacheStatistics,
+		PlanKind:                        planKind,
+		PushedPredicates:                append([]string(nil), diagnostics.PushedPredicates...),
+		ResidualPredicates:              append([]string(nil), diagnostics.ResidualPredicates...),
+		RowsScanned:                     diagnosticInt32(diagnostics.RowsScanned),
+		RowsProduced:                    diagnosticInt32(diagnostics.RowsProduced),
+		CandidateCount:                  diagnosticInt32(diagnostics.CandidateCount),
+		ExplainOnly:                     diagnostics.ExplainOnly,
+		PlanningMillis:                  diagnostics.PlanningMillis,
+		ExecutionMillis:                 diagnostics.ExecutionMillis,
+		ShapingMillis:                   diagnostics.ShapingMillis,
+		FallbackMode:                    diagnostics.FallbackMode,
+	}
+}
+
+func queryResourceKindToProto(value string) clientv1.QueryResourceKind {
+	switch value {
+	case "retrieval_paths":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_RETRIEVAL_PATHS
+	case "term_expansions":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_TERM_EXPANSIONS
+	case "postings_or_index_entries":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_POSTINGS_OR_INDEX_ENTRIES
+	case "candidates":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_CANDIDATES
+	case "vectors":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_VECTORS
+	case "graph_start_nodes":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_GRAPH_START_NODES
+	case "nodes":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_NODES
+	case "edges":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_EDGES
+	case "adjacency_calls":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_ADJACENCY_CALLS
+	case "intermediate_rows":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_INTERMEDIATE_ROWS
+	case "output_rows":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_OUTPUT_ROWS
+	case "retained_memory_bytes":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_RETAINED_MEMORY_BYTES
+	case "parallel_workers":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_PARALLEL_WORKERS
+	case "traversal_depth":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_TRAVERSAL_DEPTH
+	case "deadline_millis":
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_DEADLINE_MILLIS
+	default:
+		return clientv1.QueryResourceKind_QUERY_RESOURCE_KIND_UNSPECIFIED
+	}
+}
+
+func queryResourceReasonToProto(value string) clientv1.QueryResourceExhaustionReason {
+	switch value {
+	case "RETRIEVAL_PATH_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_RETRIEVAL_PATH_LIMIT_EXCEEDED
+	case "TERM_EXPANSION_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_TERM_EXPANSION_LIMIT_EXCEEDED
+	case "POSTINGS_OR_INDEX_ENTRY_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_POSTINGS_OR_INDEX_ENTRY_LIMIT_EXCEEDED
+	case "CANDIDATE_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_CANDIDATE_LIMIT_EXCEEDED
+	case "VECTOR_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_VECTOR_LIMIT_EXCEEDED
+	case "GRAPH_START_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_GRAPH_START_LIMIT_EXCEEDED
+	case "NODE_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_NODE_LIMIT_EXCEEDED
+	case "EDGE_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_EDGE_LIMIT_EXCEEDED
+	case "ADJACENCY_CALL_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_ADJACENCY_CALL_LIMIT_EXCEEDED
+	case "INTERMEDIATE_ROW_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_INTERMEDIATE_ROW_LIMIT_EXCEEDED
+	case "OUTPUT_ROW_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_OUTPUT_ROW_LIMIT_EXCEEDED
+	case "RETAINED_MEMORY_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_RETAINED_MEMORY_LIMIT_EXCEEDED
+	case "PARALLEL_WORKER_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_PARALLEL_WORKER_LIMIT_EXCEEDED
+	case "TRAVERSAL_DEPTH_LIMIT_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_TRAVERSAL_DEPTH_LIMIT_EXCEEDED
+	case "DEADLINE_EXCEEDED":
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_DEADLINE_EXCEEDED
+	default:
+		return clientv1.QueryResourceExhaustionReason_QUERY_RESOURCE_EXHAUSTION_REASON_UNSPECIFIED
 	}
 }
 

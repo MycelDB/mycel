@@ -15,16 +15,20 @@ import (
 
 const (
 	defaultSubtreeMaxNodes       = 10_000
-	defaultMaxIndexEntries       = 50_000
+	defaultMaxIndexEntries       = 1_000_000
 	defaultMaxEdgesLoaded        = 50_000
 	defaultMaxAdjacencyCalls     = 10_000
+	defaultMaxRetrievalPaths     = 8
+	defaultMaxTermExpansions     = 1_000
 	defaultMaxCandidates         = 50_000
 	defaultMaxOutputRows         = 10_000
-	defaultMaxMemoryBytes        = 64 << 20
+	defaultMaxMemoryBytes        = 128 << 20
 	defaultPathMaxStartNodes     = 1_000
-	defaultMaxIntermediateRows   = 10_000
+	defaultMaxIntermediateRows   = 50_000
 	defaultMaxNodesLoaded        = 50_000
 	defaultMaxSemanticCandidates = 500
+	defaultMaxParallelWorkers    = 8
+	defaultMaxExecutionMillis    = 30_000
 	defaultStructuredDepth       = 64
 	defaultGQLDepth              = 5
 )
@@ -68,6 +72,7 @@ func Build(bound querybinding.BoundStatement, environment Environment) (Plan, er
 
 	query := *statement.Read
 	rules := []func(querylogical.Query) (Plan, bool, error){
+		p.planDirectSearch,
 		p.planIndexedPath,
 		p.planIndexedAdjacency,
 		p.planNodeIDLookup,
@@ -92,6 +97,53 @@ func Build(bound querybinding.BoundStatement, environment Environment) (Plan, er
 		return Plan{}, err
 	}
 	return p.finish(plan, bound, query), nil
+}
+
+func (p planner) planDirectSearch(query querylogical.Query) (Plan, bool, error) {
+	if query.Search == nil {
+		return Plan{}, false, nil
+	}
+	search := *query.Search
+	if !p.environment.Capabilities.Retrievals {
+		return Plan{}, true, p.unavailable("direct SEARCH access is unavailable")
+	}
+	if search.TargetAlias != query.Start.Alias {
+		return Plan{}, true, p.invalid("direct SEARCH currently requires the MATCH start alias")
+	}
+	if len(query.Steps) != 0 {
+		return Plan{}, true, p.invalid("direct SEARCH with graph traversal is not yet available")
+	}
+	family := FamilyLexicalRetrieval
+	accessKind := AccessLexicalRetrieval
+	name := "LexicalRetrieval"
+	switch search.Kind {
+	case querylogical.SearchKindLexical:
+		if search.InputKind != querylogical.SearchInputText {
+			return Plan{}, true, p.invalid("lexical SEARCH requires text input")
+		}
+	case querylogical.SearchKindVector:
+		family, accessKind, name = FamilyVectorRetrieval, AccessVectorRetrieval, "VectorRetrieval"
+		if search.InputKind != querylogical.SearchInputText && search.InputKind != querylogical.SearchInputVector {
+			return Plan{}, true, p.invalid("vector SEARCH requires text or typed-vector input")
+		}
+	default:
+		return Plan{}, true, p.invalid("unsupported SEARCH kind %q", search.Kind)
+	}
+	return Plan{
+		Name: name, Family: family,
+		Access: AccessPath{
+			Kind: accessKind, StartAlias: query.Start.Alias, Labels: append([]string(nil), query.Start.Labels...), Index: search.IndexID,
+			Retrieval: &RetrievalAccess{
+				TargetAlias: search.TargetAlias, Kind: search.Kind, IndexID: search.IndexID, IndexVersionID: search.IndexVersionID,
+				IndexStructuralFingerprint: search.IndexStructuralFingerprint, SecurityPopulationVersionID: search.SecurityPopulationVersionID,
+				MembershipPolicyFingerprint: search.MembershipPolicyFingerprint,
+				InputKind:                   search.InputKind, QueryParameter: search.QueryParameter, TopParameter: search.TopParameter, HitAlias: search.HitAlias,
+			},
+		},
+		Indexes: []IndexUse{{Name: search.IndexID}}, ResidualPredicate: query.Predicate,
+		Ordering: OrderingGuarantee{Stable: true, Source: "retrieval_rank"}, Cursor: nativeCursor("retrieval_rank"),
+		Limits: p.resourceLimits(query, family),
+	}, true, nil
 }
 
 func (p planner) planIndexedPath(query querylogical.Query) (Plan, bool, error) {
@@ -558,7 +610,7 @@ func mutationOperator(kind querylogical.MutationKind) (string, OperatorKind, err
 
 func nativeReadFamily(family Family) bool {
 	switch family {
-	case FamilyNodeIDLookup, FamilyLabelIndex, FamilyTagIndex, FamilyIndexedPath, FamilyIndexedAdjacency, FamilyIndexedEquality, FamilySemantic, FamilyIndexedPredicate, FamilyIndexedOrder, FamilyIndexedSubtree, FamilyBoundedFullScan:
+	case FamilyNodeIDLookup, FamilyLabelIndex, FamilyTagIndex, FamilyIndexedPath, FamilyIndexedAdjacency, FamilyIndexedEquality, FamilySemantic, FamilyLexicalRetrieval, FamilyVectorRetrieval, FamilyIndexedPredicate, FamilyIndexedOrder, FamilyIndexedSubtree, FamilyBoundedFullScan:
 		return true
 	default:
 		return false
@@ -584,6 +636,10 @@ func operatorPipeline(plan Plan, query querylogical.Query) Operator {
 		accessKind = OperatorCompoundIndex
 	case FamilySemantic:
 		accessKind = OperatorSemanticCandidates
+	case FamilyLexicalRetrieval:
+		accessKind = OperatorLexicalAccess
+	case FamilyVectorRetrieval:
+		accessKind = OperatorVectorExactSearch
 	case FamilyIndexedSubtree:
 		rootScan := Operator{Kind: OperatorOrderedIndex, Name: "OrderedNodePropertyIndexScan"}
 		access := Operator{Kind: OperatorSubtree, Name: plan.Name, Inputs: []Operator{rootScan}}
@@ -774,11 +830,15 @@ func predicateAliases(predicate querylogical.Predicate) map[string]struct{} {
 
 func (p planner) resourceLimits(query querylogical.Query, family Family) ResourceLimits {
 	limits := ResourceLimits{
+		MaxRetrievalPaths:   defaultMaxRetrievalPaths,
+		MaxTermExpansions:   defaultMaxTermExpansions,
 		MaxCandidates:       defaultMaxCandidates,
 		MaxIntermediateRows: defaultMaxIntermediateRows,
 		MaxOutputRows:       defaultMaxOutputRows,
 		MaxMemoryBytes:      defaultMaxMemoryBytes,
 		MaxTraversalDepth:   maxQueryDepth(query, p),
+		MaxParallelWorkers:  defaultMaxParallelWorkers,
+		MaxExecutionMillis:  defaultMaxExecutionMillis,
 	}
 	switch family {
 	case FamilyIndexedPath:
@@ -804,6 +864,14 @@ func (p planner) resourceLimits(query querylogical.Query, family Family) Resourc
 	case FamilySemantic:
 		limits.MaxSemanticCandidates = semanticCandidateLimit(query)
 		limits.MaxNodesLoaded = limits.MaxSemanticCandidates
+	case FamilyLexicalRetrieval, FamilyVectorRetrieval:
+		limits.MaxRetrievalPaths = 1
+		limits.MaxCandidates = defaultMaxCandidates
+		limits.MaxNodesLoaded = defaultMaxNodesLoaded
+		limits.MaxIndexEntries = defaultMaxIndexEntries
+		if family == FamilyVectorRetrieval {
+			limits.MaxVectorsScored = 100_000
+		}
 	case FamilyBoundedFullScan:
 		limits.MaxNodesLoaded, limits.MaxEdgesLoaded = graphLimits(query)
 		if len(query.Steps) > 0 {

@@ -75,6 +75,7 @@ type Request struct {
 	Limit            uint32
 	MinimumScore     *float64
 	Strategy         lexicalranking.SearchStrategy
+	Budget           *lexicalranking.SearchBudget
 }
 
 type BindingWork struct {
@@ -121,6 +122,9 @@ func Execute(ctx context.Context, view *lexicalreadview.View, resolver AnalyzerR
 	if err != nil {
 		return Response{}, err
 	}
+	if request.Budget != nil && request.Budget.MaximumTermExpansions != 0 && b.work.TokensProduced > request.Budget.MaximumTermExpansions {
+		return Response{}, fmt.Errorf("%w: analyzed term expansions exceed %d", ErrExpressionLimit, request.Budget.MaximumTermExpansions)
+	}
 	strategy := request.Strategy
 	if strategy == "" {
 		strategy = lexicalranking.SearchStrategyDAATAuto
@@ -128,6 +132,7 @@ func Execute(ctx context.Context, view *lexicalreadview.View, resolver AnalyzerR
 	response, err := view.Search(ctx, lexicalreadview.SearchRequest{
 		Expression: bound, Ranking: request.Ranking, EligibleEntities: append([]retrievalmodel.EntityRef(nil), request.EligibleEntities...),
 		ProjectionIDs: append([]string(nil), request.ProjectionIDs...), Limit: request.Limit, MinimumScore: request.MinimumScore, Strategy: strategy,
+		Budget: request.Budget,
 	})
 	if err != nil {
 		return Response{}, err

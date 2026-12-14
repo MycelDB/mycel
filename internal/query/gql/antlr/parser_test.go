@@ -69,15 +69,22 @@ func TestParserParsesPathBinding(t *testing.T) {
 	}
 }
 
-func TestParserParsesTextAndSemanticPredicates(t *testing.T) {
+func TestParserParsesTextPredicateAndDirectSearch(t *testing.T) {
 	queries := []string{
 		"MATCH (n:Note) WHERE TEXT_CONTAINS(n.payload.text, 'graph memory') RETURN n",
-		"MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'graph memory', TOP 10) RETURN n",
+		"MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' VERSION 'v1' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score, RANK(hit) AS rank, EVIDENCE(hit) AS evidence ORDER BY SCORE(hit) DESC FETCH FIRST 10 ROWS ONLY",
+		"MATCH (n:Note) SEARCH n USING VECTOR INDEX 'notes-vector' QUERY VECTOR $vector AS hit RETURN n, SCORE(hit) AS score",
 	}
 	for _, query := range queries {
 		if tree, err := Parse(query); err != nil || tree == nil {
 			t.Fatalf("Parse(%q) tree=%v error=%v", query, tree, err)
 		}
+	}
+}
+
+func TestParserRejectsRemovedSemanticSimilar(t *testing.T) {
+	if tree, err := Parse("MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'graph memory', TOP 10) RETURN n"); err == nil || tree != nil {
+		t.Fatalf("Parse() tree=%v error=%v, want rejection", tree, err)
 	}
 }
 

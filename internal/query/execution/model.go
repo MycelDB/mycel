@@ -16,11 +16,18 @@ const DefaultBatchSize = 128
 // BindingRow contains aliases produced by an access operator. Projected is
 // populated by projection or aggregation operators; the source bindings remain
 // available for ordering and graph-result assembly.
+type RetrievalBinding struct {
+	Score    float64
+	Rank     uint32
+	Evidence querylogical.RetrievalEvidence
+}
+
 type BindingRow struct {
 	Nodes      map[string]graph.Node
 	Edges      map[string]graph.Edge
 	Paths      map[string]querylogical.Path
 	Trees      map[string]querylogical.Tree
+	Retrievals map[string]RetrievalBinding
 	GraphNodes []graph.Node
 	GraphEdges []graph.Edge
 	Projected  querylogical.Row
@@ -46,12 +53,15 @@ type Operator interface {
 // SliceSource exposes an already-materialized bounded row slice through the
 // common pull-operator lifecycle.
 type SliceSource struct {
-	rows      []BindingRow
-	batchSize int
-	tracker   *Tracker
-	offset    int
-	opened    bool
-	closed    bool
+	rows           []BindingRow
+	batchSize      int
+	tracker        *Tracker
+	memoryTracker  *Tracker
+	retainedBytes  int64
+	memoryReserved bool
+	offset         int
+	opened         bool
+	closed         bool
 }
 
 func NewSliceSource(rows []BindingRow, batchSize int, tracker *Tracker) *SliceSource {
@@ -59,6 +69,22 @@ func NewSliceSource(rows []BindingRow, batchSize int, tracker *Tracker) *SliceSo
 		batchSize = DefaultBatchSize
 	}
 	return &SliceSource{rows: rows, batchSize: batchSize, tracker: tracker}
+}
+
+// NewRetainedSliceSource reserves bounded retained memory for an already
+// materialized access batch and releases it exactly once on close.
+func NewRetainedSliceSource(rows []BindingRow, batchSize int, retainedBytes int64, tracker *Tracker) (*SliceSource, error) {
+	source := NewSliceSource(rows, batchSize, nil)
+	if retainedBytes <= 0 || tracker == nil {
+		return source, nil
+	}
+	if err := tracker.ReserveMemory(retainedBytes); err != nil {
+		return nil, err
+	}
+	source.memoryTracker = tracker
+	source.retainedBytes = retainedBytes
+	source.memoryReserved = true
+	return source, nil
 }
 
 func (s *SliceSource) Open(ctx context.Context) error {
@@ -105,6 +131,10 @@ func (s *SliceSource) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.memoryReserved && s.memoryTracker != nil {
+		s.memoryTracker.ReleaseMemory(s.retainedBytes)
+		s.memoryReserved = false
+	}
 	return nil
 }
 

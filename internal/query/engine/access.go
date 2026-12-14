@@ -21,7 +21,9 @@ import (
 )
 
 type executionContinuation struct {
-	semanticIdentity string
+	semanticIdentity  string
+	retrievalStateID  string
+	newRetrievalState bool
 }
 
 func (e *Engine) indexedSource(ctx context.Context, execution ExecutionContext, prepared PreparedQuery, tracker *queryexecution.Tracker, cursor indexedCursor, nextRowsReturned int64, continuation *executionContinuation) (queryexecution.Operator, error) {
@@ -98,6 +100,8 @@ func (e *Engine) indexedSource(ctx context.Context, execution ExecutionContext, 
 		return e.predicateSetSource(execution, prepared, tracker, false)
 	case queryphysical.FamilySemantic:
 		return e.semanticSource(execution, prepared, tracker, cursor, nextRowsReturned, resumeCursor, resumeOffset, resuming, batchSize, continuation)
+	case queryphysical.FamilyLexicalRetrieval, queryphysical.FamilyVectorRetrieval:
+		return e.retrievalSource(ctx, execution, prepared, tracker, cursor, continuation)
 	case queryphysical.FamilyIndexedAdjacency:
 		return e.adjacencySource(execution, prepared, tracker, cursor, nextRowsReturned, batchSize)
 	case queryphysical.FamilyIndexedPath:

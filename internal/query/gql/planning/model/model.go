@@ -45,7 +45,21 @@ type QueryNodesOperation struct {
 	StringPredicates        []StringPredicate
 	TextPredicates          []TextContainsPredicate
 	SemanticPredicates      []SemanticSimilarPredicate
+	Search                  *SearchSpec
 	OrderBy                 []OrderItem
+}
+
+// SearchSpec retains structural resource identities and parameter names while
+// excluding request values from the planned template.
+type SearchSpec struct {
+	TargetAlias    string
+	Kind           string
+	IndexID        string
+	IndexVersionID string
+	InputKind      string
+	QueryParameter string
+	TopParameter   string
+	HitAlias       string
 }
 
 func (QueryNodesOperation) operation() {}
@@ -68,6 +82,7 @@ type QueryPatternOperation struct {
 	StringPredicates        []StringPredicate
 	TextPredicates          []TextContainsPredicate
 	SemanticPredicates      []SemanticSimilarPredicate
+	Search                  *SearchSpec
 	OrderBy                 []OrderItem
 }
 
@@ -91,6 +106,7 @@ type QueryPathOperation struct {
 	StringPredicates        []StringPredicate
 	TextPredicates          []TextContainsPredicate
 	SemanticPredicates      []SemanticSimilarPredicate
+	Search                  *SearchSpec
 	OrderBy                 []OrderItem
 }
 
@@ -222,6 +238,9 @@ const (
 	ReturnVariable  ReturnItemKind = "variable"
 	ReturnProperty  ReturnItemKind = "property"
 	ReturnAggregate ReturnItemKind = "aggregate"
+	ReturnScore     ReturnItemKind = "score"
+	ReturnRank      ReturnItemKind = "rank"
+	ReturnEvidence  ReturnItemKind = "evidence"
 )
 
 type ReturnItem struct {
@@ -235,6 +254,7 @@ type ReturnItem struct {
 	AggregateAlias     string
 	AggregateNamespace string
 	AggregateProperty  string
+	SearchAlias        string
 }
 
 type AggregateItem struct {
@@ -342,8 +362,9 @@ const (
 )
 
 type OrderItem struct {
-	Variable  string
-	Namespace string
-	Property  string
-	Direction SortDirection
+	Variable       string
+	Namespace      string
+	Property       string
+	SearchFunction ReturnItemKind
+	Direction      SortDirection
 }

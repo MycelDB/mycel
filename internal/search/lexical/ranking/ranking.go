@@ -93,11 +93,29 @@ const (
 	SearchStrategyDAATLexicalFirst SearchStrategy = "DAAT_LEXICAL_FIRST"
 )
 
+type SearchBudget struct {
+	MaximumTermExpansions    uint64
+	MaximumPostingsDecoded   uint64
+	MaximumDocumentsExamined uint64
+	MaximumDocumentsScored   uint64
+}
+
 type SearchRequest struct {
 	Expression          *Expression
 	Ranking             indexmodel.LexicalRankingConfiguration
 	EligibleDocumentIDs []string
 	Strategy            SearchStrategy
+	Budget              *SearchBudget
+}
+
+type ResourceLimitError struct {
+	Resource string
+	Used     uint64
+	Maximum  uint64
+}
+
+func (e *ResourceLimitError) Error() string {
+	return fmt.Sprintf("lexical ranking: %s limit exceeded: used %d, maximum %d", e.Resource, e.Used, e.Maximum)
 }
 
 type Result struct {
@@ -112,6 +130,7 @@ type Work struct {
 	DocumentsExamined uint64
 	DocumentsScored   uint64
 	PostingsDecoded   uint64
+	budget            *SearchBudget
 }
 
 type SearchResponse struct {
@@ -337,7 +356,7 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 	if err != nil {
 		return SearchResponse{}, err
 	}
-	work := Work{EligibleDocuments: uint64(len(eligible))}
+	work := Work{EligibleDocuments: uint64(len(eligible)), budget: request.Budget}
 	evaluationUniverse := eligible
 	if strategy == SearchStrategyDAATLexicalFirst {
 		evaluationUniverse = c.completeUniverse()
@@ -345,6 +364,9 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 	var matches map[string]matchEvidence
 	if strategy == SearchStrategyExhaustive {
 		work.DocumentsExamined = uint64(len(evaluationUniverse))
+		if err := checkSearchBudget(work); err != nil {
+			return SearchResponse{}, err
+		}
 		matches, err = c.evaluate(ctx, request.Expression, nil, evaluationUniverse)
 	} else {
 		matches, err = c.evaluateDAAT(ctx, request.Expression, nil, evaluationUniverse, &work)
@@ -364,6 +386,9 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 		document := c.documents[documentID]
 		score := c.score(document, clauses, ranking)
 		work.DocumentsScored++
+		if err := checkSearchBudget(work); err != nil {
+			return SearchResponse{}, err
+		}
 		results = append(results, Result{DocumentID: documentID, Score: score, MatchedTerms: sortedSet(evidence.terms), MatchedFields: sortedUUIDSet(evidence.fields)})
 	}
 	sort.Slice(results, func(i, j int) bool {
@@ -373,6 +398,27 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 		return uuidLess(results[i].DocumentID, results[j].DocumentID)
 	})
 	return SearchResponse{Results: results, Strategy: strategy, Work: work}, nil
+}
+
+func checkSearchBudget(work Work) error {
+	if work.budget == nil {
+		return nil
+	}
+	checks := []struct {
+		resource string
+		used     uint64
+		maximum  uint64
+	}{
+		{"postings decoded", work.PostingsDecoded, work.budget.MaximumPostingsDecoded},
+		{"documents examined", work.DocumentsExamined, work.budget.MaximumDocumentsExamined},
+		{"documents scored", work.DocumentsScored, work.budget.MaximumDocumentsScored},
+	}
+	for _, check := range checks {
+		if check.maximum != 0 && check.used > check.maximum {
+			return &ResourceLimitError{Resource: check.resource, Used: check.used, Maximum: check.maximum}
+		}
+	}
+	return nil
 }
 
 func (c *Corpus) resolveSearchStrategy(requested SearchStrategy, eligible int) (SearchStrategy, error) {
@@ -530,6 +576,9 @@ func (c *Corpus) matchTermDAAT(ctx context.Context, term string, scope []string,
 			}
 			work.PostingsDecoded++
 			work.DocumentsExamined++
+			if err := checkSearchBudget(*work); err != nil {
+				return nil, err
+			}
 			if _, allowed := universe[documentID]; !allowed {
 				continue
 			}
@@ -570,6 +619,9 @@ func (c *Corpus) matchPhraseDAAT(ctx context.Context, terms []string, positions 
 			}
 			work.PostingsDecoded++
 			work.DocumentsExamined++
+			if err := checkSearchBudget(*work); err != nil {
+				return nil, err
+			}
 			if _, allowed := universe[documentID]; !allowed {
 				continue
 			}

@@ -526,7 +526,7 @@ func TestEngineExplainDescribesNativeBroadScanWithoutExecuting(t *testing.T) {
 	if diagnostics.Plan != "StreamingNodeScan" || diagnostics.PlanKind != string(queryphysical.FamilyBoundedFullScan) {
 		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
-	if diagnostics.PlannerVersion != "qrx11" || diagnostics.FallbackMode != "broad_graph_fallback" || !diagnostics.ExplainOnly || diagnostics.AccessPath != string(queryphysical.AccessNodeScan) {
+	if diagnostics.PlannerVersion != "qrx12" || diagnostics.FallbackMode != "broad_graph_fallback" || !diagnostics.ExplainOnly || diagnostics.AccessPath != string(queryphysical.AccessNodeScan) {
 		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
 	if len(diagnostics.Operators) == 0 || diagnostics.ResourceLimits.MaxNodesLoaded == 0 || diagnostics.RowsScanned != 0 || diagnostics.NodesLoaded != 0 {
@@ -579,6 +579,147 @@ func TestEngineFacadeMapsCanceledContextsToTypedErrors(t *testing.T) {
 	assertQueryErrorCode(t, err, querylogical.ErrorCanceled)
 	_, err = engine.Execute(ctx, queryengine.ExecutionContext{}, queryengine.PreparedQuery{})
 	assertQueryErrorCode(t, err, querylogical.ErrorCanceled)
+}
+
+type recordingRetrievalReader struct {
+	request  queryengine.RetrievalRequest
+	batch    queryengine.RetrievalBatch
+	calls    int
+	rechecks int
+}
+
+func (r *recordingRetrievalReader) ExecuteRetrieval(_ context.Context, request queryengine.RetrievalRequest) (queryengine.RetrievalBatch, error) {
+	r.calls++
+	r.request = request
+	return r.batch, nil
+}
+
+func TestEngineExecutesDirectLexicalRetrievalWithTypedValues(t *testing.T) {
+	nodeID := uuid.New()
+	domainID := uuid.New()
+	entities := &recordingEntityReader{byID: map[string]graph.Node{nodeID.String(): {ID: nodeID, DomainID: domainID, Labels: []string{"Note"}}}}
+	retrievals := &recordingRetrievalReader{batch: queryengine.RetrievalBatch{
+		Candidates: []queryengine.RetrievalCandidate{{EntityKind: "node", EntityID: nodeID.String(), Score: 3.25, Rank: 1, Evidence: queryengine.RetrievalEvidence{PathID: "path-1", Kind: queryengine.RetrievalKindLexical, Lexical: &queryengine.LexicalRetrievalEvidence{DocumentID: nodeID.String(), IndexID: "index-1", IndexVersionID: "version-1", RankingAlgorithm: "BM25"}}}},
+		Work:       queryengine.RetrievalWork{CandidatesExamined: 4, IndexEntriesExamined: 7, RetainedMemoryBytes: 128},
+	}}
+	engine := queryengine.New(queryengine.Ports{Entities: entities, Retrievals: retrievals})
+	query := querylogical.Query{
+		Source:     querylogical.SourceStructured,
+		AccessMode: querylogical.AccessModeReadOnly,
+		Start:      querylogical.NodePattern{Alias: "n", Labels: []string{"Note"}},
+		Search:     &querylogical.DirectSearch{TargetAlias: "n", Kind: querylogical.SearchKindLexical, IndexID: "index-1", InputKind: querylogical.SearchInputText, QueryParameter: "query", TopParameter: "top", HitAlias: "hit"},
+		Returns: []querylogical.Projection{
+			{Kind: querylogical.ProjectionNode, Alias: "n", OutputName: "node"},
+			{Kind: querylogical.ProjectionScore, SearchAlias: "hit", OutputName: "score"},
+			{Kind: querylogical.ProjectionRank, SearchAlias: "hit", OutputName: "rank"},
+			{Kind: querylogical.ProjectionEvidence, SearchAlias: "hit", OutputName: "evidence"},
+		},
+		Page: querylogical.PageSpec{Size: 10},
+	}
+	tx := sessionmodel.GraphTransaction{ID: "tx-1", PrincipalID: "principal-1", AuthSessionID: "auth-1", SpaceID: uuid.NewString(), DomainID: domainID.String(), Mode: sessionmodel.TransactionModeReadOnly, State: sessionmodel.TransactionStateActive, BaseRevision: 12}
+	planning := queryengine.PlanningContext{Transaction: tx, Domain: queryengine.DomainPolicy{ExplicitSearchable: true}, Parameters: map[string]querylogical.Value{"query": {Kind: querylogical.ValueString, String: "alpha"}, "top": {Kind: querylogical.ValueUnsigned, Unsigned: 5}}}
+	prepared, err := engine.Prepare(context.Background(), planning, querylogical.ReadStatement(query))
+	if err != nil {
+		t.Fatalf("prepare direct retrieval: %v", err)
+	}
+	if prepared.Physical.Family != queryphysical.FamilyLexicalRetrieval {
+		t.Fatalf("unexpected physical family %q", prepared.Physical.Family)
+	}
+	result, err := engine.Execute(context.Background(), queryengine.ExecutionContext{Transaction: tx}, prepared)
+	if err != nil {
+		t.Fatalf("execute direct retrieval: %v", err)
+	}
+	if retrievals.calls != 1 || retrievals.request.QueryText != "alpha" || retrievals.request.Limit != 5 {
+		t.Fatalf("unexpected retrieval request: calls=%d request=%+v", retrievals.calls, retrievals.request)
+	}
+	if len(result.Rows) != 1 || result.Rows[0].Fields["score"].Score == nil || *result.Rows[0].Fields["score"].Score != 3.25 || result.Rows[0].Fields["rank"].Rank == nil || *result.Rows[0].Fields["rank"].Rank != 1 || result.Rows[0].Fields["evidence"].Evidence == nil {
+		t.Fatalf("unexpected direct retrieval row: %+v", result.Rows)
+	}
+	if result.Diagnostics.CandidateCount != 4 || result.Diagnostics.IndexEntriesScanned != 7 || !result.Diagnostics.ExecutableInSelectedTransaction {
+		t.Fatalf("unexpected retrieval diagnostics: %+v", result.Diagnostics)
+	}
+}
+
+func TestEnginePlanCacheKeysDirectRetrievalByParameterTypeNotValue(t *testing.T) {
+	engine := queryengine.New(queryengine.Ports{Retrievals: &recordingRetrievalReader{}, Entities: &recordingEntityReader{byID: map[string]graph.Node{}}})
+	statement := querylogical.ReadStatement(querylogical.Query{Source: querylogical.SourceStructured, AccessMode: querylogical.AccessModeReadOnly, Start: querylogical.NodePattern{Alias: "n"}, Search: &querylogical.DirectSearch{TargetAlias: "n", Kind: querylogical.SearchKindLexical, IndexID: "index-1", IndexVersionID: "version-1", InputKind: querylogical.SearchInputText, QueryParameter: "query", HitAlias: "hit"}, Returns: []querylogical.Projection{{Kind: querylogical.ProjectionNode, Alias: "n"}}})
+	tx := sessionmodel.GraphTransaction{ID: "tx-cache", PrincipalID: "principal-1", SpaceID: uuid.NewString(), DomainID: uuid.NewString(), Mode: sessionmodel.TransactionModeReadOnly, State: sessionmodel.TransactionStateActive}
+	first := queryengine.PlanningContext{Transaction: tx, Domain: queryengine.DomainPolicy{ExplicitSearchable: true}, Parameters: map[string]querylogical.Value{"query": {Kind: querylogical.ValueString, String: "private first query"}}}
+	if _, err := engine.Prepare(context.Background(), first, statement); err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.Parameters = map[string]querylogical.Value{"query": {Kind: querylogical.ValueString, String: "different private query"}}
+	prepared, err := engine.Prepare(context.Background(), second, statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostics, err := engine.Explain(context.Background(), second, prepared.Statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diagnostics.PlanCacheStatistics.Hits < 2 || diagnostics.PlanCacheStatistics.Entries != 1 {
+		t.Fatalf("cache statistics = %+v", diagnostics.PlanCacheStatistics)
+	}
+}
+
+func TestEngineRetrievalContinuationDoesNotReinvokeCandidateOrProviderWork(t *testing.T) {
+	domainID := uuid.New()
+	nodes := make([]graph.Node, 0, 3)
+	byID := make(map[string]graph.Node, 3)
+	candidates := make([]queryengine.RetrievalCandidate, 0, 3)
+	for rank := 1; rank <= 3; rank++ {
+		node := graph.Node{ID: uuid.New(), DomainID: domainID, Labels: []string{"Note"}}
+		nodes = append(nodes, node)
+		byID[node.ID.String()] = node
+		candidates = append(candidates, queryengine.RetrievalCandidate{EntityKind: "node", EntityID: node.ID.String(), Score: float64(4 - rank), Rank: uint32(rank), Evidence: queryengine.RetrievalEvidence{PathID: "path-1", Kind: queryengine.RetrievalKindLexical}})
+	}
+	retrievals := &recordingRetrievalReader{}
+	retrievals.batch = queryengine.RetrievalBatch{Candidates: candidates, Work: queryengine.RetrievalWork{RetrievalPaths: 1, CandidatesExamined: 3}, Recheck: func(context.Context) error { retrievals.rechecks++; return nil }}
+	engine := queryengine.New(queryengine.Ports{Entities: &recordingEntityReader{nodes: nodes, byID: byID}, Retrievals: retrievals})
+	query := querylogical.Query{Source: querylogical.SourceStructured, AccessMode: querylogical.AccessModeReadOnly, Start: querylogical.NodePattern{Alias: "n"}, Search: &querylogical.DirectSearch{TargetAlias: "n", Kind: querylogical.SearchKindLexical, IndexID: "index-1", IndexVersionID: "version-1", InputKind: querylogical.SearchInputText, QueryParameter: "query", HitAlias: "hit"}, Returns: []querylogical.Projection{{Kind: querylogical.ProjectionNode, Alias: "n"}}, Page: querylogical.PageSpec{Size: 2}}
+	tx := sessionmodel.GraphTransaction{ID: "tx-page", PrincipalID: "principal-1", AuthSessionID: "auth-1", SpaceID: uuid.NewString(), DomainID: domainID.String(), Mode: sessionmodel.TransactionModeReadOnly, State: sessionmodel.TransactionStateActive, BaseRevision: 12}
+	planning := queryengine.PlanningContext{Transaction: tx, Domain: queryengine.DomainPolicy{ExplicitSearchable: true}, Parameters: map[string]querylogical.Value{"query": {Kind: querylogical.ValueString, String: "alpha"}}}
+	prepared, err := engine.Prepare(context.Background(), planning, querylogical.ReadStatement(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.Execute(context.Background(), queryengine.ExecutionContext{Transaction: tx}, prepared)
+	if err != nil || len(first.Rows) != 2 || first.NextCursor == "" {
+		t.Fatalf("first page rows=%d cursor=%q err=%v", len(first.Rows), first.NextCursor, err)
+	}
+	query.Page.Cursor = first.NextCursor
+	prepared, err = engine.Prepare(context.Background(), planning, querylogical.ReadStatement(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := engine.Execute(context.Background(), queryengine.ExecutionContext{Transaction: tx}, prepared)
+	if err != nil || len(second.Rows) != 1 || second.NextCursor != "" {
+		t.Fatalf("second page rows=%d cursor=%q err=%v", len(second.Rows), second.NextCursor, err)
+	}
+	if retrievals.calls != 1 || retrievals.rechecks != 1 {
+		t.Fatalf("retrieval calls=%d rechecks=%d, want 1/1", retrievals.calls, retrievals.rechecks)
+	}
+}
+
+func TestEngineRejectsDirectRetrievalExecutionInReadWriteTransactionBeforePortAccess(t *testing.T) {
+	retrievals := &recordingRetrievalReader{}
+	engine := queryengine.New(queryengine.Ports{Entities: &recordingEntityReader{}, Retrievals: retrievals})
+	query := querylogical.Query{Source: querylogical.SourceStructured, AccessMode: querylogical.AccessModeReadOnly, Start: querylogical.NodePattern{Alias: "n"}, Search: &querylogical.DirectSearch{TargetAlias: "n", Kind: querylogical.SearchKindLexical, IndexID: "index-1", InputKind: querylogical.SearchInputText, QueryParameter: "query", HitAlias: "hit"}, Returns: []querylogical.Projection{{Kind: querylogical.ProjectionNode, Alias: "n"}}}
+	tx := sessionmodel.GraphTransaction{ID: "tx-rw", Mode: sessionmodel.TransactionModeReadWrite, State: sessionmodel.TransactionStateActive, BaseRevision: 1}
+	prepared, err := engine.Prepare(context.Background(), queryengine.PlanningContext{Transaction: tx, Domain: queryengine.DomainPolicy{ExplicitSearchable: true}, Parameters: map[string]querylogical.Value{"query": {Kind: querylogical.ValueString, String: "alpha"}}}, querylogical.ReadStatement(query))
+	if err != nil {
+		t.Fatalf("prepare read-write retrieval explainable plan: %v", err)
+	}
+	diagnostics, err := engine.Explain(context.Background(), prepared.Planning, prepared.Statement)
+	if err != nil || diagnostics.ExecutableInSelectedTransaction || len(diagnostics.ExecutionPreconditions) != 1 || diagnostics.ExecutionPreconditions[0].Satisfied {
+		t.Fatalf("unexpected read-write explain diagnostics: diagnostics=%+v err=%v", diagnostics, err)
+	}
+	_, err = engine.Execute(context.Background(), queryengine.ExecutionContext{Transaction: tx}, prepared)
+	var queryErr *querylogical.QueryError
+	if !errors.As(err, &queryErr) || queryErr.Code != querylogical.ErrorTransactionLocalRetrievalUnsupported || retrievals.calls != 0 {
+		t.Fatalf("expected pre-access transaction-local rejection, calls=%d err=%v", retrievals.calls, err)
+	}
 }
 
 func broadPlanningContext(tx sessionmodel.GraphTransaction) queryengine.PlanningContext {

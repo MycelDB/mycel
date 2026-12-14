@@ -10,6 +10,12 @@ import (
 	lexicalexecution "github.com/myceldb/mycel/internal/search/lexical/execution"
 )
 
+type LexicalExecutionBudget struct {
+	MaximumTermExpansions     uint64
+	MaximumPostingsDecoded    uint64
+	MaximumCandidatesExamined uint64
+}
+
 type LexicalExecuteRequest struct {
 	Scope             indexservice.Scope
 	PrincipalID       string
@@ -24,6 +30,7 @@ type LexicalExecuteRequest struct {
 	Limit             uint32
 	MinimumScore      *float64
 	Policy            retrievalmodel.RetrievalPolicy
+	ExecutionBudget   *LexicalExecutionBudget
 }
 
 type LexicalExecuteResult struct {

@@ -231,7 +231,6 @@ func TestQRX1StructuredAdapterPreservesCompleteTypedReadVocabulary(t *testing.T)
 			{Expr: &clientv1.Expr_Null{Null: &clientv1.NullExpr{Alias: "a", Name: "payload.summary", IsNull: true}}},
 			{Expr: &clientv1.Expr_StringPredicate{StringPredicate: &clientv1.StringPredicateExpr{Value: property("a", "title"), Query: "graph", Mode: clientv1.StringPredicateMode_STRING_PREDICATE_MODE_CONTAINS}}},
 			{Expr: &clientv1.Expr_Text{Text: &clientv1.TextSearchExpr{Alias: "a", Field: "payload.text", Query: "memory"}}},
-			{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "a", Field: "payload.text", Query: "related", RuleRef: "rule-1", EmbeddingBindingKey: "body", Limit: 7}}},
 			{Expr: &clientv1.Expr_LessThan{LessThan: &clientv1.LessThanExpr{Left: property("a", "rank"), Right: literal(structpb.NewNumberValue(20))}}},
 			{Expr: &clientv1.Expr_Between{Between: &clientv1.BetweenExpr{Value: property("a", "rank"), Low: literal(structpb.NewNumberValue(1)), High: literal(structpb.NewNumberValue(10))}}},
 		}}}},
@@ -274,18 +273,11 @@ func TestQRX1StructuredAdapterPreservesCompleteTypedReadVocabulary(t *testing.T)
 		t.Fatalf("order = %+v", got.OrderBy)
 	}
 	leaves := append(append([]querylogical.Leaf(nil), got.PredicatePlan.PushdownEligible...), got.PredicatePlan.Residual...)
-	var semantic *querylogical.Leaf
 	var settings *querylogical.Value
 	for i := range leaves {
-		if leaves[i].Kind == querylogical.LeafSemantic {
-			semantic = &leaves[i]
-		}
 		if leaves[i].Kind == querylogical.LeafComparison && leaves[i].Left != nil && leaves[i].Left.Field != nil && leaves[i].Left.Field.Name == "settings" {
 			settings = leaves[i].Right
 		}
-	}
-	if semantic == nil || semantic.RuleRef != "rule-1" || semantic.EmbeddingBindingKey != "body" || semantic.Limit != 7 {
-		t.Fatalf("semantic leaf = %+v", semantic)
 	}
 	if settings == nil || settings.Kind != querylogical.ValueObject || !settings.Object["enabled"].Bool || settings.Object["weights"].List[1].Number != 2.5 {
 		t.Fatalf("settings value = %+v", settings)

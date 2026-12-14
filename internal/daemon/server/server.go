@@ -360,9 +360,10 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		Indexes:            cfg.GraphManager,
 		Catalog:            cfg.SchemaManager,
 		SemanticCandidates: clientapi.NewQuerySemanticCandidateReader(cfg.SemanticManager),
+		Retrievals:         clientapi.NewQueryRetrievalReader(cfg.RetrievalManager, cfg.QueryEmbeddingResolver, cfg.IndexManager),
 		Mutations:          cfg.GraphManager,
 	})
-	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithClientRequestRouter(clientRouter)
+	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithIndexManager(cfg.IndexManager).WithClientRequestRouter(clientRouter)
 	searchAPI := clientapi.NewSearchService(cfg.LexicalManager, cfg.SpaceManager, cfg.GraphManager).WithHybridRRFRankConstant(cfg.SearchConfig.HybridRRFK).WithSemanticManager(cfg.SemanticManager).WithClientRequestRouter(clientRouter)
 	if cfg.RetrievalManager != nil && cfg.LexicalCutover != nil {
 		searchAPI.WithNativeLexicalCutover(cfg.RetrievalManager, cfg.LexicalCutover)

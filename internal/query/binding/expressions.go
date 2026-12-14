@@ -197,6 +197,16 @@ func (b *binder) validateValueWithParameters(value querylogical.Value, resolving
 			return b.invalid("value alias %q is not defined", value.Binding)
 		}
 		return nil
+	case querylogical.ValueScore, querylogical.ValueRank, querylogical.ValueEvidence:
+		if b.searchAlias == "" || value.Binding != b.searchAlias {
+			return b.invalid("retrieval value requires the active search alias")
+		}
+		return nil
+	case querylogical.ValueTypedVector:
+		if value.TypedVector == nil || strings.TrimSpace(value.TypedVector.EmbeddingTypeID) == "" || len(value.TypedVector.Float32LE) == 0 || len(value.TypedVector.Float32LE)%4 != 0 {
+			return b.invalid("typed vector parameter is invalid")
+		}
+		return nil
 	case querylogical.ValueField:
 		if value.Field == nil {
 			return b.invalid("field value requires a field reference")
@@ -242,6 +252,13 @@ func (b *binder) validateValueWithParameters(value querylogical.Value, resolving
 
 func (b *binder) validateProjections(projections []querylogical.Projection) error {
 	for i, projection := range projections {
+		switch projection.Kind {
+		case querylogical.ProjectionScore, querylogical.ProjectionRank, querylogical.ProjectionEvidence:
+			if b.searchAlias == "" || projection.SearchAlias != b.searchAlias {
+				return b.invalid("retrieval projection %d requires the active search alias", i)
+			}
+			continue
+		}
 		variable, ok := b.variables[projection.Alias]
 		if !ok {
 			return b.invalid("projection %d alias %q is not defined", i, projection.Alias)
@@ -326,7 +343,16 @@ func (b *binder) validateOutputNames(projections []querylogical.Projection, aggr
 	for _, projection := range projections {
 		name := projection.OutputName
 		if name == "" {
-			name = projection.Alias
+			switch projection.Kind {
+			case querylogical.ProjectionScore:
+				name = "score"
+			case querylogical.ProjectionRank:
+				name = "rank"
+			case querylogical.ProjectionEvidence:
+				name = "evidence"
+			default:
+				name = projection.Alias
+			}
 			if projection.Kind == querylogical.ProjectionScalar && projection.Field != nil && projection.Field.Name != "" {
 				name = projection.Field.Alias + "." + projection.Field.Name
 				if projection.Field.Namespace != querylogical.NamespaceProperties {

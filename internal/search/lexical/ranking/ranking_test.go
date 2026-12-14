@@ -142,6 +142,28 @@ func TestDAATGraphFirstAndLexicalFirstAreExhaustiveEquivalent(t *testing.T) {
 	}
 }
 
+func TestSearchBudgetFailsClosedAtPostingsAndCandidates(t *testing.T) {
+	corpus := targetCorpus(t, [][]lexicaldocument.Document{rankingDocuments(true)})
+	eligible := []string{doc1, doc2, doc3}
+	for _, test := range []struct {
+		name     string
+		budget   *SearchBudget
+		resource string
+		limit    uint64
+	}{
+		{name: "postings", budget: &SearchBudget{MaximumPostingsDecoded: 1}, resource: "postings decoded", limit: 1},
+		{name: "candidates", budget: &SearchBudget{MaximumDocumentsExamined: 1}, resource: "documents examined", limit: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response, err := corpus.Search(SearchRequest{Expression: Or(Term("graph"), Term("memory")), EligibleDocumentIDs: eligible, Strategy: SearchStrategyDAATLexicalFirst, Budget: test.budget})
+			var limitErr *ResourceLimitError
+			if !errors.As(err, &limitErr) || limitErr.Resource != test.resource || limitErr.Maximum != test.limit || limitErr.Used <= limitErr.Maximum {
+				t.Fatalf("limit error = %#v (%v), work=%+v", limitErr, err, response.Work)
+			}
+		})
+	}
+}
+
 func TestPhrasePreservesAnalyzedPositionGaps(t *testing.T) {
 	document := rankingDocument(doc1, "00000000-0000-4000-8000-000000000091", 9, true, map[string][]string{titleField: {"graph", "memory"}, bodyField: {"other"}, slugField: {"slug"}})
 	document.Fields[0].Values[0].Tokens[1].Position = 2

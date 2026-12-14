@@ -191,6 +191,7 @@ type SearchRequest struct {
 	Limit               uint32
 	MinimumScore        *float64
 	Strategy            lexicalranking.SearchStrategy
+	Budget              *lexicalranking.SearchBudget
 }
 
 type SearchResult struct {
@@ -324,6 +325,7 @@ func (v *View) Search(ctx context.Context, request SearchRequest) (SearchRespons
 		Ranking:             request.Ranking,
 		EligibleDocumentIDs: eligible,
 		Strategy:            request.Strategy,
+		Budget:              request.Budget,
 	})
 	if err != nil {
 		return SearchResponse{}, err

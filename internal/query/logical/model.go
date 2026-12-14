@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	queryparameter "github.com/myceldb/mycel/internal/query/parameter"
 )
 
 // Source identifies the surface that produced a logical query. It is
@@ -38,6 +40,7 @@ type Query struct {
 	Start         NodePattern   `json:"start"`
 	Steps         []Step        `json:"steps,omitempty"`
 	PathAlias     string        `json:"path_alias,omitempty"`
+	Search        *DirectSearch `json:"search,omitempty"`
 	Predicate     *Predicate    `json:"predicate,omitempty"`
 	PredicatePlan PredicatePlan `json:"predicate_plan,omitempty"`
 	Returns       []Projection  `json:"returns,omitempty"`
@@ -157,25 +160,33 @@ const (
 	ValueParameter   ValueKind = "parameter"
 	ValueDate        ValueKind = "date"
 	ValueCurrentDate ValueKind = "current_date"
+	ValueTypedVector ValueKind = "typed_vector"
+	ValueScore       ValueKind = "score"
+	ValueRank        ValueKind = "rank"
+	ValueEvidence    ValueKind = "evidence"
 )
 
 // Value is a typed literal or expression operand. Number uses float64 to
 // preserve equivalence with structured API values; Integer and Unsigned retain
 // larger GQL integer literals without precision loss.
 type Value struct {
-	Kind       ValueKind        `json:"kind"`
-	Binding    string           `json:"binding,omitempty"`
-	Field      *FieldRef        `json:"field,omitempty"`
-	Bool       bool             `json:"bool,omitempty"`
-	Number     float64          `json:"number,omitempty"`
-	Integer    int64            `json:"integer,omitempty"`
-	Unsigned   uint64           `json:"unsigned,omitempty"`
-	String     string           `json:"string,omitempty"`
-	List       []Value          `json:"list,omitempty"`
-	Object     map[string]Value `json:"object,omitempty"`
-	Parameter  string           `json:"parameter,omitempty"`
-	OffsetDays int32            `json:"offset_days,omitempty"`
+	Kind        ValueKind        `json:"kind"`
+	Binding     string           `json:"binding,omitempty"`
+	Field       *FieldRef        `json:"field,omitempty"`
+	Bool        bool             `json:"bool,omitempty"`
+	Number      float64          `json:"number,omitempty"`
+	Integer     int64            `json:"integer,omitempty"`
+	Unsigned    uint64           `json:"unsigned,omitempty"`
+	String      string           `json:"string,omitempty"`
+	List        []Value          `json:"list,omitempty"`
+	Object      map[string]Value `json:"object,omitempty"`
+	Parameter   string           `json:"parameter,omitempty"`
+	TypedVector *TypedVector     `json:"typed_vector,omitempty"`
+	OffsetDays  int32            `json:"offset_days,omitempty"`
 }
+
+// TypedVector is the neutral exact Float32 query-vector parameter.
+type TypedVector = queryparameter.TypedVector
 
 // BindingValue constructs a whole-binding expression.
 func BindingValue(alias string) Value {
@@ -183,6 +194,10 @@ func BindingValue(alias string) Value {
 }
 
 // FieldValue constructs a field-reference expression.
+func RetrievalValue(kind ValueKind, searchAlias string) Value {
+	return Value{Kind: kind, Binding: searchAlias}
+}
+
 func FieldValue(alias string, name string) Value {
 	field := ParseFieldRef(alias, name)
 	return Value{Kind: ValueField, Field: &field}
@@ -196,6 +211,17 @@ func NativeValue(value any) Value {
 	switch v := value.(type) {
 	case Value:
 		return v
+	case TypedVector:
+		vector := v
+		vector.Float32LE = append([]byte(nil), v.Float32LE...)
+		return Value{Kind: ValueTypedVector, TypedVector: &vector}
+	case *TypedVector:
+		if v == nil {
+			return Value{Kind: ValueNull}
+		}
+		vector := *v
+		vector.Float32LE = append([]byte(nil), v.Float32LE...)
+		return Value{Kind: ValueTypedVector, TypedVector: &vector}
 	case bool:
 		return Value{Kind: ValueBool, Bool: v}
 	case string:
@@ -297,19 +323,53 @@ func (v Value) IsFiniteNumber() bool {
 type ProjectionKind string
 
 const (
-	ProjectionNode   ProjectionKind = "node"
-	ProjectionEdge   ProjectionKind = "edge"
-	ProjectionTree   ProjectionKind = "tree"
-	ProjectionScalar ProjectionKind = "scalar"
-	ProjectionPath   ProjectionKind = "path"
+	ProjectionNode     ProjectionKind = "node"
+	ProjectionEdge     ProjectionKind = "edge"
+	ProjectionTree     ProjectionKind = "tree"
+	ProjectionScalar   ProjectionKind = "scalar"
+	ProjectionPath     ProjectionKind = "path"
+	ProjectionScore    ProjectionKind = "score"
+	ProjectionRank     ProjectionKind = "rank"
+	ProjectionEvidence ProjectionKind = "evidence"
 )
 
 // Projection describes one output field.
 type Projection struct {
-	Kind       ProjectionKind `json:"kind"`
-	Alias      string         `json:"alias"`
-	Field      *FieldRef      `json:"field,omitempty"`
-	OutputName string         `json:"output_name,omitempty"`
+	Kind        ProjectionKind `json:"kind"`
+	Alias       string         `json:"alias"`
+	Field       *FieldRef      `json:"field,omitempty"`
+	SearchAlias string         `json:"search_alias,omitempty"`
+	OutputName  string         `json:"output_name,omitempty"`
+}
+
+type SearchKind string
+
+const (
+	SearchKindLexical SearchKind = "lexical"
+	SearchKindVector  SearchKind = "vector"
+)
+
+type SearchInputKind string
+
+const (
+	SearchInputText   SearchInputKind = "text"
+	SearchInputVector SearchInputKind = "vector"
+)
+
+// DirectSearch is one immutable-resource retrieval path in a read statement.
+// Query values remain in PlanningContext.Parameters and are referenced by name.
+type DirectSearch struct {
+	TargetAlias                 string          `json:"target_alias"`
+	Kind                        SearchKind      `json:"kind"`
+	IndexID                     string          `json:"index_id"`
+	IndexVersionID              string          `json:"index_version_id,omitempty"`
+	IndexStructuralFingerprint  string          `json:"index_structural_fingerprint,omitempty"`
+	SecurityPopulationVersionID string          `json:"security_population_version_id,omitempty"`
+	MembershipPolicyFingerprint string          `json:"membership_policy_fingerprint,omitempty"`
+	InputKind                   SearchInputKind `json:"input_kind"`
+	QueryParameter              string          `json:"query_parameter"`
+	TopParameter                string          `json:"top_parameter,omitempty"`
+	HitAlias                    string          `json:"hit_alias"`
 }
 
 type AggregateFunction string

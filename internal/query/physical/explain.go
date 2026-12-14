@@ -32,6 +32,8 @@ func Explain(plan Plan) querylogical.Diagnostics {
 		CursorSchemaBound:   plan.Cursor.Schema,
 		CursorLegacyForm:    plan.Cursor.LegacyForm,
 		ResourceLimits: querylogical.DiagnosticResourceLimits{
+			MaxRetrievalPaths:           plan.Limits.MaxRetrievalPaths,
+			MaxTermExpansions:           plan.Limits.MaxTermExpansions,
 			MaxCandidates:               plan.Limits.MaxCandidates,
 			MaxIndexEntries:             plan.Limits.MaxIndexEntries,
 			MaxStartNodes:               plan.Limits.MaxStartNodes,
@@ -45,6 +47,8 @@ func Explain(plan Plan) querylogical.Diagnostics {
 			MaxVectorsScored:            plan.Limits.MaxVectorsScored,
 			MaxAuthoritativeVectorBytes: plan.Limits.MaxAuthoritativeVectorBytes,
 			MaxTraversalDepth:           plan.Limits.MaxTraversalDepth,
+			MaxParallelWorkers:          plan.Limits.MaxParallelWorkers,
+			MaxExecutionMillis:          plan.Limits.MaxExecutionMillis,
 		},
 	}
 }

@@ -48,6 +48,14 @@ type SemanticCandidateReader interface {
 	SearchCandidates(ctx context.Context, request SemanticCandidateRequest) (SemanticCandidateBatch, error)
 }
 
+// RetrievalReader executes one snapshot/security-bound direct lexical or
+// vector retrieval path. Implementations own concrete catalog, authorization,
+// inference and index-runtime integration; the query engine sees only neutral
+// candidates, public evidence and bounded work statistics.
+type RetrievalReader interface {
+	ExecuteRetrieval(ctx context.Context, request RetrievalRequest) (RetrievalBatch, error)
+}
+
 // MutationWriter provides statement-atomic graph mutations for read-write
 // query plans. BeginMutationStatement returns a scoped context that serializes
 // transaction writes and a graph-owned bounded undo journal. Finish commits the
@@ -73,6 +81,7 @@ type Ports struct {
 	Indexes            IndexReader
 	Catalog            CatalogReader
 	SemanticCandidates SemanticCandidateReader
+	Retrievals         RetrievalReader
 	Mutations          MutationWriter
 }
 
@@ -83,6 +92,7 @@ type CapabilitySet struct {
 	Indexes            bool
 	Catalog            bool
 	SemanticCandidates bool
+	Retrievals         bool
 	Mutations          bool
 }
 
@@ -120,4 +130,97 @@ type SemanticWarning struct {
 type SemanticCandidateBatch struct {
 	Candidates []SemanticCandidate
 	Warnings   []SemanticWarning
+}
+
+// RetrievalKind identifies the one direct access path selected by SEARCH.
+type RetrievalKind string
+
+const (
+	RetrievalKindLexical RetrievalKind = "LEXICAL"
+	RetrievalKindVector  RetrievalKind = "VECTOR"
+)
+
+// RetrievalInputKind keeps natural-language and canonical typed-vector inputs
+// distinct through the consumer-owned port.
+type RetrievalInputKind string
+
+const (
+	RetrievalInputText   RetrievalInputKind = "TEXT"
+	RetrievalInputVector RetrievalInputKind = "VECTOR"
+)
+
+// RetrievalRequest is one fully resolved direct retrieval execution request.
+// QueryText and VectorFloat32LE are execution-only values and must never be
+// retained in diagnostics, tokens, cache keys or logs.
+type RetrievalRequest struct {
+	Transaction           sessionmodel.GraphTransaction
+	Kind                  RetrievalKind
+	InputKind             RetrievalInputKind
+	IndexID               string
+	IndexVersionID        string
+	QueryText             string
+	VectorFloat32LE       []byte
+	EmbeddingTypeID       string
+	Limit                 uint32
+	MaximumTermExpansions uint64
+	MaximumCandidates     uint64
+	MaximumIndexEntries   uint64
+	MaximumVectorsScored  uint64
+	MaximumVectorBytes    uint64
+	MaximumRetainedMemory uint64
+}
+
+// RetrievalEvidence is the authorization-safe public evidence attached to one
+// direct retrieval hit.
+type RetrievalEvidence struct {
+	PathID  string
+	Kind    RetrievalKind
+	Vector  *VectorRetrievalEvidence
+	Lexical *LexicalRetrievalEvidence
+}
+
+type VectorRetrievalEvidence struct {
+	EmbeddingID                  string
+	EmbeddingSetID               string
+	EmbeddingDefinitionVersionID string
+	IndexID                      string
+	IndexVersionID               string
+	IndexGenerationID            string
+	Metric                       string
+	RawMetricValue               float64
+	RawMetricOrientation         string
+}
+
+type LexicalRetrievalEvidence struct {
+	DocumentID             string
+	ProjectionID           string
+	IndexID                string
+	IndexVersionID         string
+	IndexGenerationID      string
+	RankingAlgorithm       string
+	MatchedLexicalFieldIDs []string
+}
+
+type RetrievalCandidate struct {
+	EntityKind string
+	EntityID   string
+	Score      float64
+	Rank       uint32
+	Evidence   RetrievalEvidence
+}
+
+type RetrievalWork struct {
+	RetrievalPaths           uint64
+	TermExpansions           uint64
+	CandidatesExamined       uint64
+	IndexEntriesExamined     uint64
+	VectorsScored            uint64
+	AuthoritativeVectorBytes uint64
+	RetainedMemoryBytes      uint64
+}
+
+type RetrievalBatch struct {
+	Candidates []RetrievalCandidate
+	Work       RetrievalWork
+	Recheck    func(context.Context) error
 }

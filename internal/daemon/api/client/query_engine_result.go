@@ -5,8 +5,11 @@ import (
 	"errors"
 	"strings"
 
+	structured "github.com/myceldb/mycel/internal/daemon/api/structured"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	querylogical "github.com/myceldb/mycel/internal/query/logical"
+	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -72,8 +75,66 @@ func protoNeutralCell(cell querylogical.Cell) *clientv1.QueryValue {
 		if cell.Scalar != nil {
 			return &clientv1.QueryValue{Value: &clientv1.QueryValue_Scalar{Scalar: protoNeutralValue(*cell.Scalar)}}
 		}
+	case querylogical.CellScore:
+		if cell.Score != nil {
+			return &clientv1.QueryValue{Value: &clientv1.QueryValue_Score{Score: &clientv1.QueryScoreValue{Value: *cell.Score}}}
+		}
+	case querylogical.CellRank:
+		if cell.Rank != nil {
+			return &clientv1.QueryValue{Value: &clientv1.QueryValue_Rank{Rank: &clientv1.QueryRankValue{Value: *cell.Rank}}}
+		}
+	case querylogical.CellEvidence:
+		if cell.Evidence != nil {
+			return &clientv1.QueryValue{Value: &clientv1.QueryValue_Evidence{Evidence: protoNeutralRetrievalEvidence(*cell.Evidence)}}
+		}
 	}
 	return &clientv1.QueryValue{Value: &clientv1.QueryValue_Scalar{Scalar: structpb.NewNullValue()}}
+}
+
+func protoNeutralRetrievalEvidence(value querylogical.RetrievalEvidence) *clientv1.QueryRetrievalEvidence {
+	kind := commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_UNSPECIFIED
+	if value.Kind == "LEXICAL" {
+		kind = commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_LEXICAL
+	} else if value.Kind == "VECTOR" {
+		kind = commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_VECTOR
+	}
+	out := &clientv1.QueryRetrievalEvidence{PathId: value.PathID, Kind: kind}
+	if value.Vector != nil {
+		metric := commonv1.VectorMetric_VECTOR_METRIC_UNSPECIFIED
+		switch value.Vector.Metric {
+		case "COSINE":
+			metric = commonv1.VectorMetric_VECTOR_METRIC_COSINE
+		case "INNER_PRODUCT":
+			metric = commonv1.VectorMetric_VECTOR_METRIC_INNER_PRODUCT
+		case "SQUARED_L2":
+			metric = commonv1.VectorMetric_VECTOR_METRIC_SQUARED_L2
+		}
+		orientation := commonv1.MetricOrientation_METRIC_ORIENTATION_UNSPECIFIED
+		if value.Vector.RawMetricOrientation == "HIGHER_IS_BETTER" {
+			orientation = commonv1.MetricOrientation_METRIC_ORIENTATION_HIGHER_IS_BETTER
+		} else if value.Vector.RawMetricOrientation == "LOWER_IS_BETTER" {
+			orientation = commonv1.MetricOrientation_METRIC_ORIENTATION_LOWER_IS_BETTER
+		}
+		out.Evidence = &clientv1.QueryRetrievalEvidence_Vector{Vector: &clientv1.VectorRetrievalEvidence{
+			EmbeddingId: value.Vector.EmbeddingID, EmbeddingSetId: value.Vector.EmbeddingSetID,
+			EmbeddingDefinitionVersionId: value.Vector.EmbeddingDefinitionVersionID,
+			IndexId:                      value.Vector.IndexID, IndexVersionId: value.Vector.IndexVersionID, IndexGenerationId: value.Vector.IndexGenerationID,
+			Metric: metric, RawMetricValue: value.Vector.RawMetricValue, RawMetricOrientation: orientation,
+		}}
+	} else if value.Lexical != nil {
+		algorithm := commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_UNSPECIFIED
+		if value.Lexical.RankingAlgorithm == "BM25" {
+			algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25
+		} else if value.Lexical.RankingAlgorithm == "BM25F" {
+			algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F
+		}
+		out.Evidence = &clientv1.QueryRetrievalEvidence_Lexical{Lexical: &clientv1.LexicalRetrievalEvidence{
+			LexicalDocumentId: value.Lexical.DocumentID, ProjectionId: value.Lexical.ProjectionID,
+			IndexId: value.Lexical.IndexID, IndexVersionId: value.Lexical.IndexVersionID, IndexGenerationId: value.Lexical.IndexGenerationID,
+			RankingAlgorithm: algorithm, MatchedLexicalFieldIds: append([]string(nil), value.Lexical.MatchedLexicalFieldIDs...),
+		}}
+	}
+	return out
 }
 
 func protoNeutralNode(node querylogical.Node) *clientv1.Node {
@@ -174,6 +235,10 @@ func mapQueryEngineError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var retrievalErr *retrievalmodel.Error
+	if errors.As(err, &retrievalErr) {
+		return structured.Retrieval(err, nil)
+	}
 	var queryErr *querylogical.QueryError
 	if !errors.As(err, &queryErr) {
 		return status.Error(codes.Internal, err.Error())
@@ -187,14 +252,21 @@ func mapQueryEngineError(err error) error {
 	case querylogical.ErrorStaleCursor:
 		return status.Error(codes.InvalidArgument, queryErr.Error())
 	case querylogical.ErrorResourceExhausted:
+		if queryErr.ResourceExhaustionReason != "" {
+			unit := "count"
+			if strings.Contains(queryErr.Resource, "byte") || strings.Contains(queryErr.Resource, "memory") {
+				unit = "bytes"
+			}
+			return structured.Error(codes.ResourceExhausted, queryErr.ResourceExhaustionReason, queryErr.Error(), commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, &commonv1.MycelErrorDetail{Limit: &commonv1.LimitErrorDetail{LimitName: queryErr.Resource, Requested: queryErr.ResourceUsed, EffectiveLimit: queryErr.ResourceLimit, Unit: unit}})
+		}
 		return status.Error(codes.ResourceExhausted, queryErr.Error())
-	case querylogical.ErrorUnavailableAccessPath:
+	case querylogical.ErrorUnavailableAccessPath, querylogical.ErrorTransactionLocalRetrievalUnsupported:
 		return status.Error(codes.FailedPrecondition, queryErr.Error())
 	case querylogical.ErrorUnsupportedPlan:
 		return status.Error(codes.Unimplemented, queryErr.Error())
 	case querylogical.ErrorCanceled:
 		if errors.Is(queryErr, context.DeadlineExceeded) {
-			return status.Error(codes.DeadlineExceeded, queryErr.Error())
+			return structured.Error(codes.DeadlineExceeded, "DEADLINE_EXCEEDED", "query execution deadline was reached", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, &commonv1.MycelErrorDetail{Limit: &commonv1.LimitErrorDetail{LimitName: "deadline_millis", Unit: "milliseconds"}})
 		}
 		return status.Error(codes.Canceled, queryErr.Error())
 	case querylogical.ErrorDependencyFailure:

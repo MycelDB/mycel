@@ -110,6 +110,7 @@ type ExecutionStatistics struct {
 	LexicalDocumentsAnalyzed     uint64
 	LexicalSourceBytesRead       uint64
 	PostingsDecoded              uint64
+	TermExpansions               uint64
 }
 
 type ExecuteResult struct {

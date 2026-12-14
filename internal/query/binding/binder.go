@@ -15,6 +15,8 @@ const (
 	gqlTraversalDepthCap        = 5
 )
 
+const defaultMaximumRetrievalQueryTextBytes = 64 << 10
+
 type binder struct {
 	environment  Environment
 	source       querylogical.Source
@@ -24,6 +26,7 @@ type binder struct {
 	edgeBindings map[string][]schemamodel.EdgeType
 	variableSet  map[string]struct{}
 	order        []string
+	searchAlias  string
 }
 
 // Bind validates a neutral statement and returns deterministic binding
@@ -146,6 +149,9 @@ func (b *binder) bindRead(query querylogical.Query, mutationMatch bool) error {
 		}
 		fromAlias = step.Target.Alias
 	}
+	if err := b.validateSearch(query.Search, mutationMatch); err != nil {
+		return err
+	}
 	if err := b.validatePredicate(query.Predicate); err != nil {
 		return err
 	}
@@ -172,6 +178,64 @@ func (b *binder) bindRead(query querylogical.Query, mutationMatch bool) error {
 	if query.Safety.MaxNodes < 0 || query.Safety.MaxEdges < 0 {
 		return b.invalid("query safety limits must be non-negative")
 	}
+	return nil
+}
+
+func (b *binder) validateSearch(search *querylogical.DirectSearch, mutationMatch bool) error {
+	if search == nil {
+		return nil
+	}
+	if mutationMatch {
+		return querylogical.NewError(querylogical.ErrorTransactionLocalRetrievalUnsupported, "bind query", "retrieval is not allowed in a mutation statement", nil)
+	}
+	variable, ok := b.variables[search.TargetAlias]
+	if !ok || variable.Kind != VariableNode {
+		return b.invalid("search target %q is not a node", search.TargetAlias)
+	}
+	if strings.TrimSpace(search.IndexID) == "" || strings.TrimSpace(search.QueryParameter) == "" || strings.TrimSpace(search.HitAlias) == "" {
+		return b.invalid("search requires index, query parameter, and hit alias")
+	}
+	if _, exists := b.variables[search.HitAlias]; exists {
+		return b.invalid("search alias %q conflicts with a graph variable", search.HitAlias)
+	}
+	query, ok := b.environment.Parameters[search.QueryParameter]
+	if !ok {
+		return b.invalid("missing parameter %q", search.QueryParameter)
+	}
+	switch search.Kind {
+	case querylogical.SearchKindLexical:
+		if search.InputKind != querylogical.SearchInputText || query.Kind != querylogical.ValueString {
+			return b.invalid("lexical search requires a text parameter")
+		}
+		if strings.TrimSpace(query.String) == "" || len(query.String) > defaultMaximumRetrievalQueryTextBytes {
+			return querylogical.NewError(querylogical.ErrorResourceExhausted, "bind query", "retrieval query text exceeds the 64 KiB limit", nil).WithResourceExhaustion("query text bytes", "QUERY_TEXT_BYTES_LIMIT_EXCEEDED", uint64(len(query.String)), defaultMaximumRetrievalQueryTextBytes)
+		}
+	case querylogical.SearchKindVector:
+		if search.InputKind == querylogical.SearchInputText && query.Kind != querylogical.ValueString {
+			return b.invalid("vector text search requires a text parameter")
+		}
+		if search.InputKind == querylogical.SearchInputText && (strings.TrimSpace(query.String) == "" || len(query.String) > defaultMaximumRetrievalQueryTextBytes) {
+			return querylogical.NewError(querylogical.ErrorResourceExhausted, "bind query", "retrieval query text exceeds the 64 KiB limit", nil).WithResourceExhaustion("query text bytes", "QUERY_TEXT_BYTES_LIMIT_EXCEEDED", uint64(len(query.String)), defaultMaximumRetrievalQueryTextBytes)
+		}
+		if search.InputKind == querylogical.SearchInputVector && query.Kind != querylogical.ValueTypedVector {
+			return b.invalid("vector search requires a typed-vector parameter")
+		}
+		if search.InputKind != querylogical.SearchInputText && search.InputKind != querylogical.SearchInputVector {
+			return b.invalid("vector search input is unsupported")
+		}
+	default:
+		return b.invalid("search kind %q is unsupported", search.Kind)
+	}
+	if search.TopParameter != "" {
+		top, ok := b.environment.Parameters[search.TopParameter]
+		if !ok {
+			return b.invalid("missing parameter %q", search.TopParameter)
+		}
+		if top.Kind != querylogical.ValueNumber && top.Kind != querylogical.ValueInteger && top.Kind != querylogical.ValueUnsigned {
+			return b.invalid("search TOP must be a positive integer parameter")
+		}
+	}
+	b.searchAlias = search.HitAlias
 	return nil
 }
 

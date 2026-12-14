@@ -72,10 +72,19 @@ func (r *Runtime) ExecuteLexical(ctx context.Context, request retrievalservice.L
 		return retrievalservice.LexicalExecuteResult{}, err
 	}
 	defer view.Close()
+	var executionBudget *lexicalranking.SearchBudget
+	if request.ExecutionBudget != nil {
+		executionBudget = &lexicalranking.SearchBudget{
+			MaximumTermExpansions:    request.ExecutionBudget.MaximumTermExpansions,
+			MaximumPostingsDecoded:   request.ExecutionBudget.MaximumPostingsDecoded,
+			MaximumDocumentsExamined: request.ExecutionBudget.MaximumCandidatesExamined,
+			MaximumDocumentsScored:   request.ExecutionBudget.MaximumCandidatesExamined,
+		}
+	}
 	response, err := lexicalexecution.Execute(ctx, view, resolved.AnalyzerResolver, lexicalexecution.Request{
 		Expression: request.Expression, Ranking: request.Ranking, EligibleEntities: request.EligibleEntities,
 		ProjectionIDs: request.ProjectionIDs, Limit: request.Limit, MinimumScore: request.MinimumScore,
-		Strategy: lexicalranking.SearchStrategyDAATAuto,
+		Strategy: lexicalranking.SearchStrategyDAATAuto, Budget: executionBudget,
 	})
 	if err != nil {
 		return retrievalservice.LexicalExecuteResult{}, normalizeExecutionError(err)
@@ -131,7 +140,8 @@ func (r *Runtime) ExecuteLexical(ctx context.Context, request retrievalservice.L
 		},
 		Statistics: retrievalmodel.ExecutionStatistics{
 			CandidatesExamined: response.Search.Work.DocumentsExamined, LexicalDocumentsAnalyzed: evidence.CoverageProof.QueryLocalDocuments,
-			LexicalSourceBytesRead: evidence.CoverageProof.LexicalSourceBytes, PostingsDecoded: response.Search.Work.PostingsDecoded, Elapsed: time.Since(started),
+			LexicalSourceBytesRead: evidence.CoverageProof.LexicalSourceBytes, PostingsDecoded: response.Search.Work.PostingsDecoded,
+			TermExpansions: response.BindingWork.TokensProduced, Elapsed: time.Since(started),
 		},
 	}
 	return retrievalservice.LexicalExecuteResult{Result: result, Security: security}, nil
@@ -257,6 +267,7 @@ func explainExpression(expression *lexicalexecution.Expression, fields map[strin
 }
 
 func normalizeExecutionError(err error) error {
+	var resourceLimit *lexicalranking.ResourceLimitError
 	switch {
 	case errors.Is(err, lexicalexecution.ErrInvalidExpression), errors.Is(err, lexicalranking.ErrInvalidExpression), errors.Is(err, lexicalranking.ErrInvalidRanking):
 		return retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "execute lexical retrieval", "lexical expression or ranking is invalid", err)
@@ -266,6 +277,8 @@ func normalizeExecutionError(err error) error {
 		return retrievalmodel.NewError(retrievalmodel.ReasonIndexVersionIncompatible, "execute lexical retrieval", "lexical analyzer or corpus binding is incompatible", err)
 	case errors.Is(err, lexicalexecution.ErrExpressionLimit):
 		return retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "execute lexical retrieval", "lexical expression expansion exceeds the accepted bound", err)
+	case errors.As(err, &resourceLimit):
+		return retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "execute lexical retrieval", "lexical execution budget was exceeded", err)
 	default:
 		return err
 	}

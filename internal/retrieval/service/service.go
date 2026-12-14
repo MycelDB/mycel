@@ -149,7 +149,7 @@ func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retr
 		return retrievalmodel.ExecuteResult{}, err
 	}
 	defer view.Close()
-	tracker, err := newExecutionTracker(m.executionBudget)
+	tracker, err := newExecutionTracker(resolveExecutionBudget(m.executionBudget, request.ExecutionBudget))
 	if err != nil {
 		return retrievalmodel.ExecuteResult{}, err
 	}
@@ -226,6 +226,23 @@ func (m *Module) ExecuteExact(ctx context.Context, request ExecuteRequest) (retr
 	view.Statistics.AuthoritativeVectorBytesRead = tracker.stats.AuthoritativeVectorBytesRead
 	view.Statistics.Elapsed = time.Since(started)
 	return retrievalmodel.ExecuteResult{Results: results, Evidence: view.Evidence, Statistics: view.Statistics}, nil
+}
+
+func resolveExecutionBudget(server retrievalmodel.ExecutionBudget, requested *retrievalmodel.ExecutionBudget) retrievalmodel.ExecutionBudget {
+	if requested == nil {
+		return server
+	}
+	resolved := server
+	if requested.MaximumCandidatesExamined != 0 && requested.MaximumCandidatesExamined < resolved.MaximumCandidatesExamined {
+		resolved.MaximumCandidatesExamined = requested.MaximumCandidatesExamined
+	}
+	if requested.MaximumVectorsScored != 0 && requested.MaximumVectorsScored < resolved.MaximumVectorsScored {
+		resolved.MaximumVectorsScored = requested.MaximumVectorsScored
+	}
+	if requested.MaximumAuthoritativeVectorBytes != 0 && requested.MaximumAuthoritativeVectorBytes < resolved.MaximumAuthoritativeVectorBytes {
+		resolved.MaximumAuthoritativeVectorBytes = requested.MaximumAuthoritativeVectorBytes
+	}
+	return resolved
 }
 
 func markANNPartial(view *VectorReadView) {

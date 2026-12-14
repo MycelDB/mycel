@@ -39,6 +39,7 @@ type ExecuteRequest struct {
 	MinimumScore         *float64
 	Policy               retrievalmodel.RetrievalPolicy
 	DisableFullFallback  bool
+	ExecutionBudget      *retrievalmodel.ExecutionBudget
 }
 
 type vectorANNSegment struct {
