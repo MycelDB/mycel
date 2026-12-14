@@ -1,7 +1,6 @@
 // Package acquisition constructs policy-specific lexical read views only after
 // capturing current authorization and certifying the security population. It is
-// transport-neutral and remains disconnected from public retrieval execution
-// until the Phase 8D/8E gates are complete.
+// transport-neutral and is consumed by the qualified Phase 8 lexical runtime.
 package acquisition
 
 import (
@@ -41,6 +40,7 @@ type PopulationCertification struct {
 	Class                       indexmodel.SecurityPopulationClass
 	SharedStatisticsCertified   bool
 	Projections                 []ProjectionBinding
+	AnalyzerBindings            []lexicalreadview.AnalyzerBinding
 }
 
 type PopulationCertifier interface {
@@ -287,6 +287,7 @@ func (a *Acquirer) openHomogeneous(ctx context.Context, request Request, policy 
 		Policy:            policy,
 		CoverageCeiling:   &budget,
 		Proof:             proof,
+		AnalyzerBindings:  readViewAnalyzerBindings(pinned.AnalyzerBindings),
 		RecheckAuthorization: func(recheckCtx context.Context, _ lexicalreadview.SecurityContext) error {
 			return a.recheckSecurityAndOverlay(recheckCtx, request.Scope, security, overlay)
 		},
@@ -345,12 +346,13 @@ func (a *Acquirer) openAuthorizedFallback(ctx context.Context, request Request, 
 		return nil, err
 	}
 	view, err := lexicalreadview.Acquire(ctx, lexicalreadview.Input{
-		Catchup:         fallback,
-		Revisions:       lexicalreadview.Revisions{Requested: revision, Served: revision, Visible: revision, Statistics: revision},
-		Security:        readSecurityContext(security, overlay.InvalidatedDocumentIDs),
-		Policy:          policy,
-		CoverageCeiling: &budget,
-		Proof:           proof,
+		Catchup:          fallback,
+		Revisions:        lexicalreadview.Revisions{Requested: revision, Served: revision, Visible: revision, Statistics: revision},
+		Security:         readSecurityContext(security, overlay.InvalidatedDocumentIDs),
+		Policy:           policy,
+		CoverageCeiling:  &budget,
+		Proof:            proof,
+		AnalyzerBindings: append([]lexicalreadview.AnalyzerBinding(nil), certification.AnalyzerBindings...),
 		RecheckAuthorization: func(recheckCtx context.Context, _ lexicalreadview.SecurityContext) error {
 			return a.recheckSecurityAndOverlay(recheckCtx, request.Scope, security, overlay)
 		},
@@ -542,11 +544,56 @@ func normalizeCertification(value PopulationCertification, security retrievalmod
 	value.DocumentPlanFingerprint = strings.ToLower(strings.TrimSpace(value.DocumentPlanFingerprint))
 	value.MembershipPolicyFingerprint = strings.ToLower(strings.TrimSpace(value.MembershipPolicyFingerprint))
 	projections, err := normalizeProjections(value.Projections)
-	if value.IndexVersionID != indexVersionID || value.DomainID != canonicalUUID(security.DomainID) || value.SecurityPopulationID != canonicalUUID(string(security.SecurityPopulationID)) || value.SecurityPopulationVersionID != canonicalUUID(string(security.SecurityPopulationVersionID)) || value.MembershipPolicyFingerprint != strings.ToLower(strings.TrimSpace(security.MembershipPolicyFingerprint)) || value.Class != security.Class || !validFingerprint(value.IndexStructuralFingerprint) || !validFingerprint(value.DocumentPlanFingerprint) || !validFingerprint(value.MembershipPolicyFingerprint) || err != nil {
+	analyzers, analyzerErr := normalizeAnalyzerBindings(value.AnalyzerBindings)
+	if value.IndexVersionID != indexVersionID || value.DomainID != canonicalUUID(security.DomainID) || value.SecurityPopulationID != canonicalUUID(string(security.SecurityPopulationID)) || value.SecurityPopulationVersionID != canonicalUUID(string(security.SecurityPopulationVersionID)) || value.MembershipPolicyFingerprint != strings.ToLower(strings.TrimSpace(security.MembershipPolicyFingerprint)) || value.Class != security.Class || !validFingerprint(value.IndexStructuralFingerprint) || !validFingerprint(value.DocumentPlanFingerprint) || !validFingerprint(value.MembershipPolicyFingerprint) || err != nil || analyzerErr != nil {
+		if err == nil {
+			err = analyzerErr
+		}
 		return PopulationCertification{}, retrievalmodel.NewError(retrievalmodel.ReasonSecurityPopulationUnsupported, "certify lexical population", "lexical population certification is incompatible", err)
 	}
 	value.Projections = projections
+	value.AnalyzerBindings = analyzers
 	return value, nil
+}
+
+func normalizeAnalyzerBindings(values []lexicalreadview.AnalyzerBinding) ([]lexicalreadview.AnalyzerBinding, error) {
+	if len(values) == 0 {
+		return nil, ErrInvalid
+	}
+	out := append([]lexicalreadview.AnalyzerBinding(nil), values...)
+	seen := make(map[string]struct{}, len(out))
+	for index := range out {
+		value := &out[index]
+		value.LexicalFieldID = canonicalUUID(value.LexicalFieldID)
+		value.SourceFieldID = canonicalUUID(value.SourceFieldID)
+		value.IndexAnalyzerVersionID = canonicalUUID(value.IndexAnalyzerVersionID)
+		value.SearchAnalyzerVersionID = canonicalUUID(value.SearchAnalyzerVersionID)
+		value.IndexAnalyzerCompatibilityFingerprint = strings.ToLower(strings.TrimSpace(value.IndexAnalyzerCompatibilityFingerprint))
+		value.SearchAnalyzerCompatibilityFingerprint = strings.ToLower(strings.TrimSpace(value.SearchAnalyzerCompatibilityFingerprint))
+		if value.LexicalFieldID == "" || value.SourceFieldID == "" || value.IndexAnalyzerVersionID == "" || value.SearchAnalyzerVersionID == "" || !validFingerprint(value.IndexAnalyzerCompatibilityFingerprint) || !validFingerprint(value.SearchAnalyzerCompatibilityFingerprint) {
+			return nil, ErrInvalid
+		}
+		if _, duplicate := seen[value.LexicalFieldID]; duplicate {
+			return nil, ErrInvalid
+		}
+		seen[value.LexicalFieldID] = struct{}{}
+	}
+	sort.Slice(out, func(i, j int) bool { return uuidLess(out[i].LexicalFieldID, out[j].LexicalFieldID) })
+	return out, nil
+}
+
+func readViewAnalyzerBindings(values []lexicalserving.AnalyzerBinding) []lexicalreadview.AnalyzerBinding {
+	out := make([]lexicalreadview.AnalyzerBinding, len(values))
+	for index, value := range values {
+		out[index] = lexicalreadview.AnalyzerBinding{
+			LexicalFieldID: value.LexicalFieldID, SourceFieldID: value.SourceFieldID,
+			IndexAnalyzerVersionID: value.IndexAnalyzerVersionID, SearchAnalyzerVersionID: value.SearchAnalyzerVersionID,
+			IndexAnalyzerCompatibilityFingerprint:  value.IndexAnalyzerCompatibilityFingerprint,
+			SearchAnalyzerCompatibilityFingerprint: value.SearchAnalyzerCompatibilityFingerprint,
+			EmitPositions:                          value.EmitPositions, EmitOffsets: value.EmitOffsets,
+		}
+	}
+	return out
 }
 
 func validateSecurityScope(security retrievalmodel.SecurityBinding, request Request) error {

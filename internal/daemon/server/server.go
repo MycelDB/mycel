@@ -45,6 +45,7 @@ import (
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
+	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 	daemonsession "github.com/myceldb/mycel/internal/session/service"
@@ -102,6 +103,7 @@ type Config struct {
 	RetrievalManager         *retrievalservice.Module
 	QueryEmbeddingResolver   *retrievalservice.QueryEmbeddingResolver
 	RetrievalContinuations   *retrievalservice.RetrievalContinuationManager
+	LexicalCutover           *lexicalcutover.Controller
 	TokenManager             *daemonauth.TokenManager
 	Quiesce                  *quiesce.Coordinator
 	IngressGate              *quiesce.Gate
@@ -362,6 +364,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	})
 	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithClientRequestRouter(clientRouter)
 	searchAPI := clientapi.NewSearchService(cfg.LexicalManager, cfg.SpaceManager, cfg.GraphManager).WithHybridRRFRankConstant(cfg.SearchConfig.HybridRRFK).WithSemanticManager(cfg.SemanticManager).WithClientRequestRouter(clientRouter)
+	if cfg.RetrievalManager != nil && cfg.LexicalCutover != nil {
+		searchAPI.WithNativeLexicalCutover(cfg.RetrievalManager, cfg.LexicalCutover)
+	}
 	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
 		searchAPI.WithGraphWriteRouteProvider(provider)
 	}

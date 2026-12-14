@@ -67,6 +67,41 @@ func (f *retrievalAPITestExecutor) ExecuteExact(context.Context, retrievalservic
 	return retrievalmodel.ExecuteResult{}, nil
 }
 
+type retrievalAPITestLexicalExecutor struct {
+	retrievalAPITestExecutor
+	executeCalls int
+	explainCalls int
+	request      retrievalservice.LexicalExecuteRequest
+}
+
+func (f *retrievalAPITestLexicalExecutor) ExecuteLexical(_ context.Context, request retrievalservice.LexicalExecuteRequest) (retrievalservice.LexicalExecuteResult, error) {
+	f.executeCalls++
+	f.request = request
+	security := retrievalmodel.SecurityBinding{PrincipalID: request.PrincipalID, AuthSessionID: request.AuthSessionID, SpaceID: request.Scope.SpaceID, DomainID: request.Scope.DomainID, AuthorizationRevision: "authorization", SecurityPopulationID: "00000000-0000-4000-8000-000000000110", SecurityPopulationVersionID: "00000000-0000-4000-8000-000000000111", MembershipPolicyFingerprint: "fingerprint", Class: indexmodel.SecurityPopulationHomogeneous}
+	lexicalEvidence := &retrievalmodel.LexicalEvidence{
+		DocumentID: "00000000-0000-4000-8000-000000000081", ProjectionID: "00000000-0000-4000-8000-000000000061",
+		IndexID: request.IndexID, IndexVersionID: request.IndexVersionID, IndexGenerationID: "00000000-0000-4000-8000-000000000051",
+		RankingAlgorithm: indexmodel.LexicalRankingBM25, MatchedLexicalFields: []string{"00000000-0000-4000-8000-000000000071"},
+	}
+	result := retrievalmodel.ExecuteResult{
+		Results: []retrievalmodel.SearchResult{{Entity: retrievalmodel.EntityRef{Kind: "node", ID: "00000000-0000-4000-8000-000000000091"}, Score: 1.25, Rank: 1, LexicalEvidence: lexicalEvidence}},
+		Evidence: retrievalmodel.ReadEvidence{
+			RequestedRevision: 7, ServedRevision: 7, VisibleRevision: 7, AuthorizationRevision: security.AuthorizationRevision,
+			SecurityPopulationID: security.SecurityPopulationID, SecurityPopulationVersionID: security.SecurityPopulationVersionID,
+			RequestedPolicy: request.Policy, AchievedPolicy: request.Policy,
+			AccessPaths: []retrievalmodel.PathEvidence{{PathID: "lexical-native-exact", Kind: retrievalmodel.AccessPathLexical, IndexID: request.IndexID, IndexVersionID: request.IndexVersionID, IndexGenerationID: "00000000-0000-4000-8000-000000000051", BaseRevision: 6, SearchableRevision: 7, DurableRevision: 7, StatisticsRevision: 7}},
+		},
+		Statistics: retrievalmodel.ExecutionStatistics{CandidatesExamined: 2, PostingsDecoded: 2},
+	}
+	return retrievalservice.LexicalExecuteResult{Security: security, Result: result}, nil
+}
+
+func (f *retrievalAPITestLexicalExecutor) ExplainLexical(_ context.Context, request retrievalservice.LexicalExecuteRequest) (retrievalservice.LexicalExplainResult, error) {
+	f.explainCalls++
+	f.request = request
+	return retrievalservice.LexicalExplainResult{Operators: []retrievalservice.LexicalPlanOperator{{ID: "term", Kind: retrievalservice.LexicalOperatorTermScan}, {ID: "score", Kind: retrievalservice.LexicalOperatorScore, InputIDs: []string{"term"}}}, RequestedPolicy: request.Policy, ResolvedIndexID: request.IndexID, ResolvedIndexVersionID: request.IndexVersionID, ResolvedRanking: indexmodel.LexicalRankingConfiguration{Algorithm: indexmodel.LexicalRankingBM25}}, nil
+}
+
 type retrievalAPITestQueries struct{ calls int }
 
 func (f *retrievalAPITestQueries) NewExecution() *retrievalservice.QueryEmbeddingExecution {
@@ -157,6 +192,42 @@ func TestPhase8LexicalRetrievalFailsExplicitlyUntilServingReadViewsAreEnabled(t 
 	if executor.calls != 0 || queries.calls != 0 {
 		t.Fatalf("unready lexical request reached execution: executor=%d queries=%d", executor.calls, queries.calls)
 	}
+}
+
+func TestPhase8TypedLexicalExecuteAndExplain(t *testing.T) {
+	executor := &retrievalAPITestLexicalExecutor{}
+	queries := &retrievalAPITestQueries{}
+	service, err := NewRetrievalService(executor, queries, &retrievalAPITestContinuations{}, retrievalAPITestIndexes{}, retrievalAPITestSpaces{}, retrievalAPITestSessions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
+	spec := lexicalRetrievalAPITestSpec()
+	response, err := service.ExecuteRetrieval(ctx, &clientv1.ExecuteRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "00000000-0000-4000-8000-000000000010"}, ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ExactRevision{ExactRevision: &commonv1.DomainRevision{ConsistencyDomainId: "00000000-0000-4000-8000-000000000010", Revision: 7}}}, Retrieval: spec, RetrievalRequestId: "request-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executor.executeCalls != 1 || queries.calls != 0 || executor.request.Expression == nil || executor.request.Expression.Kind != "TERM" {
+		t.Fatalf("lexical execution=%d queries=%d request=%+v", executor.executeCalls, queries.calls, executor.request)
+	}
+	if len(response.GetResults()) != 1 || response.GetResults()[0].GetLexicalEvidence().GetLexicalDocumentId() == "" || response.GetResults()[0].GetVectorEvidence() != nil || response.GetReadEvidence().GetAccessPaths()[0].GetKind() != commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_LEXICAL || response.GetExecutionStatistics().GetPostingsDecoded() != 2 {
+		t.Fatalf("response=%+v", response)
+	}
+	explained, err := service.ExplainRetrieval(ctx, &clientv1.ExplainRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "00000000-0000-4000-8000-000000000010"}, Retrieval: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executor.explainCalls != 1 || len(explained.GetOperators()) != 2 || explained.GetOperators()[0].GetKind() != clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_TERM_SCAN || explained.GetResolvedLexicalRanking().GetAlgorithm() != commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25 {
+		t.Fatalf("explain=%+v calls=%d", explained, executor.explainCalls)
+	}
+}
+
+func lexicalRetrievalAPITestSpec() *clientv1.RetrievalSpec {
+	return &clientv1.RetrievalSpec{Retrieval: &clientv1.RetrievalSpec_Lexical{Lexical: &clientv1.LexicalRetrievalSpec{
+		Expression: &commonv1.LexicalExpression{Expression: &commonv1.LexicalExpression_Term{Term: &commonv1.LexicalTermExpression{Value: "Graph"}}},
+		Population: &clientv1.LexicalPopulationSelector{IndexId: "00000000-0000-4000-8000-000000000040", IndexVersionId: "00000000-0000-4000-8000-000000000050"},
+		Ranking:    &commonv1.LexicalRankingConfiguration{Algorithm: commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25}, Limit: 10,
+	}}}
 }
 
 func TestExecuteRetrievalRejectsReadWriteTransactionBeforeRetrievalWork(t *testing.T) {

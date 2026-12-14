@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
@@ -89,6 +90,8 @@ type Module struct {
 	coverageCeiling *retrievalmodel.CoverageBudget
 	executionBudget retrievalmodel.ExecutionBudget
 	annRuntime      ANNRuntimePolicy
+	lexicalMu       sync.RWMutex
+	lexical         LexicalRuntime
 }
 
 func New(catalog Catalog, generations GenerationStore, population PopulationSource, types EmbeddingTypeReader, security retrievalsecurity.Controller, coverageCeiling *retrievalmodel.CoverageBudget, executionBudget *retrievalmodel.ExecutionBudget) (*Module, error) {

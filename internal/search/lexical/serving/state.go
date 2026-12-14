@@ -1,6 +1,6 @@
 // Package serving owns coherent replica-local lexical serving state for one
-// immutable index version. It is intentionally not wired to daemon execution
-// until the later Phase 8 acquisition and cutover gates are complete.
+// immutable index version. Publication remains fail-closed; daemon execution
+// can use a state only after it is registered through the Phase 8 runtime.
 package serving
 
 import (

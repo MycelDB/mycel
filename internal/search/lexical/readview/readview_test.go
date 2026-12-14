@@ -45,14 +45,21 @@ func TestSnapshotCompleteReadViewCombinesBaseDeltaAndQueryLocalCatchup(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := view.Search(context.Background(), SearchRequest{Expression: lexicalranking.Term("graph"), Limit: 10})
+	response, err := view.Search(context.Background(), SearchRequest{Expression: lexicalranking.Term("graph"), Limit: 10, Strategy: lexicalranking.SearchStrategyExhaustive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	optimized, err := view.Search(context.Background(), SearchRequest{Expression: lexicalranking.Term("graph"), Limit: 10, Strategy: lexicalranking.SearchStrategyDAATGraphFirst})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(response.Results) != 3 || response.Evidence.Revisions.Searchable != 2 || response.Evidence.Revisions.Statistics != 3 || response.Evidence.Policy.Accuracy != retrievalmodel.AccuracyExact {
 		t.Fatalf("response=%+v", response)
 	}
-	if rechecks != 4 {
+	if fmt.Sprint(optimized.Results) != fmt.Sprint(response.Results) || optimized.Work.PostingsDecoded != 3 {
+		t.Fatalf("optimized response drifted: exhaustive=%+v optimized=%+v", response, optimized)
+	}
+	if rechecks != 6 {
 		t.Fatalf("authorization rechecks=%d", rechecks)
 	}
 	if err := view.Close(); err != nil {

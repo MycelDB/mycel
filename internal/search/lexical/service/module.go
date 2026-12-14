@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ type Module struct {
 	root                 string
 	services             map[string]*Service
 	started              bool
+	legacyWritesEnabled  bool
 	startedAt            time.Time
 	lastErr              error
 	encryption           *encryption.Service
@@ -43,7 +45,7 @@ type Module struct {
 }
 
 func NewModule() *Module {
-	return &Module{services: map[string]*Service{}, gate: quiesce.NewGate(ModuleName)}
+	return &Module{services: map[string]*Service{}, gate: quiesce.NewGate(ModuleName), legacyWritesEnabled: true}
 }
 
 func (m *Module) Name() string { return ModuleName }
@@ -120,6 +122,25 @@ func (m *Module) Status(ctx context.Context, spaceID string, domainID string, la
 		status.LastError = err.Error()
 	}
 	return status
+}
+
+func (m *Module) SetLegacyWritesEnabled(enabled bool) error {
+	if m == nil {
+		return errors.New("lexical search module is not configured")
+	}
+	m.mu.Lock()
+	m.legacyWritesEnabled = enabled
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Module) LegacyWritesEnabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.legacyWritesEnabled
 }
 
 func (m *Module) Search(ctx context.Context, spaceID string, domainID string, query string, opts index.SearchOptions) (index.SearchResponse, error) {
@@ -209,6 +230,12 @@ func (m *Module) applyGraphCommitted(ctx context.Context, event graphchange.Comm
 		return err
 	}
 	defer release()
+	m.mu.Lock()
+	writesEnabled := m.legacyWritesEnabled
+	m.mu.Unlock()
+	if !writesEnabled {
+		return nil
+	}
 	event.Normalize()
 	if event.SpaceID.String() == "" || event.DomainID.String() == "" {
 		return nil

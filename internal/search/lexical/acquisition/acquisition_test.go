@@ -653,7 +653,7 @@ func acquisitionBinding(security retrievalmodel.SecurityBinding, revision uint64
 
 func acquisitionCertification(security retrievalmodel.SecurityBinding, shared bool) PopulationCertification {
 	binding := acquisitionBinding(security, 1)
-	return PopulationCertification{IndexVersionID: acquisitionIndex, IndexStructuralFingerprint: binding.IndexStructuralFingerprint, DocumentPlanFingerprint: binding.DocumentPlanFingerprint, DomainID: binding.DomainID, SecurityPopulationID: binding.SecurityPopulationID, SecurityPopulationVersionID: binding.SecurityPopulationVersionID, MembershipPolicyFingerprint: binding.MembershipPolicyFingerprint, Class: security.Class, SharedStatisticsCertified: shared, Projections: []ProjectionBinding{{ProjectionID: acquisitionProjection, EntityKind: derivedmodel.EntityKindNode}}}
+	return PopulationCertification{IndexVersionID: acquisitionIndex, IndexStructuralFingerprint: binding.IndexStructuralFingerprint, DocumentPlanFingerprint: binding.DocumentPlanFingerprint, DomainID: binding.DomainID, SecurityPopulationID: binding.SecurityPopulationID, SecurityPopulationVersionID: binding.SecurityPopulationVersionID, MembershipPolicyFingerprint: binding.MembershipPolicyFingerprint, Class: security.Class, SharedStatisticsCertified: shared, Projections: []ProjectionBinding{{ProjectionID: acquisitionProjection, EntityKind: derivedmodel.EntityKindNode}}, AnalyzerBindings: readViewAnalyzerBindings(acquisitionAnalyzers())}
 }
 
 func acquisitionAnalyzers() []lexicalserving.AnalyzerBinding {

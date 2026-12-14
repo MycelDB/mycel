@@ -281,10 +281,13 @@ func (s *SemanticService) authorizeDomainRead(ctx context.Context, spaceIDText, 
 	if !graph.DomainExplicitSemanticSearchable(domain) {
 		return principalUser{}, uuid.Nil, uuid.Nil, status.Error(codes.FailedPrecondition, "domain is excluded from semantic search and indexing")
 	}
-	return principalUser{PrincipalID: principal.PrincipalID}, spaceID, domainID, nil
+	return principalUser{PrincipalID: principal.PrincipalID, AuthSessionID: principal.AuthSessionID}, spaceID, domainID, nil
 }
 
-type principalUser struct{ PrincipalID string }
+type principalUser struct {
+	PrincipalID   string
+	AuthSessionID string
+}
 
 func (s *SemanticService) semanticRuleSummaryMetadata(ctx context.Context, spaceID domainspace.SpaceID) (map[domainsemantic.SemanticRuleID]domainsemantic.SemanticRuleState, map[string]domainsemantic.SemanticSearchIndexState, map[domainsemantic.VectorStoreID]domainsemantic.VectorStoreBackend, error) {
 	spaceMgr, err := s.semantic.SpaceManager(ctx, spaceID)

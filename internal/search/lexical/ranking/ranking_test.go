@@ -113,6 +113,56 @@ func TestPhysicalSegmentationDoesNotChangeStatisticsOrScores(t *testing.T) {
 	}
 }
 
+func TestDAATGraphFirstAndLexicalFirstAreExhaustiveEquivalent(t *testing.T) {
+	documents := rankingDocuments(true)
+	corpora := []*Corpus{
+		targetCorpus(t, [][]lexicaldocument.Document{documents}),
+		targetCorpus(t, [][]lexicaldocument.Document{documents[:1], documents[1:2], documents[2:]}),
+	}
+	expression := Or(Field(titleField, Phrase("graph", "memory")), And(Term("graph"), Not(Keyword(slugField, "draft"))))
+	for corpusIndex, corpus := range corpora {
+		for _, eligible := range [][]string{{doc1, doc2, doc3}, {doc1, doc2}} {
+			reference, err := corpus.Search(SearchRequest{Expression: expression, EligibleDocumentIDs: eligible, Strategy: SearchStrategyExhaustive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, strategy := range []SearchStrategy{SearchStrategyDAATGraphFirst, SearchStrategyDAATLexicalFirst, SearchStrategyDAATAuto} {
+				got, err := corpus.Search(SearchRequest{Expression: expression, EligibleDocumentIDs: eligible, Strategy: strategy})
+				if err != nil {
+					t.Fatalf("corpus %d strategy %s: %v", corpusIndex, strategy, err)
+				}
+				if !reflect.DeepEqual(got.Results, reference.Results) {
+					t.Fatalf("corpus %d strategy %s drifted\nreference=%+v\ngot=%+v", corpusIndex, strategy, reference.Results, got.Results)
+				}
+				if got.Strategy == SearchStrategyExhaustive || got.Work.PostingsDecoded == 0 || got.Work.DocumentsScored != uint64(len(got.Results)) {
+					t.Fatalf("corpus %d strategy %s work = %+v resolved=%s", corpusIndex, strategy, got.Work, got.Strategy)
+				}
+			}
+		}
+	}
+}
+
+func TestPhrasePreservesAnalyzedPositionGaps(t *testing.T) {
+	document := rankingDocument(doc1, "00000000-0000-4000-8000-000000000091", 9, true, map[string][]string{titleField: {"graph", "memory"}, bodyField: {"other"}, slugField: {"slug"}})
+	document.Fields[0].Values[0].Tokens[1].Position = 2
+	corpus := targetCorpus(t, [][]lexicaldocument.Document{{document}})
+	eligible := []string{doc1}
+	adjacent, err := corpus.Search(SearchRequest{Expression: Field(titleField, Phrase("graph", "memory")), EligibleDocumentIDs: eligible})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(adjacent.Results) != 0 {
+		t.Fatalf("adjacent phrase crossed a position gap: %+v", adjacent.Results)
+	}
+	gapped, err := corpus.Search(SearchRequest{Expression: Field(titleField, PhraseAt([]string{"graph", "memory"}, []uint32{0, 2})), EligibleDocumentIDs: eligible, Strategy: SearchStrategyDAATGraphFirst})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gapped.Results) != 1 || gapped.Results[0].DocumentID != doc1 {
+		t.Fatalf("gapped phrase results = %+v", gapped.Results)
+	}
+}
+
 func TestCorpusCombinesCompatibleSegmentsAcrossSourceFences(t *testing.T) {
 	documents := rankingDocuments(true)
 	olderBinding := rankingBinding()

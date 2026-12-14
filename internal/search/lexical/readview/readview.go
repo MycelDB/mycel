@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	lexicalmerge "github.com/myceldb/mycel/internal/search/lexical/merge"
@@ -98,6 +99,17 @@ type CoverageProof struct {
 
 // Source is one pinned immutable generation. Release must keep the underlying
 // readers pinned until the view closes.
+type AnalyzerBinding struct {
+	LexicalFieldID                         string
+	SourceFieldID                          string
+	IndexAnalyzerVersionID                 string
+	SearchAnalyzerVersionID                string
+	IndexAnalyzerCompatibilityFingerprint  string
+	SearchAnalyzerCompatibilityFingerprint string
+	EmitPositions                          bool
+	EmitOffsets                            bool
+}
+
 type Source struct {
 	GenerationID   string
 	IndexVersionID string
@@ -143,6 +155,7 @@ type Input struct {
 	Policy               retrievalmodel.RetrievalPolicy
 	CoverageCeiling      *retrievalmodel.CoverageBudget
 	Proof                CoverageProof
+	AnalyzerBindings     []AnalyzerBinding
 	RecheckAuthorization RecheckFunc
 }
 
@@ -158,23 +171,26 @@ type Evidence struct {
 }
 
 type View struct {
-	mu        sync.RWMutex
-	closed    bool
-	release   func() error
-	recheck   RecheckFunc
-	security  SecurityContext
-	corpus    *lexicalranking.Corpus
-	documents map[string]lexicaltarget.DocumentRecord
-	evidence  Evidence
+	mu               sync.RWMutex
+	closed           bool
+	release          func() error
+	recheck          RecheckFunc
+	security         SecurityContext
+	corpus           *lexicalranking.Corpus
+	documents        map[string]lexicaltarget.DocumentRecord
+	analyzerBindings []AnalyzerBinding
+	evidence         Evidence
 }
 
 type SearchRequest struct {
 	Expression          *lexicalranking.Expression
 	Ranking             indexmodel.LexicalRankingConfiguration
 	EligibleDocumentIDs []string
+	EligibleEntities    []retrievalmodel.EntityRef
 	ProjectionIDs       []string
 	Limit               uint32
 	MinimumScore        *float64
+	Strategy            lexicalranking.SearchStrategy
 }
 
 type SearchResult struct {
@@ -186,6 +202,8 @@ type SearchResult struct {
 type SearchResponse struct {
 	Results  []SearchResult
 	Evidence Evidence
+	Strategy lexicalranking.SearchStrategy
+	Work     lexicalranking.Work
 }
 
 func Acquire(ctx context.Context, input Input) (_ *View, err error) {
@@ -247,6 +265,10 @@ func Acquire(ctx context.Context, input Input) (_ *View, err error) {
 	if err != nil {
 		return nil, err
 	}
+	analyzerBindings, err := resolveAnalyzerBindings(input.AnalyzerBindings, merged.Fields)
+	if err != nil {
+		return nil, err
+	}
 	corpus, err := lexicalranking.NewCorpus([]lexicaltarget.Snapshot{merged})
 	if err != nil {
 		return nil, err
@@ -272,7 +294,7 @@ func Acquire(ctx context.Context, input Input) (_ *View, err error) {
 	} else if len(selected) != 0 {
 		evidence.IndexVersionID = selected[0].IndexVersionID
 	}
-	return &View{release: release, recheck: input.RecheckAuthorization, security: cloneSecurity(input.Security), corpus: corpus, documents: documents, evidence: evidence}, nil
+	return &View{release: release, recheck: input.RecheckAuthorization, security: cloneSecurity(input.Security), corpus: corpus, documents: documents, analyzerBindings: analyzerBindings, evidence: evidence}, nil
 }
 
 func (v *View) Search(ctx context.Context, request SearchRequest) (SearchResponse, error) {
@@ -293,7 +315,7 @@ func (v *View) Search(ctx context.Context, request SearchRequest) (SearchRespons
 	if err := v.recheck(ctx, cloneSecurity(v.security)); err != nil {
 		return SearchResponse{}, fmt.Errorf("%w: %v", ErrAuthorizationChanged, err)
 	}
-	eligible, err := v.eligibleDocuments(request.EligibleDocumentIDs, request.ProjectionIDs)
+	eligible, err := v.eligibleDocuments(request.EligibleDocumentIDs, request.EligibleEntities, request.ProjectionIDs)
 	if err != nil {
 		return SearchResponse{}, err
 	}
@@ -301,6 +323,7 @@ func (v *View) Search(ctx context.Context, request SearchRequest) (SearchRespons
 		Expression:          request.Expression,
 		Ranking:             request.Ranking,
 		EligibleDocumentIDs: eligible,
+		Strategy:            request.Strategy,
 	})
 	if err != nil {
 		return SearchResponse{}, err
@@ -322,7 +345,31 @@ func (v *View) Search(ctx context.Context, request SearchRequest) (SearchRespons
 	if err := v.recheck(ctx, cloneSecurity(v.security)); err != nil {
 		return SearchResponse{}, fmt.Errorf("%w: %v", ErrAuthorizationChanged, err)
 	}
-	return SearchResponse{Results: results, Evidence: cloneEvidence(v.evidence)}, nil
+	return SearchResponse{Results: results, Evidence: cloneEvidence(v.evidence), Strategy: response.Strategy, Work: response.Work}, nil
+}
+
+func (v *View) AnalyzerBindings() ([]AnalyzerBinding, error) {
+	if v == nil {
+		return nil, ErrClosed
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed {
+		return nil, ErrClosed
+	}
+	return append([]AnalyzerBinding(nil), v.analyzerBindings...), nil
+}
+
+func (v *View) SecurityContext() (SecurityContext, error) {
+	if v == nil {
+		return SecurityContext{}, ErrClosed
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed {
+		return SecurityContext{}, ErrClosed
+	}
+	return cloneSecurity(v.security), nil
 }
 
 func (v *View) Evidence() (Evidence, error) {
@@ -349,6 +396,7 @@ func (v *View) Close() error {
 	v.closed = true
 	v.corpus = nil
 	v.documents = nil
+	v.analyzerBindings = nil
 	if v.release != nil {
 		err := v.release()
 		v.release = nil
@@ -499,6 +547,66 @@ func validatePopulationBinding(binding lexicaltarget.Binding, security SecurityC
 	return nil
 }
 
+func resolveAnalyzerBindings(declared []AnalyzerBinding, fields []lexicaltarget.FieldRecord) ([]AnalyzerBinding, error) {
+	observed := make(map[string]AnalyzerBinding)
+	for _, field := range fields {
+		binding := AnalyzerBinding{
+			LexicalFieldID: field.LexicalFieldID, SourceFieldID: field.SourceFieldID,
+			IndexAnalyzerVersionID: field.IndexAnalyzerVersionID, SearchAnalyzerVersionID: field.SearchAnalyzerVersionID,
+			IndexAnalyzerCompatibilityFingerprint:  field.IndexAnalyzerCompatibilityFingerprint,
+			SearchAnalyzerCompatibilityFingerprint: field.SearchAnalyzerCompatibilityFingerprint,
+			EmitPositions:                          field.EmitPositions, EmitOffsets: field.EmitOffsets,
+		}
+		normalized, err := normalizeAnalyzerBinding(binding)
+		if err != nil {
+			return nil, err
+		}
+		if previous, ok := observed[normalized.LexicalFieldID]; ok && previous != normalized {
+			return nil, fmt.Errorf("%w: observed analyzer binding changed", ErrIncompatible)
+		}
+		observed[normalized.LexicalFieldID] = normalized
+	}
+	bindings := make(map[string]AnalyzerBinding, len(declared)+len(observed))
+	for _, binding := range declared {
+		normalized, err := normalizeAnalyzerBinding(binding)
+		if err != nil {
+			return nil, err
+		}
+		if _, duplicate := bindings[normalized.LexicalFieldID]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate analyzer binding", ErrInvalidInput)
+		}
+		bindings[normalized.LexicalFieldID] = normalized
+	}
+	if len(bindings) == 0 {
+		bindings = observed
+	} else {
+		for fieldID, binding := range observed {
+			if declaredBinding, ok := bindings[fieldID]; !ok || declaredBinding != binding {
+				return nil, fmt.Errorf("%w: analyzer binding does not match the indexed field", ErrIncompatible)
+			}
+		}
+	}
+	out := make([]AnalyzerBinding, 0, len(bindings))
+	for _, binding := range bindings {
+		out = append(out, binding)
+	}
+	sort.Slice(out, func(i, j int) bool { return uuidLess(out[i].LexicalFieldID, out[j].LexicalFieldID) })
+	return out, nil
+}
+
+func normalizeAnalyzerBinding(value AnalyzerBinding) (AnalyzerBinding, error) {
+	value.LexicalFieldID = canonicalUUID(value.LexicalFieldID)
+	value.SourceFieldID = canonicalUUID(value.SourceFieldID)
+	value.IndexAnalyzerVersionID = canonicalUUID(value.IndexAnalyzerVersionID)
+	value.SearchAnalyzerVersionID = canonicalUUID(value.SearchAnalyzerVersionID)
+	value.IndexAnalyzerCompatibilityFingerprint = strings.ToLower(strings.TrimSpace(value.IndexAnalyzerCompatibilityFingerprint))
+	value.SearchAnalyzerCompatibilityFingerprint = strings.ToLower(strings.TrimSpace(value.SearchAnalyzerCompatibilityFingerprint))
+	if value.LexicalFieldID == "" || value.SourceFieldID == "" || value.IndexAnalyzerVersionID == "" || value.SearchAnalyzerVersionID == "" || !validDigest(value.IndexAnalyzerCompatibilityFingerprint) || !validDigest(value.SearchAnalyzerCompatibilityFingerprint) {
+		return AnalyzerBinding{}, fmt.Errorf("%w: analyzer binding", ErrInvalidInput)
+	}
+	return value, nil
+}
+
 func effectiveDeletions(ordinary lexicalmerge.DeletionOverlay, invalidated []string, visible uint64) (lexicalmerge.DeletionOverlay, error) {
 	out := make(lexicalmerge.DeletionOverlay)
 	for documentID, revision := range ordinary {
@@ -520,7 +628,7 @@ func effectiveDeletions(ordinary lexicalmerge.DeletionOverlay, invalidated []str
 	return out, nil
 }
 
-func (v *View) eligibleDocuments(requested, projectionIDs []string) ([]string, error) {
+func (v *View) eligibleDocuments(requested []string, entities []retrievalmodel.EntityRef, projectionIDs []string) ([]string, error) {
 	projections := make(map[string]struct{}, len(projectionIDs))
 	for _, value := range projectionIDs {
 		id := canonicalUUID(value)
@@ -537,10 +645,24 @@ func (v *View) eligibleDocuments(requested, projectionIDs []string) ([]string, e
 		}
 		requestedSet[id] = struct{}{}
 	}
+	entitySet := make(map[string]struct{}, len(entities))
+	for _, entity := range entities {
+		entity = entity.Normalize()
+		if err := entity.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: eligible entity identity", ErrInvalidInput)
+		}
+		entitySet[entity.Key()] = struct{}{}
+	}
 	out := make([]string, 0, len(v.documents))
 	for documentID, document := range v.documents {
 		if len(requestedSet) != 0 {
 			if _, ok := requestedSet[documentID]; !ok {
+				continue
+			}
+		}
+		if len(entitySet) != 0 {
+			entity := retrievalmodel.EntityRef{Kind: derivedmodel.EntityKind(document.OwnerKind), ID: document.OwnerID}.Normalize()
+			if _, ok := entitySet[entity.Key()]; !ok {
 				continue
 			}
 		}

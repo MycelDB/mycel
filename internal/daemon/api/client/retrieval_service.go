@@ -2,8 +2,11 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -17,12 +20,14 @@ import (
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
+	lexicalexecution "github.com/myceldb/mycel/internal/search/lexical/execution"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	sessionservice "github.com/myceldb/mycel/internal/session/service"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -37,6 +42,11 @@ type exactRetrievalExecutor interface {
 	CaptureSecurityBinding(context.Context, retrievalservice.ExecuteRequest) (uint64, retrievalmodel.SecurityBinding, error)
 	RecheckSecurityBinding(context.Context, retrievalmodel.SecurityBinding) error
 	ExecuteExact(context.Context, retrievalservice.ExecuteRequest) (retrievalmodel.ExecuteResult, error)
+}
+
+type lexicalRetrievalExecutor interface {
+	ExecuteLexical(context.Context, retrievalservice.LexicalExecuteRequest) (retrievalservice.LexicalExecuteResult, error)
+	ExplainLexical(context.Context, retrievalservice.LexicalExecuteRequest) (retrievalservice.LexicalExplainResult, error)
 }
 
 type retrievalQueryResolver interface {
@@ -63,6 +73,7 @@ type retrievalIndexCatalog interface {
 type RetrievalService struct {
 	clientv1.UnimplementedRetrievalServiceServer
 	retrieval    exactRetrievalExecutor
+	lexical      lexicalRetrievalExecutor
 	queries      retrievalQueryResolver
 	continuation retrievalContinuationManager
 	indexes      retrievalIndexCatalog
@@ -74,7 +85,9 @@ func NewRetrievalService(retrieval exactRetrievalExecutor, queries retrievalQuer
 	if retrieval == nil || queries == nil || continuation == nil || indexes == nil || spaces == nil || sessions == nil {
 		return nil, errors.New("retrieval API dependencies are incomplete")
 	}
-	return &RetrievalService{retrieval: retrieval, queries: queries, continuation: continuation, indexes: indexes, spaces: spaces, sessions: sessions}, nil
+	service := &RetrievalService{retrieval: retrieval, queries: queries, continuation: continuation, indexes: indexes, spaces: spaces, sessions: sessions}
+	service.lexical, _ = retrieval.(lexicalRetrievalExecutor)
+	return service, nil
 }
 
 func (s *RetrievalService) ExecuteRetrieval(ctx context.Context, req *clientv1.ExecuteRetrievalRequest) (*clientv1.ExecuteRetrievalResponse, error) {
@@ -93,8 +106,8 @@ func (s *RetrievalService) ExecuteRetrieval(ctx context.Context, req *clientv1.E
 	if len(req.GetPageToken()) != 0 {
 		return s.executeContinuation(ctx, req, scope, principal.PrincipalID, principal.AuthSessionID, pageSize, selection)
 	}
-	if err := rejectUnreadyLexicalSpec(req.GetRetrieval()); err != nil {
-		return nil, structured.Retrieval(err, nil)
+	if req.GetRetrieval() != nil && req.GetRetrieval().GetLexical() != nil {
+		return s.executeLexical(ctx, req, scope, principal, pageSize, selection)
 	}
 	spec, err := s.parseVectorSpec(ctx, scope, req.GetRetrieval())
 	if err != nil {
@@ -128,8 +141,96 @@ func (s *RetrievalService) ExecuteRetrieval(ctx context.Context, req *clientv1.E
 	if err := selection.recheck(ctx); err != nil {
 		return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonAuthorizationChanged, "finalize retrieval API", "authorization changed during execution", err), retrievalErrorEvidence(scope, baseRequest))
 	}
-	binding := retrievalservice.ContinuationBinding{Scope: scope, PrincipalID: principal.PrincipalID, AuthSessionID: principal.AuthSessionID, DataRevision: revision, Security: security, SnapshotExpireTime: selection.expireTime}
+	binding, err := continuationBinding(scope, principal, revision, security, selection.expireTime, req.GetRetrieval(), result)
+	if err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
 	return s.firstPage(ctx, result, binding, pageSize)
+}
+
+func (s *RetrievalService) executeLexical(ctx context.Context, req *clientv1.ExecuteRetrievalRequest, scope indexservice.Scope, principal principalIdentity, pageSize uint32, selection retrievalReadSelection) (*clientv1.ExecuteRetrievalResponse, error) {
+	if s.lexical == nil {
+		return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "open lexical retrieval", "native lexical serving is not configured", nil), nil)
+	}
+	if strings.TrimSpace(req.GetRetrievalRequestId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "retrieval_request_id is required")
+	}
+	spec, err := parseLexicalSpec(req.GetRetrieval())
+	if err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
+	request := spec.executeRequest(scope, principal.PrincipalID, principal.AuthSessionID, selection.revision)
+	executed, err := s.lexical.ExecuteLexical(ctx, request)
+	if err != nil {
+		return nil, structured.Retrieval(err, retrievalErrorEvidence(scope, retrievalservice.ExecuteRequest{Scope: scope, PrincipalID: principal.PrincipalID, AuthSessionID: principal.AuthSessionID, DataRevision: selection.revision, IndexID: spec.indexID, IndexVersionID: spec.indexVersionID, Limit: spec.limit, Policy: spec.policy}))
+	}
+	result := executed.Result
+	if selection.minimum != 0 && result.Evidence.ServedRevision < selection.minimum {
+		return nil, structured.Error(codes.FailedPrecondition, "INDEX_COVERAGE_UNAVAILABLE", "minimum retrieval revision is not yet visible", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, &commonv1.MycelErrorDetail{Revision: domainRevisionToProto(scope.DomainID, result.Evidence.ServedRevision)})
+	}
+	if selection.requested != nil {
+		result.Evidence.RequestedRevision = selection.requested.GetRevision()
+	}
+	if err := selection.recheck(ctx); err != nil {
+		return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonAuthorizationChanged, "finalize lexical retrieval API", "authorization changed during execution", err), nil)
+	}
+	if err := s.retrieval.RecheckSecurityBinding(ctx, executed.Security); err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
+	binding, err := continuationBinding(scope, principal, result.Evidence.ServedRevision, executed.Security, selection.expireTime, req.GetRetrieval(), result)
+	if err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
+	return s.firstPage(ctx, result, binding, pageSize)
+}
+
+func continuationBinding(scope indexservice.Scope, principal principalIdentity, revision uint64, security retrievalmodel.SecurityBinding, expireTime time.Time, spec *clientv1.RetrievalSpec, result retrievalmodel.ExecuteResult) (retrievalservice.ContinuationBinding, error) {
+	if spec == nil || len(result.Evidence.AccessPaths) == 0 {
+		return retrievalservice.ContinuationBinding{}, retrievalmodel.NewError(retrievalmodel.ReasonAuthoritativeStorageCorrupt, "bind retrieval continuation", "resolved retrieval plan evidence is unavailable", nil)
+	}
+	requestBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(spec)
+	if err != nil {
+		return retrievalservice.ContinuationBinding{}, err
+	}
+	requestDigest := sha256.Sum256(requestBytes)
+	rankingBytes := []byte("vector-authoritative-ranking-v1")
+	if lexical := spec.GetLexical(); lexical != nil {
+		resolvedRanking, rankingErr := lexicalRankingFromProto(lexical.GetRanking())
+		if rankingErr != nil {
+			return retrievalservice.ContinuationBinding{}, rankingErr
+		}
+		if resolvedRanking.Algorithm == "" {
+			resolvedRanking.Algorithm = indexmodel.LexicalRankingBM25
+		}
+		rankingBytes, err = proto.MarshalOptions{Deterministic: true}.Marshal(lexicalRankingToProto(resolvedRanking))
+		if err != nil {
+			return retrievalservice.ContinuationBinding{}, err
+		}
+	}
+	rankingDigest := sha256.Sum256(rankingBytes)
+	path := result.Evidence.AccessPaths[0]
+	planBytes, err := json.Marshal(struct {
+		Version           string                         `json:"version"`
+		IndexVersionID    string                         `json:"index_version_id"`
+		IndexGenerationID string                         `json:"index_generation_id,omitempty"`
+		AccessPathID      string                         `json:"access_path_id"`
+		Kind              retrievalmodel.AccessPathKind  `json:"kind"`
+		RankingDigest     string                         `json:"ranking_digest"`
+		RequestedPolicy   retrievalmodel.RetrievalPolicy `json:"requested_policy"`
+		AchievedPolicy    retrievalmodel.RetrievalPolicy `json:"achieved_policy"`
+		RequestedRevision uint64                         `json:"requested_revision"`
+		ServedRevision    uint64                         `json:"served_revision"`
+		VisibleRevision   uint64                         `json:"visible_revision"`
+	}{"retrieval-continuation-plan.v1", string(path.IndexVersionID), string(path.IndexGenerationID), path.PathID, path.Kind, hex.EncodeToString(rankingDigest[:]), result.Evidence.RequestedPolicy, result.Evidence.AchievedPolicy, result.Evidence.RequestedRevision, result.Evidence.ServedRevision, result.Evidence.VisibleRevision})
+	if err != nil {
+		return retrievalservice.ContinuationBinding{}, err
+	}
+	planDigest := sha256.Sum256(planBytes)
+	return retrievalservice.ContinuationBinding{
+		Scope: scope, PrincipalID: principal.PrincipalID, AuthSessionID: principal.AuthSessionID, DataRevision: revision, Security: security,
+		RequestDigest: hex.EncodeToString(requestDigest[:]), IndexVersionID: string(path.IndexVersionID), AccessPathID: path.PathID,
+		RankingDigest: hex.EncodeToString(rankingDigest[:]), PlanDigest: hex.EncodeToString(planDigest[:]), SnapshotExpireTime: expireTime,
+	}, nil
 }
 
 func (s *RetrievalService) executeContinuation(ctx context.Context, req *clientv1.ExecuteRetrievalRequest, scope indexservice.Scope, principalID, authSessionID string, pageSize uint32, selection retrievalReadSelection) (*clientv1.ExecuteRetrievalResponse, error) {
@@ -178,8 +279,8 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectUnreadyLexicalSpec(req.GetRetrieval()); err != nil {
-		return nil, structured.Retrieval(err, nil)
+	if req.GetRetrieval() != nil && req.GetRetrieval().GetLexical() != nil {
+		return s.explainLexical(ctx, req, scope, principal, selection)
 	}
 	spec, err := s.parseVectorSpec(ctx, scope, req.GetRetrieval())
 	if err != nil {
@@ -234,11 +335,66 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 	return response, nil
 }
 
-func rejectUnreadyLexicalSpec(spec *clientv1.RetrievalSpec) error {
-	if spec != nil && spec.GetLexical() != nil {
-		return retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "open lexical retrieval", "native lexical serving is not enabled until the Phase 8 read-view and cutover gates pass", nil)
+func (s *RetrievalService) explainLexical(ctx context.Context, req *clientv1.ExplainRetrievalRequest, scope indexservice.Scope, principal principalIdentity, selection retrievalReadSelection) (*clientv1.ExplainRetrievalResponse, error) {
+	if s.lexical == nil {
+		return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "explain lexical retrieval", "native lexical serving is not configured", nil), nil)
 	}
-	return nil
+	spec, err := parseLexicalSpec(req.GetRetrieval())
+	if err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
+	plan, err := s.lexical.ExplainLexical(ctx, spec.executeRequest(scope, principal.PrincipalID, principal.AuthSessionID, selection.revision))
+	if err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
+	operators := make([]*clientv1.RetrievalPlanOperator, 0, len(plan.Operators))
+	for _, operator := range plan.Operators {
+		operators = append(operators, &clientv1.RetrievalPlanOperator{OperatorId: operator.ID, Kind: lexicalOperatorKindToProto(operator.Kind), InputOperatorIds: append([]string(nil), operator.InputIDs...), Properties: cloneStringMap(operator.Properties)})
+	}
+	readOnly := !selection.readWrite
+	return &clientv1.ExplainRetrievalResponse{
+		Operators: operators,
+		Preconditions: []*clientv1.RetrievalExecutionPrecondition{
+			{Code: "READ_ONLY_TRANSACTION_REQUIRED", Description: "retrieval execution requires no read-write transaction overlay", Satisfied: readOnly},
+			{Code: "RETRIEVAL_ACCURACY_POLICY_SUPPORTED", Description: "native lexical retrieval requires exact or automatic accuracy", Satisfied: spec.policy.Accuracy != retrievalmodel.AccuracyApproximate},
+		},
+		RequestedPolicy: retrievalPolicyToProto(plan.RequestedPolicy), PlannedFallback: retrievalFallbackToProto(plan.PlannedFallback),
+		ResolvedIndexId: string(plan.ResolvedIndexID), ResolvedIndexVersionId: string(plan.ResolvedIndexVersionID),
+		ExecutableInSelectedTransaction: readOnly, ResolvedLexicalRanking: lexicalRankingToProto(plan.ResolvedRanking),
+	}, nil
+}
+
+func lexicalOperatorKindToProto(value retrievalservice.LexicalPlanOperatorKind) clientv1.RetrievalPlanOperatorKind {
+	switch value {
+	case retrievalservice.LexicalOperatorTermScan:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_TERM_SCAN
+	case retrievalservice.LexicalOperatorDictionaryScan:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_DICTIONARY_SCAN
+	case retrievalservice.LexicalOperatorPostingIntersect:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_POSTING_INTERSECT
+	case retrievalservice.LexicalOperatorPostingUnion:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_POSTING_UNION
+	case retrievalservice.LexicalOperatorPostingDifference:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_POSTING_DIFFERENCE
+	case retrievalservice.LexicalOperatorPhraseMatch:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_PHRASE_MATCH
+	case retrievalservice.LexicalOperatorScore:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_SCORE
+	case retrievalservice.LexicalOperatorDeltaScan:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_LEXICAL_DELTA_SCAN
+	case retrievalservice.LexicalOperatorTopK:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_TOP_K
+	default:
+		return clientv1.RetrievalPlanOperatorKind_RETRIEVAL_PLAN_OPERATOR_KIND_UNSPECIFIED
+	}
+}
+
+func cloneStringMap(value map[string]string) map[string]string {
+	out := make(map[string]string, len(value))
+	for key, item := range value {
+		out[key] = item
+	}
+	return out
 }
 
 type retrievalReadSelection struct {
@@ -306,6 +462,155 @@ func (s *RetrievalService) resolveReadSelection(ctx context.Context, principalID
 
 func transactionLocalRetrievalError() error {
 	return structured.Error(codes.FailedPrecondition, "TRANSACTION_LOCAL_RETRIEVAL_UNSUPPORTED", "retrieval execution is not supported in read-write transactions", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, &commonv1.MycelErrorDetail{Retrieval: &commonv1.RetrievalErrorDetail{}}, &errdetails.PreconditionFailure{Violations: []*errdetails.PreconditionFailure_Violation{{Type: "READ_ONLY_TRANSACTION_REQUIRED", Subject: "read_context"}}})
+}
+
+type parsedLexicalSpec struct {
+	indexID          indexmodel.IndexID
+	indexVersionID   indexmodel.IndexVersionID
+	expression       *lexicalexecution.Expression
+	ranking          indexmodel.LexicalRankingConfiguration
+	projectionIDs    []string
+	eligibleEntities []retrievalmodel.EntityRef
+	limit            uint32
+	minimumScore     *float64
+	policy           retrievalmodel.RetrievalPolicy
+}
+
+func parseLexicalSpec(retrieval *clientv1.RetrievalSpec) (parsedLexicalSpec, error) {
+	if retrieval == nil || retrieval.GetLexical() == nil || retrieval.GetLexical().GetExpression() == nil || retrieval.GetLexical().GetPopulation() == nil {
+		return parsedLexicalSpec{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical retrieval", "lexical expression and population are required", nil)
+	}
+	value := retrieval.GetLexical()
+	if value.GetLimit() == 0 || value.GetLimit() > 100_000 || value.MinimumScore != nil && (math.IsNaN(value.GetMinimumScore()) || math.IsInf(value.GetMinimumScore(), 0)) {
+		return parsedLexicalSpec{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical retrieval", "lexical limit and minimum score are invalid", nil)
+	}
+	expression, err := lexicalExpressionFromProto(value.GetExpression(), 0, new(int))
+	if err != nil {
+		return parsedLexicalSpec{}, err
+	}
+	ranking, err := lexicalRankingFromProto(value.GetRanking())
+	if err != nil {
+		return parsedLexicalSpec{}, err
+	}
+	policy, err := retrievalPolicyFromProto(value.GetPolicy())
+	if err != nil {
+		return parsedLexicalSpec{}, err
+	}
+	out := parsedLexicalSpec{
+		indexID: indexmodel.IndexID(strings.TrimSpace(value.GetPopulation().GetIndexId())), indexVersionID: indexmodel.IndexVersionID(strings.TrimSpace(value.GetPopulation().GetIndexVersionId())),
+		expression: expression, ranking: ranking, projectionIDs: append([]string(nil), value.GetPopulation().GetProjectionIds()...),
+		limit: value.GetLimit(), minimumScore: value.MinimumScore, policy: policy,
+	}
+	for _, entity := range value.GetPopulation().GetEligibleEntities() {
+		mapped, err := retrievalEntityFromProto(entity)
+		if err != nil {
+			return parsedLexicalSpec{}, err
+		}
+		out.eligibleEntities = append(out.eligibleEntities, mapped)
+	}
+	if out.indexID == "" && out.indexVersionID == "" {
+		return parsedLexicalSpec{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical retrieval", "lexical index_id or index_version_id is required", nil)
+	}
+	return out, nil
+}
+
+func (p parsedLexicalSpec) executeRequest(scope indexservice.Scope, principalID, authSessionID string, revision uint64) retrievalservice.LexicalExecuteRequest {
+	return retrievalservice.LexicalExecuteRequest{
+		Scope: scope, PrincipalID: principalID, AuthSessionID: authSessionID, RequestedRevision: revision,
+		IndexID: p.indexID, IndexVersionID: p.indexVersionID, Expression: p.expression, Ranking: p.ranking,
+		ProjectionIDs: append([]string(nil), p.projectionIDs...), EligibleEntities: append([]retrievalmodel.EntityRef(nil), p.eligibleEntities...),
+		Limit: p.limit, MinimumScore: p.minimumScore, Policy: p.policy,
+	}
+}
+
+func lexicalExpressionFromProto(value *commonv1.LexicalExpression, depth int, nodes *int) (*lexicalexecution.Expression, error) {
+	if value == nil || depth > 64 || *nodes >= 4096 {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "lexical expression exceeds its accepted bound", nil)
+	}
+	*nodes++
+	switch expression := value.GetExpression().(type) {
+	case *commonv1.LexicalExpression_Term:
+		if expression.Term == nil || strings.TrimSpace(expression.Term.GetValue()) == "" {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "term value is required", nil)
+		}
+		return lexicalexecution.Term(expression.Term.GetValue()), nil
+	case *commonv1.LexicalExpression_Phrase:
+		if expression.Phrase == nil || strings.TrimSpace(expression.Phrase.GetValue()) == "" {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "phrase value is required", nil)
+		}
+		return lexicalexecution.Phrase(expression.Phrase.GetValue()), nil
+	case *commonv1.LexicalExpression_Keyword:
+		if expression.Keyword == nil || strings.TrimSpace(expression.Keyword.GetLexicalFieldId()) == "" || strings.TrimSpace(expression.Keyword.GetValue()) == "" {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "keyword field and value are required", nil)
+		}
+		return lexicalexecution.Keyword(expression.Keyword.GetLexicalFieldId(), expression.Keyword.GetValue()), nil
+	case *commonv1.LexicalExpression_Field:
+		if expression.Field == nil || strings.TrimSpace(expression.Field.GetLexicalFieldId()) == "" || expression.Field.GetChild() == nil {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "field identity and child are required", nil)
+		}
+		child, err := lexicalExpressionFromProto(expression.Field.GetChild(), depth+1, nodes)
+		if err != nil {
+			return nil, err
+		}
+		return lexicalexecution.Field(expression.Field.GetLexicalFieldId(), child), nil
+	case *commonv1.LexicalExpression_NotExpression:
+		if expression.NotExpression == nil || expression.NotExpression.GetChild() == nil {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "NOT child is required", nil)
+		}
+		child, err := lexicalExpressionFromProto(expression.NotExpression.GetChild(), depth+1, nodes)
+		if err != nil {
+			return nil, err
+		}
+		return lexicalexecution.Not(child), nil
+	case *commonv1.LexicalExpression_AndExpression:
+		return lexicalBooleanFromProto(expression.AndExpression, true, depth, nodes)
+	case *commonv1.LexicalExpression_OrExpression:
+		return lexicalBooleanFromProto(expression.OrExpression, false, depth, nodes)
+	default:
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "exactly one lexical expression branch is required", nil)
+	}
+}
+
+func lexicalBooleanFromProto(value *commonv1.LexicalBooleanExpression, and bool, depth int, nodes *int) (*lexicalexecution.Expression, error) {
+	if value == nil || len(value.GetChildren()) < 2 || len(value.GetChildren()) > 4096 {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical expression", "boolean expression requires at least two bounded children", nil)
+	}
+	children := make([]*lexicalexecution.Expression, 0, len(value.GetChildren()))
+	for _, child := range value.GetChildren() {
+		mapped, err := lexicalExpressionFromProto(child, depth+1, nodes)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, mapped)
+	}
+	if and {
+		return lexicalexecution.And(children...), nil
+	}
+	return lexicalexecution.Or(children...), nil
+}
+
+func lexicalRankingFromProto(value *commonv1.LexicalRankingConfiguration) (indexmodel.LexicalRankingConfiguration, error) {
+	out := indexmodel.LexicalRankingConfiguration{}
+	if value == nil {
+		return out, nil
+	}
+	switch value.GetAlgorithm() {
+	case commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_UNSPECIFIED:
+	case commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25:
+		out.Algorithm = indexmodel.LexicalRankingBM25
+	case commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F:
+		out.Algorithm = indexmodel.LexicalRankingBM25F
+	default:
+		return out, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical ranking", "lexical ranking algorithm is invalid", nil)
+	}
+	out.K1, out.B = value.K1, value.B
+	for _, field := range value.GetFields() {
+		if field == nil {
+			return out, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse lexical ranking", "lexical field ranking is required", nil)
+		}
+		out.Fields = append(out.Fields, indexmodel.LexicalFieldRanking{LexicalFieldID: strings.TrimSpace(field.GetLexicalFieldId()), Weight: field.GetWeight(), B: field.B})
+	}
+	return out, nil
 }
 
 type parsedVectorSpec struct {
@@ -528,6 +833,20 @@ func retrievalPolicyToProto(value retrievalmodel.RetrievalPolicy) *commonv1.Retr
 	return out
 }
 
+func lexicalRankingToProto(value indexmodel.LexicalRankingConfiguration) *commonv1.LexicalRankingConfiguration {
+	out := &commonv1.LexicalRankingConfiguration{K1: value.K1, B: value.B}
+	switch value.Algorithm {
+	case indexmodel.LexicalRankingBM25F:
+		out.Algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F
+	default:
+		out.Algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25
+	}
+	for _, field := range value.Fields {
+		out.Fields = append(out.Fields, &commonv1.LexicalFieldRanking{LexicalFieldId: field.LexicalFieldID, Weight: field.Weight, B: field.B})
+	}
+	return out
+}
+
 func uint64Pointer(value uint64) *uint64 { return &value }
 
 func retrievalEntityFromProto(value *clientv1.RetrievalEntityRef) (retrievalmodel.EntityRef, error) {
@@ -563,6 +882,9 @@ func executeResultToProto(domainID string, value retrievalmodel.ExecuteResult) *
 		if len(result.Evidence) != 0 {
 			item.VectorEvidence = retrievalVectorEvidenceToProto(result.Evidence[0])
 		}
+		if result.LexicalEvidence != nil {
+			item.LexicalEvidence = retrievalLexicalEvidenceToProto(*result.LexicalEvidence)
+		}
 		results = append(results, item)
 	}
 	return &clientv1.ExecuteRetrievalResponse{Results: results, ReadEvidence: retrievalReadEvidenceToProto(domainID, value.Evidence), ExecutionStatistics: retrievalStatisticsToProto(value.Statistics)}
@@ -579,13 +901,25 @@ func materializedPageToProto(domainID string, page retrievalservice.Materialized
 func retrievalReadEvidenceToProto(domainID string, value retrievalmodel.ReadEvidence) *commonv1.RetrievalReadEvidence {
 	paths := make([]*commonv1.RetrievalPathEvidence, 0, len(value.AccessPaths))
 	for _, path := range value.AccessPaths {
-		paths = append(paths, &commonv1.RetrievalPathEvidence{PathId: path.PathID, Kind: commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_VECTOR, IndexId: string(path.IndexID), IndexVersionId: string(path.IndexVersionID), IndexGenerationId: string(path.IndexGenerationID), BaseRevision: domainRevisionToProto(domainID, path.BaseRevision), SearchableRevision: domainRevisionToProto(domainID, path.SearchableRevision), DurableRevision: domainRevisionToProto(domainID, path.DurableRevision), Fallback: retrievalFallbackToProto(path.Fallback), MissingDerivedData: path.MissingDerivedData, OutstandingWork: path.OutstandingWork, Partial: path.Partial, Truncated: path.Truncated})
+		kind := commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_VECTOR
+		if path.Kind == retrievalmodel.AccessPathLexical {
+			kind = commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_LEXICAL
+		}
+		paths = append(paths, &commonv1.RetrievalPathEvidence{PathId: path.PathID, Kind: kind, IndexId: string(path.IndexID), IndexVersionId: string(path.IndexVersionID), IndexGenerationId: string(path.IndexGenerationID), BaseRevision: domainRevisionToProto(domainID, path.BaseRevision), SearchableRevision: domainRevisionToProto(domainID, path.SearchableRevision), DurableRevision: domainRevisionToProto(domainID, path.DurableRevision), StatisticsRevision: domainRevisionToProto(domainID, path.StatisticsRevision), Fallback: retrievalFallbackToProto(path.Fallback), MissingDerivedData: path.MissingDerivedData, OutstandingWork: path.OutstandingWork, Partial: path.Partial, Truncated: path.Truncated, QueryLocalLexicalDocuments: path.QueryLocalLexicalDocuments, LexicalSourceBytesAnalyzed: path.LexicalSourceBytesAnalyzed, LexicalFallbackDocumentsScored: path.LexicalFallbackDocumentsScored})
 	}
 	return &commonv1.RetrievalReadEvidence{RequestedRevision: domainRevisionToProto(domainID, value.RequestedRevision), ServedRevision: domainRevisionToProto(domainID, value.ServedRevision), VisibleRevision: domainRevisionToProto(domainID, value.VisibleRevision), AuthorizationRevision: opaqueDigest(value.AuthorizationRevision), SecurityPopulationId: string(value.SecurityPopulationID), SecurityPopulationVersionId: string(value.SecurityPopulationVersionID), RequestedPolicy: retrievalPolicyToProto(value.RequestedPolicy), AchievedPolicy: retrievalPolicyToProto(value.AchievedPolicy), AccessPaths: paths, Partial: value.Partial, Truncated: value.Truncated}
 }
 
 func retrievalStatisticsToProto(value retrievalmodel.ExecutionStatistics) *commonv1.RetrievalExecutionStatistics {
-	return &commonv1.RetrievalExecutionStatistics{CandidatesExamined: value.CandidatesExamined, VectorsScored: value.VectorsScored, AuthoritativeVectorBytesRead: value.AuthoritativeVectorBytesRead, PendingRevisionsProcessed: value.PendingRevisionsProcessed, RetainedMemoryBytes: value.RetainedMemoryBytes, Elapsed: durationpb.New(value.Elapsed)}
+	return &commonv1.RetrievalExecutionStatistics{CandidatesExamined: value.CandidatesExamined, VectorsScored: value.VectorsScored, AuthoritativeVectorBytesRead: value.AuthoritativeVectorBytesRead, PendingRevisionsProcessed: value.PendingRevisionsProcessed, RetainedMemoryBytes: value.RetainedMemoryBytes, Elapsed: durationpb.New(value.Elapsed), LexicalDocumentsAnalyzed: value.LexicalDocumentsAnalyzed, LexicalSourceBytesRead: value.LexicalSourceBytesRead, PostingsDecoded: value.PostingsDecoded}
+}
+
+func retrievalLexicalEvidenceToProto(value retrievalmodel.LexicalEvidence) *clientv1.LexicalRetrievalEvidence {
+	algorithm := commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25
+	if value.RankingAlgorithm == indexmodel.LexicalRankingBM25F {
+		algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F
+	}
+	return &clientv1.LexicalRetrievalEvidence{LexicalDocumentId: value.DocumentID, ProjectionId: value.ProjectionID, IndexId: string(value.IndexID), IndexVersionId: string(value.IndexVersionID), IndexGenerationId: string(value.IndexGenerationID), RankingAlgorithm: algorithm, MatchedLexicalFieldIds: append([]string(nil), value.MatchedLexicalFields...)}
 }
 
 func retrievalVectorEvidenceToProto(value retrievalmodel.VectorEvidence) *clientv1.VectorRetrievalEvidence {

@@ -14,6 +14,37 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestModuleLegacyWriteGateSkipsCommittedGraphMutation(t *testing.T) {
+	ctx := context.Background()
+	m := NewModule()
+	rt := runtimetest.New(t.TempDir(), nil)
+	if result := m.Init(ctx, rt); !result.OK {
+		t.Fatalf("Init() error=%v", result.Error)
+	}
+	if err := m.SetLegacyWritesEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	spaceID := domainspace.SpaceID(uuid.New())
+	domainID := graph.DomainID(uuid.New())
+	nodeID := graph.NodeID(uuid.New())
+	event := graphchange.CommittedEvent{ID: uuid.New(), SpaceID: spaceID, DomainID: domainID, DomainIDs: []graph.DomainID{domainID}, GraphRevision: 1, Revision: 1, Changes: []graphchange.Change{{Type: graphchange.ChangeTypeNodeCreated, NodeID: nodeID.String(), Node: &graph.Node{ID: nodeID, DomainID: domainID, Labels: []string{"Page"}, Payload: map[string]any{"text": "native authority"}}}}}
+	if err := m.OnGraphCommitted(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if m.LegacyWritesEnabled() || len(m.services) != 0 {
+		t.Fatalf("disabled legacy writes mutated services=%d enabled=%v", len(m.services), m.LegacyWritesEnabled())
+	}
+	if err := m.SetLegacyWritesEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.OnGraphCommitted(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if !m.LegacyWritesEnabled() || len(m.services) != 1 {
+		t.Fatalf("enabled legacy writes services=%d enabled=%v", len(m.services), m.LegacyWritesEnabled())
+	}
+}
+
 func TestModuleQuiesceRejectsIndexMutation(t *testing.T) {
 	ctx := context.Background()
 	m := NewModule()

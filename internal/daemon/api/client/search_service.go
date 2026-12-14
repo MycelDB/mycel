@@ -9,11 +9,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/clustering/routing"
 	lexicalstatus "github.com/myceldb/mycel/internal/daemon/api/lexicalstatus"
+	"github.com/myceldb/mycel/internal/daemon/api/structured"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	daegraph "github.com/myceldb/mycel/internal/graph/service"
 	identity "github.com/myceldb/mycel/internal/identity/model"
+	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	hybridsearch "github.com/myceldb/mycel/internal/search/hybrid"
+	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
 	lexicalindex "github.com/myceldb/mycel/internal/search/lexical/index"
 	lexicalparser "github.com/myceldb/mycel/internal/search/lexical/parser"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
@@ -41,6 +44,8 @@ type SearchService struct {
 	hybridRRFRankConstant float64
 	graphWriteRouter      GraphWriteRouteProvider
 	router                ClientRequestRouter
+	nativeLexical         nativeLegacyLexicalExecutor
+	lexicalCutover        *lexicalcutover.Controller
 }
 
 func NewSearchService(lexical lexicalservice.Manager, spaces daemonspace.Manager, graphs daegraph.Manager) *SearchService {
@@ -69,9 +74,14 @@ func (s *SearchService) WithGraphWriteRouteProvider(provider GraphWriteRouteProv
 	return s
 }
 
+func (s *SearchService) WithNativeLexicalCutover(executor nativeLegacyLexicalExecutor, controller *lexicalcutover.Controller) *SearchService {
+	s.nativeLexical = executor
+	s.lexicalCutover = controller
+	return s
+}
+
 func (s *SearchService) Search(ctx context.Context, req *clientv1.SearchRequest) (*clientv1.SearchResponse, error) {
 	principal, spaceID, domainID, err := s.authorizeLexicalSearch(ctx, req.GetSpaceId(), req.GetDomainId())
-	_ = principal
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +91,8 @@ func (s *SearchService) Search(ctx context.Context, req *clientv1.SearchRequest)
 		}
 		return nil, err
 	}
-	if s.lexical == nil {
+	nativeAuthority := s.lexicalCutover != nil && s.lexicalCutover.State().Authority == lexicalcutover.AuthorityNative
+	if s.lexical == nil && !nativeAuthority {
 		return nil, status.Error(codes.FailedPrecondition, "lexical search service is not configured")
 	}
 	mode := req.GetMode()
@@ -99,23 +110,42 @@ func (s *SearchService) Search(ctx context.Context, req *clientv1.SearchRequest)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	filters, err := searchFiltersFromProto(req.GetFilters())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if mode == clientv1.SearchMode_SEARCH_MODE_HYBRID {
+		if nativeAuthority {
+			return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "execute legacy hybrid search", "hybrid serving is unavailable after native lexical promotion until the typed hybrid planner is qualified", nil), nil)
+		}
+		if s.lexical == nil {
+			return nil, status.Error(codes.FailedPrecondition, "legacy hybrid lexical channel is not configured")
+		}
+		freshness, err := s.lexicalStatus(ctx, spaceID, domainID)
+		if err != nil {
+			return nil, mapGraphError(err, "read graph revision for hybrid lexical search")
+		}
+		if err := validateFreshnessPolicy(freshness, req.GetAllowStale(), req.GetMaxRevisionLag()); err != nil {
+			return nil, err
+		}
+		return s.hybridSearch(ctx, principal, spaceID, domainID, pageSize, freshness, filters, semanticConsistency, req)
+	}
+	query := effectiveLexicalSearchQuery(req)
+	if query == "" {
+		return nil, status.Error(codes.InvalidArgument, "lexical query is required")
+	}
+	if nativeAuthority {
+		if s.nativeLexical == nil {
+			return nil, status.Error(codes.Unavailable, "native lexical serving authority is unavailable")
+		}
+		return s.nativeLegacyLexicalSearch(ctx, principal, spaceID, domainID, query, pageSize, filters, req)
+	}
 	freshness, err := s.lexicalStatus(ctx, spaceID, domainID)
 	if err != nil {
 		return nil, mapGraphError(err, "read graph revision for lexical search")
 	}
 	if err := validateFreshnessPolicy(freshness, req.GetAllowStale(), req.GetMaxRevisionLag()); err != nil {
 		return nil, err
-	}
-	filters, err := searchFiltersFromProto(req.GetFilters())
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	if mode == clientv1.SearchMode_SEARCH_MODE_HYBRID {
-		return s.hybridSearch(ctx, principal, spaceID, domainID, pageSize, freshness, filters, semanticConsistency, req)
-	}
-	query := effectiveLexicalSearchQuery(req)
-	if query == "" {
-		return nil, status.Error(codes.InvalidArgument, "lexical query is required")
 	}
 	return s.lexicalSearch(ctx, principal, spaceID, domainID, query, pageSize, freshness, filters, req)
 }
@@ -475,6 +505,9 @@ func (s *SearchService) GetLexicalIndexStatus(ctx context.Context, req *clientv1
 		}
 		return nil, err
 	}
+	if s.lexicalCutover != nil && s.lexicalCutover.State().Authority == lexicalcutover.AuthorityNative {
+		return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "read legacy lexical status", "legacy lexical status is not authoritative after native promotion", nil), nil)
+	}
 	if s.lexical == nil {
 		return nil, status.Error(codes.FailedPrecondition, "lexical search service is not configured")
 	}
@@ -505,7 +538,7 @@ func (s *SearchService) authorizeLexicalSearch(ctx context.Context, spaceIDText,
 	if !graph.DomainExplicitSearchable(domain) {
 		return principalUser{}, uuid.Nil, uuid.Nil, status.Error(codes.FailedPrecondition, "domain is excluded from lexical search")
 	}
-	return principalUser{PrincipalID: principal.PrincipalID}, spaceID, domainID, nil
+	return principalUser{PrincipalID: principal.PrincipalID, AuthSessionID: principal.AuthSessionID}, spaceID, domainID, nil
 }
 
 func (s *SearchService) maybeForward(ctx context.Context, method string, spaceID string, req proto.Message, res proto.Message) error {

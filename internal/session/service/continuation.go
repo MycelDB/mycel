@@ -384,9 +384,27 @@ func validateContinuationBinding(binding sessionmodel.ContinuationBinding, now t
 	if strings.TrimSpace(binding.PrincipalID) == "" || strings.TrimSpace(binding.SpaceID) == "" || strings.TrimSpace(binding.DomainID) == "" || binding.DataRevision == 0 || strings.TrimSpace(binding.AuthorizationRevision) == "" || strings.TrimSpace(binding.SecurityPopulationID) == "" || strings.TrimSpace(binding.SecurityPopulationVersionID) == "" || strings.TrimSpace(binding.MembershipPolicyFingerprint) == "" || strings.TrimSpace(binding.SecurityClass) == "" || binding.SnapshotExpireTime.IsZero() {
 		return ErrContinuationInvalid
 	}
-	for _, value := range []string{binding.PrincipalID, binding.AuthSessionID, binding.SpaceID, binding.DomainID, binding.AuthorizationRevision, binding.SecurityPopulationID, binding.SecurityPopulationVersionID, binding.MembershipPolicyFingerprint, binding.SecurityClass} {
+	for _, value := range []string{binding.PrincipalID, binding.AuthSessionID, binding.SpaceID, binding.DomainID, binding.AuthorizationRevision, binding.SecurityPopulationID, binding.SecurityPopulationVersionID, binding.MembershipPolicyFingerprint, binding.SecurityClass, binding.RequestDigest, binding.IndexVersionID, binding.AccessPathID, binding.RankingDigest, binding.PlanDigest} {
 		if len(value) > 1024 {
 			return ErrContinuationInvalid
+		}
+	}
+	evidence := []string{binding.RequestDigest, binding.IndexVersionID, binding.AccessPathID, binding.RankingDigest, binding.PlanDigest}
+	present := 0
+	for _, value := range evidence {
+		if value != "" {
+			present++
+		}
+	}
+	if present != 0 && present != len(evidence) {
+		return ErrContinuationInvalid
+	}
+	if present != 0 {
+		for _, digest := range []string{binding.RequestDigest, binding.RankingDigest, binding.PlanDigest} {
+			decoded, err := hex.DecodeString(digest)
+			if err != nil || len(decoded) != sha256.Size {
+				return ErrContinuationInvalid
+			}
 		}
 	}
 	if !now.Before(binding.SnapshotExpireTime) {
@@ -408,6 +426,11 @@ func normalizeContinuationBinding(binding sessionmodel.ContinuationBinding) sess
 	binding.SecurityPopulationVersionID = strings.TrimSpace(binding.SecurityPopulationVersionID)
 	binding.MembershipPolicyFingerprint = strings.TrimSpace(binding.MembershipPolicyFingerprint)
 	binding.SecurityClass = strings.TrimSpace(binding.SecurityClass)
+	binding.RequestDigest = strings.ToLower(strings.TrimSpace(binding.RequestDigest))
+	binding.IndexVersionID = strings.TrimSpace(binding.IndexVersionID)
+	binding.AccessPathID = strings.TrimSpace(binding.AccessPathID)
+	binding.RankingDigest = strings.ToLower(strings.TrimSpace(binding.RankingDigest))
+	binding.PlanDigest = strings.ToLower(strings.TrimSpace(binding.PlanDigest))
 	binding.SnapshotExpireTime = binding.SnapshotExpireTime.UTC()
 	return binding
 }
@@ -417,7 +440,7 @@ func sameContinuationIdentity(left, right sessionmodel.ContinuationBinding) bool
 }
 
 func sameContinuationBinding(left, right sessionmodel.ContinuationBinding) bool {
-	return sameContinuationIdentity(left, right) && left.DataRevision == right.DataRevision && left.AuthorizationRevision == right.AuthorizationRevision && left.SecurityPopulationID == right.SecurityPopulationID && left.SecurityPopulationVersionID == right.SecurityPopulationVersionID && left.MembershipPolicyFingerprint == right.MembershipPolicyFingerprint && left.SecurityClass == right.SecurityClass && left.SnapshotExpireTime.Equal(right.SnapshotExpireTime)
+	return sameContinuationIdentity(left, right) && left.DataRevision == right.DataRevision && left.AuthorizationRevision == right.AuthorizationRevision && left.SecurityPopulationID == right.SecurityPopulationID && left.SecurityPopulationVersionID == right.SecurityPopulationVersionID && left.MembershipPolicyFingerprint == right.MembershipPolicyFingerprint && left.SecurityClass == right.SecurityClass && left.RequestDigest == right.RequestDigest && left.IndexVersionID == right.IndexVersionID && left.AccessPathID == right.AccessPathID && left.RankingDigest == right.RankingDigest && left.PlanDigest == right.PlanDigest && left.SnapshotExpireTime.Equal(right.SnapshotExpireTime)
 }
 
 func continuationBindingDigest(key []byte, binding sessionmodel.ContinuationBinding) string {

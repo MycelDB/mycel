@@ -37,6 +37,8 @@ import (
 	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
+	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
+	lexicalruntime "github.com/myceldb/mycel/internal/search/lexical/runtime"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 	semanticmaintenance "github.com/myceldb/mycel/internal/semantic/maintenance"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
@@ -227,6 +229,17 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval service: %v\n", err)
 		return 1
 	}
+	lexicalRegistry := lexicalruntime.NewRegistry()
+	lexicalRuntime, err := lexicalruntime.New(lexicalRegistry)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: lexical retrieval runtime: %v\n", err)
+		return 1
+	}
+	if err := retrievalManager.ConfigureLexicalRuntime(lexicalRuntime); err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: configure lexical retrieval runtime: %v\n", err)
+		return 1
+	}
+	lexicalCutover := lexicalcutover.NewWithLegacyWrites(lexicalService)
 	queryEmbeddings, err := retrievalservice.NewQueryEmbeddingResolver(embeddingDefinitionResolver{schema: schemaService}, catalogService, inferenceService)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: query embedding resolver: %v\n", err)
@@ -237,7 +250,7 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval continuations: %v\n", err)
 		return 1
 	}
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, LexicalCutover: lexicalCutover, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
 		return 1

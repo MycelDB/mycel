@@ -43,22 +43,33 @@ const (
 	ExpressionPhrase
 	ExpressionField
 	ExpressionKeyword
+	ExpressionNone
 )
 
 type Expression struct {
 	Kind           ExpressionKind
 	Term           string
 	Terms          []string
+	Positions      []uint32
 	LexicalFieldID string
 	Children       []*Expression
 }
 
+func None() *Expression             { return &Expression{Kind: ExpressionNone} }
 func Term(value string) *Expression { return &Expression{Kind: ExpressionTerm, Term: value} }
 func Keyword(fieldID, value string) *Expression {
 	return &Expression{Kind: ExpressionKeyword, LexicalFieldID: fieldID, Term: value}
 }
 func Phrase(values ...string) *Expression {
-	return &Expression{Kind: ExpressionPhrase, Terms: append([]string(nil), values...)}
+	positions := make([]uint32, len(values))
+	for index := range positions {
+		positions[index] = uint32(index)
+	}
+	return &Expression{Kind: ExpressionPhrase, Terms: append([]string(nil), values...), Positions: positions}
+}
+
+func PhraseAt(values []string, positions []uint32) *Expression {
+	return &Expression{Kind: ExpressionPhrase, Terms: append([]string(nil), values...), Positions: append([]uint32(nil), positions...)}
 }
 func Field(fieldID string, child *Expression) *Expression {
 	return &Expression{Kind: ExpressionField, LexicalFieldID: fieldID, Children: []*Expression{child}}
@@ -73,10 +84,20 @@ func Not(child *Expression) *Expression {
 	return &Expression{Kind: ExpressionNot, Children: []*Expression{child}}
 }
 
+type SearchStrategy string
+
+const (
+	SearchStrategyExhaustive       SearchStrategy = "EXHAUSTIVE"
+	SearchStrategyDAATAuto         SearchStrategy = "DAAT_AUTO"
+	SearchStrategyDAATGraphFirst   SearchStrategy = "DAAT_GRAPH_FIRST"
+	SearchStrategyDAATLexicalFirst SearchStrategy = "DAAT_LEXICAL_FIRST"
+)
+
 type SearchRequest struct {
 	Expression          *Expression
 	Ranking             indexmodel.LexicalRankingConfiguration
 	EligibleDocumentIDs []string
+	Strategy            SearchStrategy
 }
 
 type Result struct {
@@ -86,8 +107,17 @@ type Result struct {
 	MatchedFields []string
 }
 
+type Work struct {
+	EligibleDocuments uint64
+	DocumentsExamined uint64
+	DocumentsScored   uint64
+	PostingsDecoded   uint64
+}
+
 type SearchResponse struct {
-	Results []Result
+	Results  []Result
+	Strategy SearchStrategy
+	Work     Work
 }
 
 type fieldData struct {
@@ -104,9 +134,16 @@ type documentData struct {
 	fields map[string]*fieldData
 }
 
+type postingKey struct {
+	fieldID string
+	term    string
+}
+
 type Corpus struct {
 	binding               lexicaltarget.Binding
 	documents             map[string]*documentData
+	documentIDs           []string
+	postings              map[postingKey][]string
 	statistics            lexicaltarget.Statistics
 	fieldSet              map[string]struct{}
 	averageDocumentLength float64
@@ -155,7 +192,7 @@ func NewCorpus(snapshots []lexicaltarget.Snapshot) (*Corpus, error) {
 	if err != nil {
 		return nil, err
 	}
-	corpus := &Corpus{binding: binding, documents: make(map[string]*documentData), fieldSet: make(map[string]struct{}), averageFieldLength: make(map[string]float64)}
+	corpus := &Corpus{binding: binding, documents: make(map[string]*documentData), postings: make(map[postingKey][]string), fieldSet: make(map[string]struct{}), averageFieldLength: make(map[string]float64)}
 	for _, snapshot := range snapshots {
 		if !snapshot.Statistics.Binding.CompatibleAtOrBefore(binding) || canonicalUUID(snapshot.IndexVersionID) != indexVersionID {
 			return nil, ErrIncompatibleCorpus
@@ -192,6 +229,7 @@ func NewCorpus(snapshots []lexicaltarget.Snapshot) (*Corpus, error) {
 			localDocuments[document.LocalID] = document.DocumentID
 		}
 		for _, entry := range snapshot.Index.Terms {
+			key := postingKey{fieldID: entry.LexicalFieldID, term: entry.Term}
 			for _, posting := range entry.Postings {
 				documentID := localDocuments[posting.DocumentID]
 				document := corpus.documents[documentID]
@@ -203,6 +241,7 @@ func NewCorpus(snapshots []lexicaltarget.Snapshot) (*Corpus, error) {
 					return nil, fmt.Errorf("%w: posting frequency mismatch", ErrIncompatibleCorpus)
 				}
 				field.occurrences[entry.Term] = append([]lexicalcodec.Occurrence(nil), posting.Occurrences...)
+				corpus.postings[key] = append(corpus.postings[key], documentID)
 			}
 		}
 	}
@@ -214,6 +253,16 @@ func NewCorpus(snapshots []lexicaltarget.Snapshot) (*Corpus, error) {
 				}
 			}
 		}
+	}
+	corpus.documentIDs = make([]string, 0, len(corpus.documents))
+	for documentID := range corpus.documents {
+		corpus.documentIDs = append(corpus.documentIDs, documentID)
+	}
+	sort.Slice(corpus.documentIDs, func(i, j int) bool { return uuidLess(corpus.documentIDs[i], corpus.documentIDs[j]) })
+	for key := range corpus.postings {
+		values := corpus.postings[key]
+		sort.Slice(values, func(i, j int) bool { return uuidLess(values[i], values[j]) })
+		corpus.postings[key] = values
 	}
 	corpus.statistics = accumulator.Snapshot()
 	var totalLength uint64
@@ -270,7 +319,7 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 	if err != nil {
 		return SearchResponse{}, err
 	}
-	universe := make(map[string]matchEvidence)
+	eligible := make(map[string]matchEvidence)
 	for _, value := range request.EligibleDocumentIDs {
 		if err := ctx.Err(); err != nil {
 			return SearchResponse{}, err
@@ -281,12 +330,30 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 		}
 		canonical := id.String()
 		if _, present := c.documents[canonical]; present {
-			universe[canonical] = emptyEvidence()
+			eligible[canonical] = emptyEvidence()
 		}
 	}
-	matches, err := c.evaluate(ctx, request.Expression, nil, universe)
+	strategy, err := c.resolveSearchStrategy(request.Strategy, len(eligible))
 	if err != nil {
 		return SearchResponse{}, err
+	}
+	work := Work{EligibleDocuments: uint64(len(eligible))}
+	evaluationUniverse := eligible
+	if strategy == SearchStrategyDAATLexicalFirst {
+		evaluationUniverse = c.completeUniverse()
+	}
+	var matches map[string]matchEvidence
+	if strategy == SearchStrategyExhaustive {
+		work.DocumentsExamined = uint64(len(evaluationUniverse))
+		matches, err = c.evaluate(ctx, request.Expression, nil, evaluationUniverse)
+	} else {
+		matches, err = c.evaluateDAAT(ctx, request.Expression, nil, evaluationUniverse, &work)
+	}
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	if strategy == SearchStrategyDAATLexicalFirst {
+		matches = intersection(matches, eligible)
 	}
 	clauses := uniqueClauses(collectClauses(request.Expression, nil, false))
 	results := make([]Result, 0, len(matches))
@@ -296,6 +363,7 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 		}
 		document := c.documents[documentID]
 		score := c.score(document, clauses, ranking)
+		work.DocumentsScored++
 		results = append(results, Result{DocumentID: documentID, Score: score, MatchedTerms: sortedSet(evidence.terms), MatchedFields: sortedUUIDSet(evidence.fields)})
 	}
 	sort.Slice(results, func(i, j int) bool {
@@ -304,7 +372,31 @@ func (c *Corpus) SearchContext(ctx context.Context, request SearchRequest) (Sear
 		}
 		return uuidLess(results[i].DocumentID, results[j].DocumentID)
 	})
-	return SearchResponse{Results: results}, nil
+	return SearchResponse{Results: results, Strategy: strategy, Work: work}, nil
+}
+
+func (c *Corpus) resolveSearchStrategy(requested SearchStrategy, eligible int) (SearchStrategy, error) {
+	switch requested {
+	case "", SearchStrategyExhaustive:
+		return SearchStrategyExhaustive, nil
+	case SearchStrategyDAATGraphFirst, SearchStrategyDAATLexicalFirst:
+		return requested, nil
+	case SearchStrategyDAATAuto:
+		if eligible*2 <= len(c.documents) {
+			return SearchStrategyDAATGraphFirst, nil
+		}
+		return SearchStrategyDAATLexicalFirst, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported search strategy", ErrInvalidRanking)
+	}
+}
+
+func (c *Corpus) completeUniverse() map[string]matchEvidence {
+	out := make(map[string]matchEvidence, len(c.documentIDs))
+	for _, documentID := range c.documentIDs {
+		out[documentID] = emptyEvidence()
+	}
+	return out
 }
 
 func (c *Corpus) evaluate(ctx context.Context, expression *Expression, scope []string, universe map[string]matchEvidence) (map[string]matchEvidence, error) {
@@ -312,6 +404,8 @@ func (c *Corpus) evaluate(ctx context.Context, expression *Expression, scope []s
 		return nil, err
 	}
 	switch expression.Kind {
+	case ExpressionNone:
+		return map[string]matchEvidence{}, nil
 	case ExpressionTerm:
 		return c.matchTerm(ctx, expression.Term, scope, universe)
 	case ExpressionKeyword:
@@ -321,7 +415,7 @@ func (c *Corpus) evaluate(ctx context.Context, expression *Expression, scope []s
 		}
 		return c.matchTerm(ctx, expression.Term, []string{fieldID}, universe)
 	case ExpressionPhrase:
-		return c.matchPhrase(ctx, expression.Terms, scope, universe)
+		return c.matchPhrase(ctx, expression.Terms, expression.Positions, scope, universe)
 	case ExpressionField:
 		fieldID := canonicalUUID(expression.LexicalFieldID)
 		if len(scope) != 0 && !fieldAllowed(fieldID, scope) {
@@ -362,6 +456,141 @@ func (c *Corpus) evaluate(ctx context.Context, expression *Expression, scope []s
 	}
 }
 
+func (c *Corpus) evaluateDAAT(ctx context.Context, expression *Expression, scope []string, universe map[string]matchEvidence, work *Work) (map[string]matchEvidence, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch expression.Kind {
+	case ExpressionNone:
+		return map[string]matchEvidence{}, nil
+	case ExpressionTerm:
+		return c.matchTermDAAT(ctx, expression.Term, scope, universe, work)
+	case ExpressionKeyword:
+		fieldID := canonicalUUID(expression.LexicalFieldID)
+		if len(scope) != 0 && !fieldAllowed(fieldID, scope) {
+			return map[string]matchEvidence{}, nil
+		}
+		return c.matchTermDAAT(ctx, expression.Term, []string{fieldID}, universe, work)
+	case ExpressionPhrase:
+		return c.matchPhraseDAAT(ctx, expression.Terms, expression.Positions, scope, universe, work)
+	case ExpressionField:
+		fieldID := canonicalUUID(expression.LexicalFieldID)
+		if len(scope) != 0 && !fieldAllowed(fieldID, scope) {
+			return map[string]matchEvidence{}, nil
+		}
+		return c.evaluateDAAT(ctx, expression.Children[0], []string{fieldID}, universe, work)
+	case ExpressionNot:
+		child, err := c.evaluateDAAT(ctx, expression.Children[0], scope, universe, work)
+		if err != nil {
+			return nil, err
+		}
+		return difference(universe, child), nil
+	case ExpressionAnd:
+		result, err := c.evaluateDAAT(ctx, expression.Children[0], scope, universe, work)
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range expression.Children[1:] {
+			next, err := c.evaluateDAAT(ctx, child, scope, result, work)
+			if err != nil {
+				return nil, err
+			}
+			result = intersection(result, next)
+		}
+		return result, nil
+	case ExpressionOr:
+		result := make(map[string]matchEvidence)
+		for _, child := range expression.Children {
+			next, err := c.evaluateDAAT(ctx, child, scope, universe, work)
+			if err != nil {
+				return nil, err
+			}
+			result = union(result, next)
+		}
+		return result, nil
+	default:
+		return nil, ErrInvalidExpression
+	}
+}
+
+func (c *Corpus) matchTermDAAT(ctx context.Context, term string, scope []string, universe map[string]matchEvidence, work *Work) (map[string]matchEvidence, error) {
+	out := make(map[string]matchEvidence)
+	fields := scope
+	if len(fields) == 0 {
+		fields = make([]string, 0, len(c.fieldSet))
+		for fieldID := range c.fieldSet {
+			fields = append(fields, fieldID)
+		}
+		sort.Slice(fields, func(i, j int) bool { return uuidLess(fields[i], fields[j]) })
+	}
+	for _, fieldID := range fields {
+		for _, documentID := range c.postings[postingKey{fieldID: fieldID, term: term}] {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			work.PostingsDecoded++
+			work.DocumentsExamined++
+			if _, allowed := universe[documentID]; !allowed {
+				continue
+			}
+			evidence := out[documentID]
+			if evidence.terms == nil {
+				evidence = emptyEvidence()
+			}
+			evidence.terms[term] = struct{}{}
+			evidence.fields[fieldID] = struct{}{}
+			out[documentID] = evidence
+		}
+	}
+	return out, nil
+}
+
+func (c *Corpus) matchPhraseDAAT(ctx context.Context, terms []string, positions []uint32, scope []string, universe map[string]matchEvidence, work *Work) (map[string]matchEvidence, error) {
+	out := make(map[string]matchEvidence)
+	selectedFields := scope
+	if len(selectedFields) == 0 {
+		selectedFields = make([]string, 0, len(c.fieldSet))
+		for fieldID := range c.fieldSet {
+			selectedFields = append(selectedFields, fieldID)
+		}
+		sort.Slice(selectedFields, func(i, j int) bool { return uuidLess(selectedFields[i], selectedFields[j]) })
+	}
+	for _, fieldID := range selectedFields {
+		for _, document := range c.documents {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if field := document.fields[fieldID]; field != nil && !field.emitPositions {
+				return nil, ErrPositionsUnavailable
+			}
+		}
+		for _, documentID := range c.postings[postingKey{fieldID: fieldID, term: terms[0]}] {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			work.PostingsDecoded++
+			work.DocumentsExamined++
+			if _, allowed := universe[documentID]; !allowed {
+				continue
+			}
+			field := c.documents[documentID].fields[fieldID]
+			if field == nil || !phraseMatches(field, terms, positions) {
+				continue
+			}
+			evidence := out[documentID]
+			if evidence.terms == nil {
+				evidence = emptyEvidence()
+			}
+			for _, term := range terms {
+				evidence.terms[term] = struct{}{}
+			}
+			evidence.fields[fieldID] = struct{}{}
+			out[documentID] = evidence
+		}
+	}
+	return out, nil
+}
+
 func (c *Corpus) matchTerm(ctx context.Context, term string, scope []string, universe map[string]matchEvidence) (map[string]matchEvidence, error) {
 	out := make(map[string]matchEvidence)
 	for documentID := range universe {
@@ -385,7 +614,7 @@ func (c *Corpus) matchTerm(ctx context.Context, term string, scope []string, uni
 	return out, nil
 }
 
-func (c *Corpus) matchPhrase(ctx context.Context, terms, scope []string, universe map[string]matchEvidence) (map[string]matchEvidence, error) {
+func (c *Corpus) matchPhrase(ctx context.Context, terms []string, positions []uint32, scope []string, universe map[string]matchEvidence) (map[string]matchEvidence, error) {
 	out := make(map[string]matchEvidence)
 	selectedFields := scope
 	if len(selectedFields) == 0 {
@@ -411,7 +640,7 @@ func (c *Corpus) matchPhrase(ctx context.Context, terms, scope []string, univers
 		document := c.documents[documentID]
 		for _, fieldID := range selectedFields {
 			field := document.fields[fieldID]
-			if field == nil || !phraseMatches(field, terms) {
+			if field == nil || !phraseMatches(field, terms, positions) {
 				continue
 			}
 			evidence := out[documentID]
@@ -522,6 +751,10 @@ func validateExpressionBounded(expression *Expression, depth int, nodes *int) er
 	*nodes++
 	validTerm := func(term string) bool { return term != "" && len(term) <= MaximumTermBytes }
 	switch expression.Kind {
+	case ExpressionNone:
+		if expression.Term != "" || len(expression.Terms) != 0 || len(expression.Positions) != 0 || expression.LexicalFieldID != "" || len(expression.Children) != 0 {
+			return ErrInvalidExpression
+		}
 	case ExpressionTerm:
 		if !validTerm(expression.Term) || len(expression.Children) != 0 {
 			return ErrInvalidExpression
@@ -531,11 +764,11 @@ func validateExpressionBounded(expression *Expression, depth int, nodes *int) er
 			return ErrInvalidExpression
 		}
 	case ExpressionPhrase:
-		if len(expression.Terms) == 0 || len(expression.Terms) > MaximumPhraseTerms || len(expression.Children) != 0 {
+		if len(expression.Terms) == 0 || len(expression.Terms) > MaximumPhraseTerms || len(expression.Children) != 0 || len(expression.Positions) != len(expression.Terms) {
 			return ErrInvalidExpression
 		}
-		for _, term := range expression.Terms {
-			if !validTerm(term) {
+		for index, term := range expression.Terms {
+			if !validTerm(term) || index != 0 && expression.Positions[index] <= expression.Positions[index-1] {
 				return ErrInvalidExpression
 			}
 		}
@@ -693,15 +926,16 @@ func uniqueClauses(values []scoreClause) []scoreClause {
 	return out
 }
 
-func phraseMatches(field *fieldData, terms []string) bool {
-	if field == nil || len(terms) == 0 {
+func phraseMatches(field *fieldData, terms []string, positions []uint32) bool {
+	if field == nil || len(terms) == 0 || len(positions) != len(terms) {
 		return false
 	}
 	first := field.occurrences[terms[0]]
 	for _, occurrence := range first {
 		matched := true
 		for termIndex := 1; termIndex < len(terms); termIndex++ {
-			if occurrence.Position > ^uint32(0)-uint32(termIndex) || !containsOccurrence(field.occurrences[terms[termIndex]], occurrence.ValueOrdinal, occurrence.Position+uint32(termIndex)) {
+			delta := positions[termIndex] - positions[0]
+			if occurrence.Position > ^uint32(0)-delta || !containsOccurrence(field.occurrences[terms[termIndex]], occurrence.ValueOrdinal, occurrence.Position+delta) {
 				matched = false
 				break
 			}

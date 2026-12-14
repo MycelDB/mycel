@@ -175,6 +175,18 @@
     {
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
+      "to": "internal/search/lexical/cutover",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/execution",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
       "to": "internal/search/lexical/index",
       "toZone": "lexical"
     },
@@ -182,6 +194,12 @@
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
       "to": "internal/search/lexical/parser",
+      "toZone": "lexical"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
+      "to": "internal/search/lexical/query",
       "toZone": "lexical"
     },
     {

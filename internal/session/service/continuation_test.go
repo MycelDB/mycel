@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,9 @@ func continuationTestBinding(now time.Time) sessionmodel.ContinuationBinding {
 	return sessionmodel.ContinuationBinding{
 		PrincipalID: "principal-1", AuthSessionID: "auth-session-1", SpaceID: uuid.NewString(), DomainID: uuid.NewString(), DataRevision: 17,
 		AuthorizationRevision: "opaque-auth-1", SecurityPopulationID: uuid.NewString(), SecurityPopulationVersionID: uuid.NewString(),
-		MembershipPolicyFingerprint: "population-fingerprint", SecurityClass: "HOMOGENEOUS", SnapshotExpireTime: now.Add(10 * time.Minute),
+		MembershipPolicyFingerprint: "population-fingerprint", SecurityClass: "HOMOGENEOUS",
+		RequestDigest: strings.Repeat("1", 64), IndexVersionID: uuid.NewString(), AccessPathID: "lexical-native-exact", RankingDigest: strings.Repeat("2", 64), PlanDigest: strings.Repeat("3", 64),
+		SnapshotExpireTime: now.Add(10 * time.Minute),
 	}
 }
 
@@ -82,6 +85,11 @@ func TestRetainedContinuationIsOpaqueBoundAndDoesNotExtendLease(t *testing.T) {
 	wrongPrincipal.PrincipalID = "principal-2"
 	if _, err := module.OpenContinuation(context.Background(), token.Token, wrongPrincipal); !errors.Is(err, ErrContinuationBindingChanged) {
 		t.Fatalf("principal-changed error = %v", err)
+	}
+	changedPlan := binding
+	changedPlan.PlanDigest = strings.Repeat("4", 64)
+	if _, err := module.OpenContinuation(context.Background(), token.Token, changedPlan); !errors.Is(err, ErrContinuationBindingChanged) {
+		t.Fatalf("plan-changed error = %v", err)
 	}
 }
 

@@ -204,9 +204,9 @@ The first tranche intentionally does not serve lexical requests. It establishes:
   mixed-population fallback isolation, authorization rechecks, and reader-pin
   ownership.
 
-The lexical branch in `RetrievalService.ExecuteRetrieval` remains disabled until
-the serving-state, snapshot-complete acquisition, and exact execution tranches
-are complete.
+This was the Phase 8A boundary. Later checkpoints below record the typed runtime
+and API activation while preserving fail-closed behavior for unregistered index
+versions.
 
 ## Phase 8B implementation checkpoint
 
@@ -245,9 +245,8 @@ Focused tests cover coherent publication, invalid-state fencing, plaintext
 rejection under required encryption, flush/merge equivalence, exact score and
 tie preservation, restart/replay determinism, replay gaps, bounded historical
 retention, old pinned readers, and concurrent publication/pin/prune behavior.
-The serving owner remains disconnected from daemon request execution; Phase 8C
-acquires current authorization/security context and constructs policy-specific
-read views from these pinned states.
+The serving owner is consumed only through the Phase 8 acquisition/runtime
+registry; an unregistered or incomplete version remains unavailable.
 
 ## Phase 8C implementation checkpoint
 
@@ -273,9 +272,9 @@ fallback:
 certified analyzer execution, deterministic query-local native snapshots, source
 byte/document/memory admission, cancellation, and fail-closed source/binding
 validation. Its `EntitySource` boundary receives the resolved coverage budget so
-a daemon graph/session adapter can bound canonical reads before allocation; that
-composition wiring remains intentionally disconnected from public request
-execution until Phase 8E.
+a daemon graph/session adapter can bound canonical reads before allocation. The
+production graph/session adapter and qualified per-version registrations remain
+pending; incomplete versions continue to fail with `INDEX_NOT_READY`.
 
 Mixed and fine-grained populations cannot open shared generations or statistics.
 They enumerate current-authorized, projection-eligible entity identities first,
@@ -296,9 +295,97 @@ update-suppression replacement, `INDEX_ONLY`, wait notification and timeout,
 stable node/edge projection mapping, authorized-first fallback including an empty
 population, omitted/unauthorized representations, every lexical coverage budget,
 current-overlay and authorization races, certification changes, historical
-expiry, cancellation, and concurrent serving-state behavior. The typed lexical
-RPC remains fenced with `INDEX_NOT_READY`; exact public execution begins in Phase
-8D/8E and legacy serving remains authoritative until Phase 8F.
+expiry, cancellation, and concurrent serving-state behavior. Typed lexical RPCs
+now resolve through the Phase 8 runtime registry and fail with `INDEX_NOT_READY`
+when a qualified registration is absent. Legacy serving remains authoritative
+until the explicit Phase 8F promotion.
+
+## Phase 8D/8E implementation checkpoint
+
+The exact serving path now includes exhaustive-equivalent document-at-a-time
+execution for TERM, KEYWORD, PHRASE, FIELD, AND, OR, and NOT. `DAAT_AUTO`
+selects graph-first only for a sufficiently small explicit eligible universe;
+otherwise it selects lexical-first. Both paths preserve BM25/BM25F scores,
+stable UUID ties, phrase positions (including stop-word gaps), and bounded work
+evidence across physical segmentations.
+
+Query text is analyzed only after one immutable read view pins the exact lexical
+field, source field, index analyzer, search analyzer, and compatibility
+fingerprints. Missing analyzers, compatibility drift, invalid keyword expansion,
+phrase combinatoric limits, and expression limits fail closed.
+
+`internal/search/lexical/runtime` connects acquisition, analyzer binding, exact
+DAAT, bounded evidence, and redacted Explain operators. Runtime tests exercise a
+homogeneous shared-statistics execution and an authorized mixed-population
+fallback. The daemon installs a registry-backed runtime, while unregistered
+versions remain unavailable; production registration from catalog/build/serving
+state is still an exit blocker.
+
+`RetrievalService` now accepts typed lexical Execute and Explain requests,
+returns lexical rather than vector result evidence, maps lexical access paths and
+statistics, rejects read-write transactions before retrieval work, rechecks
+current security before publication, and binds retained continuations to the
+request, snapshot, index version, access path, ranking, and plan digests.
+Explain remains side-effect-free and emits bounded plan evidence only.
+
+## Phase 8F implementation checkpoint
+
+Legacy lexical syntax is translated into the typed source expression and then
+analyzed by the pinned native search analyzer; the legacy path no longer owns a
+second native execution algorithm. The serving-authority controller starts at
+revision 1 in `LEGACY`, requires target, equivalence, rollback, qualification,
+and complete-version evidence, and uses exact revision compare-and-swap for
+promotion and rollback.
+
+Successful promotion disables legacy graph-change writes through the lexical
+module write gate. Rollback re-enables them only when its compare-and-swap
+succeeds. While native lexical authority is active, the unqualified legacy
+hybrid channel and the legacy-only status endpoint fail closed with structured
+`INDEX_NOT_READY`; Phase 8 does not introduce a replacement hybrid planner,
+fusion algorithm, or misleading legacy status projection.
+
+Promotion remains intentionally unreachable until production runtime
+registrations, equivalence/shadow evidence, rollback catch-up procedure, restart
+qualification, and explicit operator tooling are complete.
+
+## Phase 8G implementation checkpoint
+
+The Go and Rust SDKs now provide typed lexical request/explain builders,
+population and ranking validation, opaque continuation reuse, lexical result and
+access-path evidence helpers, and stable structured lexical error-reason
+classification. Boolean expression builders require at least two children to
+match the daemon contract.
+
+The Console retrieval path now supports typed lexical JSON expressions,
+projection narrowing, exact/auto lexical accuracy, lexical evidence and work
+statistics, Explain, and retained pagination. `/search` redirects to the typed
+retrieval route and the qualified navigation no longer exposes the legacy
+lexical request model. Source-only SDK and Console tests pass; complete Phase 8G
+repository qualification and compatibility metadata updates remain pending.
+
+## Phase 8H source-qualification checkpoint
+
+Mycel Lab now defines four credential-free, non-destructive Phase 8 source
+scenarios:
+
+- `SR-LEXICAL-DAAT-EXECUTION-001`;
+- `SR-LEXICAL-TYPED-RETRIEVAL-001`;
+- `SR-LEXICAL-CUTOVER-001`; and
+- `SR-LEXICAL-CLIENTS-001`.
+
+A local source-only run passed all four scenarios with redaction enabled. The
+report SHA-256 values were:
+
+- clients: `d5f202d38f3e0a26bd82f3a5465a334951726b50bf9e28c0965ceeddbfa59823`;
+- cutover: `ac7319077d27adc62e2ea7c5c56fcba87b19a69e532df7348aad837388fc503a`;
+- DAAT execution: `9b22b2b3a9b9565d6f54b068a35890faf78d7e67caec24dcb734021702dc2214`;
+- typed retrieval: `a2e4ad33237363e215b4dbadab8e6e8f6dc04f1692f5dd78a7f0faa977fdada1`.
+
+These are development/source-contract results, not distributed or production
+performance evidence. Phase 8H remains open for production runtime registration,
+operator promotion tooling, rollback catch-up, non-destructive daemon restart,
+three-node promotion/rollback qualification, synchronized clean repository
+heads, and the final exit review.
 
 ## Validation
 

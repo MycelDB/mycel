@@ -31,6 +31,16 @@ type VectorEvidence struct {
 	Freshness            derivedmodel.Freshness
 }
 
+type LexicalEvidence struct {
+	DocumentID           string
+	ProjectionID         string
+	IndexID              indexmodel.IndexID
+	IndexVersionID       indexmodel.IndexVersionID
+	IndexGenerationID    indexmodel.IndexGenerationID
+	RankingAlgorithm     indexmodel.LexicalRankingAlgorithm
+	MatchedLexicalFields []string
+}
+
 type ScoredCandidate struct {
 	EmbeddingID string
 	Entity      EntityRef
@@ -40,26 +50,39 @@ type ScoredCandidate struct {
 }
 
 type SearchResult struct {
-	Entity    EntityRef
-	Score     float64
-	Rank      uint32
-	Freshness derivedmodel.Freshness
-	Evidence  []VectorEvidence
+	Entity          EntityRef
+	Score           float64
+	Rank            uint32
+	Freshness       derivedmodel.Freshness
+	Evidence        []VectorEvidence
+	LexicalEvidence *LexicalEvidence
 }
 
+type AccessPathKind string
+
+const (
+	AccessPathVector  AccessPathKind = "VECTOR"
+	AccessPathLexical AccessPathKind = "LEXICAL"
+)
+
 type PathEvidence struct {
-	PathID             string
-	IndexID            indexmodel.IndexID
-	IndexVersionID     indexmodel.IndexVersionID
-	IndexGenerationID  indexmodel.IndexGenerationID
-	BaseRevision       uint64
-	SearchableRevision uint64
-	DurableRevision    uint64
-	Fallback           Fallback
-	MissingDerivedData uint64
-	OutstandingWork    uint64
-	Partial            bool
-	Truncated          bool
+	PathID                         string
+	Kind                           AccessPathKind
+	IndexID                        indexmodel.IndexID
+	IndexVersionID                 indexmodel.IndexVersionID
+	IndexGenerationID              indexmodel.IndexGenerationID
+	BaseRevision                   uint64
+	SearchableRevision             uint64
+	DurableRevision                uint64
+	StatisticsRevision             uint64
+	Fallback                       Fallback
+	MissingDerivedData             uint64
+	OutstandingWork                uint64
+	Partial                        bool
+	Truncated                      bool
+	QueryLocalLexicalDocuments     uint64
+	LexicalSourceBytesAnalyzed     uint64
+	LexicalFallbackDocumentsScored uint64
 }
 
 type ReadEvidence struct {
@@ -84,6 +107,9 @@ type ExecutionStatistics struct {
 	PendingRevisionsProcessed    uint64
 	RetainedMemoryBytes          uint64
 	Elapsed                      time.Duration
+	LexicalDocumentsAnalyzed     uint64
+	LexicalSourceBytesRead       uint64
+	PostingsDecoded              uint64
 }
 
 type ExecuteResult struct {
