@@ -95,6 +95,19 @@ func (f *retrievalAPITestContinuations) PageMaterializedOrder(context.Context, r
 	return f.page, nil
 }
 
+func assertErrorInfoReason(t *testing.T, err error, reason string) {
+	t.Helper()
+	for _, detail := range status.Convert(err).Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok {
+			if info.GetReason() != reason {
+				t.Fatalf("reason=%q want %q", info.GetReason(), reason)
+			}
+			return
+		}
+	}
+	t.Fatal("missing ErrorInfo")
+}
+
 type retrievalAPITestIndexes struct{}
 
 func (retrievalAPITestIndexes) GetIndex(context.Context, indexservice.Scope, indexmodel.IndexID, uint64) (indexmodel.Index, uint64, error) {
@@ -120,6 +133,30 @@ type retrievalAPITestSessions struct {
 
 func (f retrievalAPITestSessions) GetTransaction(context.Context, string, string) (sessionmodel.GraphTransaction, error) {
 	return f.tx, nil
+}
+
+func TestPhase8LexicalRetrievalFailsExplicitlyUntilServingReadViewsAreEnabled(t *testing.T) {
+	executor := &retrievalAPITestExecutor{}
+	queries := &retrievalAPITestQueries{}
+	service, err := NewRetrievalService(executor, queries, &retrievalAPITestContinuations{}, retrievalAPITestIndexes{}, retrievalAPITestSpaces{}, retrievalAPITestSessions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
+	spec := &clientv1.RetrievalSpec{Retrieval: &clientv1.RetrievalSpec_Lexical{Lexical: &clientv1.LexicalRetrievalSpec{}}}
+	_, err = service.ExecuteRetrieval(ctx, &clientv1.ExecuteRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "domain-1"}, Retrieval: spec, RetrievalRequestId: "request-1"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("ExecuteRetrieval() code=%s err=%v", status.Code(err), err)
+	}
+	assertErrorInfoReason(t, err, string(retrievalmodel.ReasonIndexNotReady))
+	_, err = service.ExplainRetrieval(ctx, &clientv1.ExplainRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "domain-1"}, Retrieval: spec})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("ExplainRetrieval() code=%s err=%v", status.Code(err), err)
+	}
+	assertErrorInfoReason(t, err, string(retrievalmodel.ReasonIndexNotReady))
+	if executor.calls != 0 || queries.calls != 0 {
+		t.Fatalf("unready lexical request reached execution: executor=%d queries=%d", executor.calls, queries.calls)
+	}
 }
 
 func TestExecuteRetrievalRejectsReadWriteTransactionBeforeRetrievalWork(t *testing.T) {

@@ -93,8 +93,8 @@ func (s *RetrievalService) ExecuteRetrieval(ctx context.Context, req *clientv1.E
 	if len(req.GetPageToken()) != 0 {
 		return s.executeContinuation(ctx, req, scope, principal.PrincipalID, principal.AuthSessionID, pageSize, selection)
 	}
-	if err != nil {
-		return nil, err
+	if err := rejectUnreadyLexicalSpec(req.GetRetrieval()); err != nil {
+		return nil, structured.Retrieval(err, nil)
 	}
 	spec, err := s.parseVectorSpec(ctx, scope, req.GetRetrieval())
 	if err != nil {
@@ -178,6 +178,9 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 	if err != nil {
 		return nil, err
 	}
+	if err := rejectUnreadyLexicalSpec(req.GetRetrieval()); err != nil {
+		return nil, structured.Retrieval(err, nil)
+	}
 	spec, err := s.parseVectorSpec(ctx, scope, req.GetRetrieval())
 	if err != nil {
 		return nil, structured.Retrieval(err, nil)
@@ -229,6 +232,13 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 		response.ResolvedInferenceProfileVersionId = spec.text.GetInferenceProfileVersionId()
 	}
 	return response, nil
+}
+
+func rejectUnreadyLexicalSpec(spec *clientv1.RetrievalSpec) error {
+	if spec != nil && spec.GetLexical() != nil {
+		return retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "open lexical retrieval", "native lexical serving is not enabled until the Phase 8 read-view and cutover gates pass", nil)
+	}
+	return nil
 }
 
 type retrievalReadSelection struct {
