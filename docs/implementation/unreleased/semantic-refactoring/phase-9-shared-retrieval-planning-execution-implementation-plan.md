@@ -1,6 +1,6 @@
 # Phase 9 shared retrieval planning and execution implementation plan
 
-Status: Implementation in progress — Phase 9A–9H implemented; qualification and exit review pending
+Status: Complete and approved — see `phase-9-exit-review.md`
 
 Branch: `refactor_retrieval_phase9`
 
