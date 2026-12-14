@@ -23,6 +23,25 @@ import (
 	lexicalsegment "github.com/myceldb/mycel/internal/search/lexical/segment"
 )
 
+func TestBindingPopulationCompatibilityAllowsOnlyEarlierSourceFences(t *testing.T) {
+	aggregate := targetBuildInput().Binding
+	segment := aggregate
+	segment.SourceRevision--
+	if !segment.CompatibleAtOrBefore(aggregate) || !segment.CompatiblePopulation(aggregate) {
+		t.Fatal("earlier compatible segment binding was rejected")
+	}
+	later := aggregate
+	later.SourceRevision++
+	if later.CompatibleAtOrBefore(aggregate) {
+		t.Fatal("later segment source fence was accepted")
+	}
+	mixed := segment
+	mixed.SecurityPopulationVersionID = "00000000-0000-4000-8000-000000000999"
+	if mixed.CompatiblePopulation(aggregate) || mixed.CompatibleAtOrBefore(aggregate) {
+		t.Fatal("mixed security population was accepted")
+	}
+}
+
 func TestTargetSegmentDeterministicRoundTripAndIterator(t *testing.T) {
 	input := targetBuildInput()
 	first, firstMetadata, err := BuildBytes(context.Background(), input)
@@ -140,6 +159,62 @@ func TestTargetBuildAdmissionFailsBeforeCodecAllocation(t *testing.T) {
 	input.Documents[0].Fields[0].Values[0].Tokens = tokens
 	if _, _, err := BuildBytes(context.Background(), input); !errors.Is(err, ErrAdmission) {
 		t.Fatalf("build admission error = %v", err)
+	}
+}
+
+func TestSnapshotBuildAdmissionFailsBeforeCodecAllocation(t *testing.T) {
+	payload, _, err := BuildBytes(context.Background(), targetBuildInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openBytes(payload, OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := reader.Snapshot()
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Index.Terms[0].Postings[0].Occurrences = make([]lexicalcodec.Occurrence, 140_000)
+	if _, _, err := BuildSnapshotBytes(context.Background(), "00000000-0000-4000-8000-000000000102", snapshot.IndexVersionID, snapshot); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("snapshot build admission error = %v", err)
+	}
+}
+
+func TestSnapshotRewritesWithoutSourceReanalysis(t *testing.T) {
+	directory := privateTempDir(t)
+	input := targetBuildInput()
+	originalPath := filepath.Join(directory, "original.mycllex")
+	if _, err := WriteFile(context.Background(), originalPath, input); err != nil {
+		t.Fatal(err)
+	}
+	original, err := Open(context.Background(), originalPath, OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := original.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = original.Close()
+	rewrittenPath := filepath.Join(directory, "rewritten.mycllex")
+	segmentID := "00000000-0000-4000-8000-000000000102"
+	metadata, err := WriteSnapshotFile(context.Background(), rewrittenPath, segmentID, input.IndexVersionID, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten, err := Open(context.Background(), rewrittenPath, OpenOptions{ExpectedSegmentID: segmentID, ExpectedSHA256: metadata.SHA256, ExpectedBinding: &input.Binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rewritten.Close()
+	got, err := rewritten.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(snapshot.Documents, got.Documents) || !reflect.DeepEqual(snapshot.Fields, got.Fields) || !reflect.DeepEqual(snapshot.Index, got.Index) || !reflect.DeepEqual(snapshot.Statistics, got.Statistics) {
+		t.Fatalf("source-free snapshot rewrite drifted\noriginal=%+v\nrewritten=%+v", snapshot, got)
 	}
 }
 

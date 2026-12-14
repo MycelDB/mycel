@@ -2,6 +2,7 @@ package reference_test
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,13 +14,15 @@ import (
 )
 
 type lexicalTargetFixture struct {
-	SchemaVersion int                               `json:"schema_version"`
-	StableFields  map[string]string                 `json:"stable_fields"`
-	Documents     []lexicalTargetDocument           `json:"documents"`
-	MatchingCases []lexicalTargetMatchingCase       `json:"matching_cases"`
-	BM25FUnionDF  lexicalTargetUnionDF              `json:"bm25f_union_df"`
-	RepeatedTerms []lexicalTargetRepeatedTerm       `json:"repeated_terms"`
-	Corruption    []lexicalTargetCorruptionContract `json:"corruption_cases"`
+	SchemaVersion   int                               `json:"schema_version"`
+	StableFields    map[string]string                 `json:"stable_fields"`
+	Documents       []lexicalTargetDocument           `json:"documents"`
+	MatchingCases   []lexicalTargetMatchingCase       `json:"matching_cases"`
+	BM25FUnionDF    lexicalTargetUnionDF              `json:"bm25f_union_df"`
+	RepeatedTerms   []lexicalTargetRepeatedTerm       `json:"repeated_terms"`
+	RankingCases    []lexicalTargetRankingCase        `json:"ranking_cases"`
+	StatisticsDelta []lexicalTargetStatisticsDelta    `json:"statistics_delta_cases"`
+	Corruption      []lexicalTargetCorruptionContract `json:"corruption_cases"`
 }
 
 type lexicalTargetDocument struct {
@@ -49,6 +52,31 @@ type lexicalTargetRepeatedTerm struct {
 	FieldID               string `json:"field_id"`
 	Term                  string `json:"term"`
 	ExpectedTermFrequency int    `json:"expected_term_frequency"`
+}
+
+type lexicalTargetRankingCase struct {
+	Name         string                      `json:"name"`
+	Algorithm    string                      `json:"algorithm"`
+	Term         string                      `json:"term"`
+	K1           float64                     `json:"k1"`
+	B            float64                     `json:"b"`
+	FieldWeights map[string]float64          `json:"field_weights"`
+	Expected     []lexicalTargetRankedResult `json:"expected"`
+}
+
+type lexicalTargetRankedResult struct {
+	DocumentID string  `json:"document_id"`
+	Score      float64 `json:"score"`
+}
+
+type lexicalTargetStatisticsDelta struct {
+	Name                           string   `json:"name"`
+	DocumentID                     string   `json:"document_id"`
+	FieldID                        string   `json:"field_id"`
+	ReplacementTerms               []string `json:"replacement_terms"`
+	ExpectedLiveDocuments          int      `json:"expected_live_documents"`
+	ExpectedGraphDocumentFrequency int      `json:"expected_graph_document_frequency"`
+	ExpectedGraphTermFrequency     int      `json:"expected_graph_term_frequency"`
 }
 
 type lexicalTargetCorruptionContract struct {
@@ -150,6 +178,45 @@ func TestLexicalTargetReferenceContract(t *testing.T) {
 		}
 	}
 
+	for _, contract := range fixture.RankingCases {
+		t.Run(contract.Name, func(t *testing.T) {
+			got := lexicalTargetRank(fixture.Documents, contract)
+			if len(got) != len(contract.Expected) {
+				t.Fatalf("ranked result count = %d, want %d", len(got), len(contract.Expected))
+			}
+			for index := range got {
+				if got[index].DocumentID != contract.Expected[index].DocumentID || math.Abs(got[index].Score-contract.Expected[index].Score) > 1e-15 {
+					t.Fatalf("ranked result %d = %+v, want %+v", index, got[index], contract.Expected[index])
+				}
+			}
+		})
+	}
+
+	for _, contract := range fixture.StatisticsDelta {
+		t.Run(contract.Name, func(t *testing.T) {
+			documents := cloneLexicalTargetDocuments(fixture.Documents)
+			if len(contract.ReplacementTerms) != 0 {
+				for index := range documents {
+					if documents[index].ID == contract.DocumentID {
+						documents[index].Fields[contract.FieldID] = append([]string(nil), contract.ReplacementTerms...)
+					}
+				}
+			} else {
+				filtered := documents[:0]
+				for _, document := range documents {
+					if document.ID != contract.DocumentID {
+						filtered = append(filtered, document)
+					}
+				}
+				documents = filtered
+			}
+			df, tf := lexicalTargetTermStatistics(documents, "graph")
+			if contract.ExpectedLiveDocuments != 0 && len(documents) != contract.ExpectedLiveDocuments || df != contract.ExpectedGraphDocumentFrequency || tf != contract.ExpectedGraphTermFrequency {
+				t.Fatalf("delta statistics = live:%d df:%d tf:%d, want live:%d df:%d tf:%d", len(documents), df, tf, contract.ExpectedLiveDocuments, contract.ExpectedGraphDocumentFrequency, contract.ExpectedGraphTermFrequency)
+			}
+		})
+	}
+
 	seenCorruption := make(map[string]struct{}, len(fixture.Corruption))
 	for _, contract := range fixture.Corruption {
 		if strings.TrimSpace(contract.Name) == "" || strings.TrimSpace(contract.ExpectedClassification) == "" {
@@ -182,6 +249,106 @@ func sortedKeys(values map[string]struct{}) []string {
 		out = append(out, value)
 	}
 	sort.Strings(out)
+	return out
+}
+
+func lexicalTargetRank(documents []lexicalTargetDocument, contract lexicalTargetRankingCase) []lexicalTargetRankedResult {
+	df, _ := lexicalTargetTermStatistics(documents, contract.Term)
+	if df == 0 || len(documents) == 0 {
+		return nil
+	}
+	idf := math.Log(1 + (float64(len(documents))-float64(df)+0.5)/(float64(df)+0.5))
+	var totalLength int
+	fieldTotals := make(map[string]int)
+	fieldDocuments := make(map[string]int)
+	for _, document := range documents {
+		for fieldID, terms := range document.Fields {
+			totalLength += len(terms)
+			fieldTotals[fieldID] += len(terms)
+			fieldDocuments[fieldID]++
+		}
+	}
+	averageDocumentLength := float64(totalLength) / float64(len(documents))
+	out := make([]lexicalTargetRankedResult, 0, len(documents))
+	for _, document := range documents {
+		var score float64
+		switch contract.Algorithm {
+		case "BM25":
+			frequency, length := 0, 0
+			for _, terms := range document.Fields {
+				length += len(terms)
+				for _, term := range terms {
+					if term == contract.Term {
+						frequency++
+					}
+				}
+			}
+			if frequency != 0 {
+				tf := float64(frequency)
+				normalization := 1 - contract.B + contract.B*(float64(length)/averageDocumentLength)
+				score = idf * (tf * (contract.K1 + 1)) / (tf + contract.K1*normalization)
+			}
+		case "BM25F":
+			var weighted float64
+			for fieldID, weight := range contract.FieldWeights {
+				terms := document.Fields[fieldID]
+				frequency := 0
+				for _, term := range terms {
+					if term == contract.Term {
+						frequency++
+					}
+				}
+				if frequency == 0 || fieldDocuments[fieldID] == 0 {
+					continue
+				}
+				average := float64(fieldTotals[fieldID]) / float64(fieldDocuments[fieldID])
+				normalization := 1 - contract.B + contract.B*(float64(len(terms))/average)
+				weighted += weight * float64(frequency) / normalization
+			}
+			if weighted != 0 {
+				score = idf * ((contract.K1 + 1) * weighted) / (contract.K1 + weighted)
+			}
+		}
+		if score != 0 {
+			out = append(out, lexicalTargetRankedResult{DocumentID: document.ID, Score: score})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		return out[i].DocumentID < out[j].DocumentID
+	})
+	return out
+}
+
+func lexicalTargetTermStatistics(documents []lexicalTargetDocument, term string) (int, int) {
+	documentFrequency, termFrequency := 0, 0
+	for _, document := range documents {
+		matched := false
+		for _, terms := range document.Fields {
+			for _, value := range terms {
+				if value == term {
+					termFrequency++
+					matched = true
+				}
+			}
+		}
+		if matched {
+			documentFrequency++
+		}
+	}
+	return documentFrequency, termFrequency
+}
+
+func cloneLexicalTargetDocuments(documents []lexicalTargetDocument) []lexicalTargetDocument {
+	out := make([]lexicalTargetDocument, len(documents))
+	for index, document := range documents {
+		out[index] = lexicalTargetDocument{ID: document.ID, Fields: make(map[string][]string, len(document.Fields))}
+		for fieldID, terms := range document.Fields {
+			out[index].Fields[fieldID] = append([]string(nil), terms...)
+		}
+	}
 	return out
 }
 

@@ -22,9 +22,10 @@ remove `search/lexical/` artifacts, or authorize Phase 8 cutover.
 
 Published target files remain below
 `search/lexical-target/<index-version-uuid>/<segment-uuid>.mycllex`. The low-level
-publisher is not registered with generation orchestration; Phase 7F must apply
-the configured replica-local encryption envelope before any manifest can
-reference an artifact. The writer
+publisher is not registered with generation orchestration. Phase 7F now applies
+the configured replica-local encryption envelope before any generation manifest
+references an artifact; see
+[`phase-7f-lexical-generation-recovery-contract.md`](phase-7f-lexical-generation-recovery-contract.md). The writer
 uses private temporary files, mode `0600`, private directories, file fsync,
 full reopen/validation, native atomic no-replace rename and directory fsync.
 Linux and macOS use their no-replace rename primitives; other platforms fail

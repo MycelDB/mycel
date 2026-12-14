@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	lexicalcodec "github.com/myceldb/mycel/internal/search/lexical/codec"
 	lexicaldocument "github.com/myceldb/mycel/internal/search/lexical/document"
 	lexicalsegment "github.com/myceldb/mycel/internal/search/lexical/segment"
 )
@@ -44,6 +45,25 @@ func (b Binding) Normalized() Binding {
 	return b
 }
 
+// CompatiblePopulation reports whether two bindings describe the same logical
+// index, document plan, domain, and homogeneous security population. Source
+// revisions are intentionally excluded.
+func (b Binding) CompatiblePopulation(other Binding) bool {
+	b = b.Normalized()
+	other = other.Normalized()
+	b.SourceRevision = 0
+	other.SourceRevision = 0
+	return b == other
+}
+
+// CompatibleAtOrBefore reports population compatibility and requires the
+// receiver's source fence not to exceed the aggregate generation fence.
+func (b Binding) CompatibleAtOrBefore(aggregate Binding) bool {
+	b = b.Normalized()
+	aggregate = aggregate.Normalized()
+	return b.SourceRevision != 0 && b.SourceRevision <= aggregate.SourceRevision && b.CompatiblePopulation(aggregate)
+}
+
 func (b Binding) Validate() error {
 	b = b.Normalized()
 	if !validDigest(b.IndexStructuralFingerprint) || !validDigest(b.DocumentPlanFingerprint) || !validDigest(b.MembershipPolicyFingerprint) || b.SourceRevision == 0 {
@@ -63,6 +83,15 @@ type BuildInput struct {
 	IndexVersionID string
 	Binding        Binding
 	Documents      []lexicaldocument.Document
+}
+
+type Snapshot struct {
+	SegmentID      string
+	IndexVersionID string
+	Documents      []DocumentRecord
+	Fields         []FieldRecord
+	Index          lexicalcodec.Index
+	Statistics     Statistics
 }
 
 type Metadata struct {

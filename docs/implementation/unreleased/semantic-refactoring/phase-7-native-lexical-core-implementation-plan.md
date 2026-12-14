@@ -1,8 +1,7 @@
 # Phase 7 native lexical core and physical format implementation plan
 
-Status: Active; Phase 6 is closed and deferred without a production ANN
-selection, Phases 7A–7D are implemented, and Phase 7E exact lexical ranking is
-next
+Status: Implementation complete through Phases 7A–7H; exit approval is
+required before Phase 8 serving work
 
 Branch: `refactor_retrieval_phase7` in `mycel-api`, `mycel`, `mycel-go-sdk`,
 `mycel-rust-sdk`, `mycel-console` and `mycel-lab`
@@ -46,8 +45,16 @@ runs. The current lexical engine remains the serving authority until Phase 8.
   iterators and isolated atomic file publication. The exact implementation
   boundary is recorded in
   [`phase-7d-lexical-target-segment-contract.md`](phase-7d-lexical-target-segment-contract.md).
-- No serving manifest, lexical retrieval execution, legacy serving cutover or
-  target generation orchestration is enabled by these completed tranches.
+- Phase 7E implements exact statistics, structured evaluation and BM25/BM25F;
+  see [`phase-7e-lexical-ranking-statistics-contract.md`](phase-7e-lexical-ranking-statistics-contract.md).
+- Phase 7F implements non-serving encrypted generation manifests, buffering,
+  merge, pinning, reclamation and recovery; see
+  [`phase-7f-lexical-generation-recovery-contract.md`](phase-7f-lexical-generation-recovery-contract.md).
+- Phases 7G–7H add scheduler-bounded snapshot/replay builds, bounded redacted
+  shadow comparison and Lab qualification. The exit boundary is recorded in
+  [`phase-7-exit-review.md`](phase-7-exit-review.md).
+- No lexical retrieval execution, legacy serving cutover or target serving
+  readiness is enabled by these completed tranches.
 
 ## Non-goals
 
@@ -152,25 +159,13 @@ serving branch.
 - Existing legacy `SearchService` lexical messages remain the serving
   compatibility surface until Phase 8.
 
-### Gaps
+### Remaining boundary after Phase 7
 
-- The v1 legacy serving format is directory-based and does not provide one independently
-  addressable target segment with a section directory/footer, field-aware term
-  keys, separate posting/position/offset streams, block headers, forward term
-  inventories or coherent statistics.
-- Field masks are limited to 64 per document and are physical position-derived,
-  not stable field identity.
-- BM25F, exact keyword matching, field restriction and reusable ranking
-  configuration are absent from the current engine.
-- Current statistics are reconstructed from loaded segments and cannot subtract
-  an old document contribution incrementally through a compact forward
-  inventory.
-- Compaction selection exists, but target size-tiered merge, reader pinning,
-  conditional publication, concurrent-deletion reconciliation and safe
-  reclamation do not.
-- The current service is serving authority; Phase 7 needs an isolated target
-  builder/reopener and bounded shadow comparator without dual writes that can
-  affect authoritative or serving behavior.
+The target core now supplies the format, analyzers, exact ranking, statistics,
+generation lifecycle, orchestration and shadow comparison described above. The
+remaining gap is intentionally a serving gap: Phase 8 must provide
+snapshot-complete authorized read views and an approved legacy-to-target
+cutover. The current service remains serving authority until then.
 
 ## Architecture decisions to freeze in Phase 7A
 
@@ -212,8 +207,10 @@ internal/search/lexical/codec/      reference and production codecs/iterators
 internal/search/lexical/segment/    target immutable segment reader/writer
 internal/search/lexical/statistics/ forward inventory and corpus statistics
 internal/search/lexical/ranking/    exhaustive BM25/BM25F references
-internal/search/lexical/merge/      size-tiered merge and remapping
-internal/search/lexical/target/     build/reopen/validate/shadow orchestration
+internal/search/lexical/merge/      buffering, merge, manifests and recovery
+internal/search/lexical/target/     build/reopen/validate immutable segments
+internal/search/lexical/orchestration/ certified snapshot/replay target builds
+internal/search/lexical/shadow/     bounded redacted exact comparison
 ```
 
 The exact package split may be simplified where it keeps dependencies acyclic.
@@ -341,6 +338,9 @@ Exit:
 
 Repository: `mycel`.
 
+Status: Implemented; see
+[`phase-7e-lexical-ranking-statistics-contract.md`](phase-7e-lexical-ranking-statistics-contract.md).
+
 Work:
 
 - implement live document, per-field document/length, term DF/TF, per-field
@@ -364,6 +364,9 @@ Exit:
 ### Phase 7F — Mutable buffering, flush, merge and recovery
 
 Repository: `mycel`.
+
+Status: Implemented; see
+[`phase-7f-lexical-generation-recovery-contract.md`](phase-7f-lexical-generation-recovery-contract.md).
 
 Work:
 
@@ -392,6 +395,8 @@ Exit:
 
 Repositories: `mycel` and `mycel-lab`.
 
+Status: Implemented as a non-serving target path.
+
 Work:
 
 - integrate target builds with logical index versions, projection identity,
@@ -416,6 +421,9 @@ Exit:
 ### Phase 7H — Cross-repository qualification and exit review
 
 Repositories: all six in public dependency order.
+
+Status: Implemented; final approval remains governed by
+[`phase-7-exit-review.md`](phase-7-exit-review.md).
 
 Work:
 
@@ -541,6 +549,7 @@ Lab non-destructive qualification:
 
 ```text
 cd mycel-lab && GOWORK=off make test
+cd mycel-lab && GOWORK=off make phase7-contracts
 git diff --check
 ```
 
@@ -586,8 +595,8 @@ Phase 7 closes only when:
 
 ## Immediate next action
 
-Begin Phase 7D against the frozen `MYCLLEX1` contract: implement the reference
-and production dictionaries/postings/position/offset codecs, strict iterators,
-and one checksummed immutable target segment. Keep the implementation below
-`search/lexical-target/` and disconnected from legacy serving and
-`RetrievalService`.
+Complete clean-source Phase 7 qualification and approve the
+[`phase-7-exit-review.md`](phase-7-exit-review.md). Begin Phase 8 only after that
+approval. Keep target artifacts disconnected from legacy serving and
+`RetrievalService` until the Phase 8 serving-read-view and cutover contracts are
+accepted.

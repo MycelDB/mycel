@@ -377,6 +377,12 @@ func Open(ctx context.Context, path string, options OpenOptions) (*Reader, error
 	return openBytes(payload, options)
 }
 
+// OpenBytes validates and opens an in-memory target artifact. The input is
+// copied into the returned reader and may be released after this call.
+func OpenBytes(payload []byte, options OpenOptions) (*Reader, error) {
+	return openBytes(append([]byte(nil), payload...), options)
+}
+
 func openBytes(payload []byte, options OpenOptions) (*Reader, error) {
 	if uint64(len(payload)) > MaximumInMemorySegmentBytes {
 		return nil, fmt.Errorf("%w: reader admits at most %d bytes", ErrAdmission, MaximumInMemorySegmentBytes)
@@ -736,6 +742,42 @@ func (r *Reader) Statistics() (Statistics, error) {
 	value.GlobalTerms = append([]TermStatistics(nil), value.GlobalTerms...)
 	value.FieldTerms = append([]FieldTermStatistics(nil), value.FieldTerms...)
 	return value, nil
+}
+
+func (r *Reader) Snapshot() (Snapshot, error) {
+	if r == nil {
+		return Snapshot{}, ErrClosed
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return Snapshot{}, ErrClosed
+	}
+	documents := append([]DocumentRecord(nil), r.documents...)
+	fields := append([]FieldRecord(nil), r.fields...)
+	for index := range fields {
+		fields[index].Values = append([]ValueRecord(nil), fields[index].Values...)
+	}
+	index := r.index
+	index.Terms = make([]lexicalcodec.TermEntry, len(r.index.Terms))
+	for termIndex, term := range r.index.Terms {
+		index.Terms[termIndex] = term
+		index.Terms[termIndex].Postings = make([]lexicalcodec.Posting, len(term.Postings))
+		for postingIndex, posting := range term.Postings {
+			index.Terms[termIndex].Postings[postingIndex] = posting
+			index.Terms[termIndex].Postings[postingIndex].Occurrences = append([]lexicalcodec.Occurrence(nil), posting.Occurrences...)
+		}
+	}
+	index.Forward = make([]lexicalcodec.ForwardValue, len(r.index.Forward))
+	for valueIndex, value := range r.index.Forward {
+		index.Forward[valueIndex] = value
+		index.Forward[valueIndex].Terms = append([]lexicalcodec.TermFrequency(nil), value.Terms...)
+	}
+	statistics := r.statistics
+	statistics.Fields = append([]FieldStatistics(nil), statistics.Fields...)
+	statistics.GlobalTerms = append([]TermStatistics(nil), statistics.GlobalTerms...)
+	statistics.FieldTerms = append([]FieldTermStatistics(nil), statistics.FieldTerms...)
+	return Snapshot{SegmentID: r.segmentID, IndexVersionID: r.indexVersionID, Documents: documents, Fields: fields, Index: index, Statistics: statistics}, nil
 }
 
 func (r *Reader) Close() error {
