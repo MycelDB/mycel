@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "format_magic": "MYCLLEX1",
+  "format_version": 1,
+  "segment_id": "00000000-0000-4000-8000-000000000101",
+  "index_version_id": "00000000-0000-4000-8000-000000000050",
+  "domain_id": "00000000-0000-4000-8000-000000000010",
+  "bytes": 2080,
+  "sha256": "0568140550e3ffcd8c2660896b94dc38a93b809ee641eddc59a78e2a806d9f39",
+  "pre_footer_sha256": "24dcc40fa4b1037586da47b2613d58109a5fefd72fde8cbdb2e844b6ad1c7a17",
+  "section_sha256": {
+    "DOCUMENTS": "e7947f5894a94cacca95b5847814b822cbecffbb64c6dd7b78ab4686bed51457",
+    "FIELDS": "bde398ff97ca9beb2364d4e70553b0a3e66b2fc5e8505fa4aed19f347e40acc6",
+    "DICTIONARY": "31cdaac6765c52ef551e0cf5c5a9833019e6fc893b9745b82fee6dc0a3619459",
+    "POSTINGS": "9da270694a1cc8c77a3e7b404b736826ee6abc35e6023937c8d66b922200d3f3",
+    "POSITIONS": "8585b4e638e1cd8a68783abdc38612af94c4208ab3b77a02c207987e18c4ef72",
+    "OFFSETS": "0bf1e2a6042497c6c83a5e193292936e7f9871bda8c5d5802e1a2b4669e56555",
+    "FORWARD_INVENTORY": "1145b1cf8ef511e6d0e9d8e132205aa71d49732b868cbd13f9eb883b26b79cc2",
+    "STATISTICS": "557ff407047fa4826ef3a10ad1f0ad37cbca462525296cae596a835fd5f874d0"
+  },
+  "document_count": 2,
+  "term_count": 4,
+  "posting_count": 5,
+  "position_count": 6,
+  "offset_count": 6
+}

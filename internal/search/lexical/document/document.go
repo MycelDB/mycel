@@ -68,6 +68,8 @@ type Field struct {
 	SearchAnalyzerVersionID                string          `json:"search_analyzer_version_id"`
 	IndexAnalyzerCompatibilityFingerprint  string          `json:"index_analyzer_compatibility_fingerprint"`
 	SearchAnalyzerCompatibilityFingerprint string          `json:"search_analyzer_compatibility_fingerprint"`
+	EmitPositions                          bool            `json:"emit_positions"`
+	EmitOffsets                            bool            `json:"emit_offsets"`
 	Length                                 uint32          `json:"length"`
 	Values                                 []AnalyzedValue `json:"values,omitempty"`
 }
@@ -250,6 +252,8 @@ func (p *Plan) build(kind derivedmodel.EntityKind, ownerID, domainID string, sou
 				SearchAnalyzerVersionID:                compiled.configuration.SearchAnalyzerVersionID,
 				IndexAnalyzerCompatibilityFingerprint:  compiled.indexAnalyzer.CompatibilityFingerprint,
 				SearchAnalyzerCompatibilityFingerprint: compiled.searchAnalyzer.CompatibilityFingerprint,
+				EmitPositions:                          compiled.configuration.EmitPositions,
+				EmitOffsets:                            compiled.configuration.EmitOffsets,
 			}
 			values, err := collectSourceValues(kind, ownerID, sourceRevision, compiled, revisions, canonical)
 			if err != nil {

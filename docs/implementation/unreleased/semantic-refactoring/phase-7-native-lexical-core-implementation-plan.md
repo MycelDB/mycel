@@ -1,8 +1,8 @@
 # Phase 7 native lexical core and physical format implementation plan
 
 Status: Active; Phase 6 is closed and deferred without a production ANN
-selection, Phases 7A–7C are implemented, and Phase 7D immutable target
-segments are next
+selection, Phases 7A–7D are implemented, and Phase 7E exact lexical ranking is
+next
 
 Branch: `refactor_retrieval_phase7` in `mycel-api`, `mycel`, `mycel-go-sdk`,
 `mycel-rust-sdk`, `mycel-console` and `mycel-lab`
@@ -41,8 +41,13 @@ runs. The current lexical engine remains the serving authority until Phase 8.
   `Props` or display paths. The exact runtime and logical-document contract is
   recorded in
   [`phase-7c-lexical-analyzer-document-contract.md`](phase-7c-lexical-analyzer-document-contract.md).
-- No target segment writer, serving reader, generation publication or lexical
-  retrieval cutover is enabled by these completed tranches.
+- Phase 7D implements deterministic reference/production codecs, immutable
+  checksummed `MYCLLEX1` target files, strict reopen validation, posting
+  iterators and isolated atomic file publication. The exact implementation
+  boundary is recorded in
+  [`phase-7d-lexical-target-segment-contract.md`](phase-7d-lexical-target-segment-contract.md).
+- No serving manifest, lexical retrieval execution, legacy serving cutover or
+  target generation orchestration is enabled by these completed tranches.
 
 ## Non-goals
 
@@ -303,6 +308,9 @@ Exit:
 ### Phase 7D — Reference codecs and immutable target segments
 
 Repository: `mycel`.
+
+Status: Implemented; see
+[`phase-7d-lexical-target-segment-contract.md`](phase-7d-lexical-target-segment-contract.md).
 
 Work:
 
