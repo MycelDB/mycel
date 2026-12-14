@@ -110,6 +110,9 @@ func (b *binder) bindRead(query querylogical.Query, mutationMatch bool) error {
 	if query.AccessMode != querylogical.AccessModeReadOnly && !(mutationMatch && query.AccessMode == querylogical.AccessModeReadWrite) {
 		return b.invalid("query access mode %q is incompatible with statement", query.AccessMode)
 	}
+	if query.Predicate.ContainsNot() && (mutationMatch || b.environment.Transaction.Mode != sessionmodel.TransactionModeReadOnly) {
+		return querylogical.NewError(querylogical.ErrorUnsupportedPlan, "bind query", "predicate NOT requires a read-only transaction", nil)
+	}
 	startTypes, err := b.bindNodePattern(query.Start, true)
 	if err != nil {
 		return err

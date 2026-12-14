@@ -75,6 +75,9 @@ func decodeIndexedCursor(prepared PreparedQuery) (indexedCursor, error) {
 		}
 		return cursor, nil
 	}
+	if prepared.Physical.Family == queryphysical.FamilyBoundedNegation {
+		return indexedCursor{}, staleCursor("bounded predicate NOT requires a plan-bound cursor", nil)
+	}
 	if prepared.readViewIdentity != "" && prepared.readViewIdentity != "0" {
 		return indexedCursor{}, staleCursor("legacy cursor is not bound to the current transaction overlay", nil)
 	}
@@ -170,6 +173,10 @@ func validateIndexedCursor(prepared PreparedQuery, cursor indexedCursor) error {
 
 func validateIndexedCursorSnapshot(prepared PreparedQuery, cursor indexedCursor) error {
 	tx := prepared.Planning.Transaction
+	if prepared.Physical.Family == queryphysical.FamilyBoundedNegation &&
+		(cursor.Version < 2 || cursor.TransactionID != tx.ID || cursor.BaseRevision != tx.BaseRevision || cursor.TransactionMode != string(tx.Mode)) {
+		return staleCursor("bounded predicate NOT cursor requires the original transaction snapshot", nil)
+	}
 	if cursor.Version >= 2 && !indexedCursorScopeMatches(tx, cursor) {
 		return staleCursor("cursor graph scope does not match the prepared query", nil)
 	}

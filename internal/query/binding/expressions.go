@@ -52,6 +52,11 @@ func (b *binder) validatePredicate(predicate *querylogical.Predicate) error {
 			return b.invalid("leaf predicate must contain exactly one leaf")
 		}
 		return b.validateLeaf(*predicate.Leaf)
+	case querylogical.PredicateNotOp:
+		if predicate.Leaf != nil || len(predicate.Terms) != 1 {
+			return b.invalid("not predicate must contain exactly one term")
+		}
+		return b.validatePredicate(&predicate.Terms[0])
 	case querylogical.PredicateAndOp, querylogical.PredicateOrOp:
 		if predicate.Leaf != nil || len(predicate.Terms) == 0 {
 			return b.invalid("%s predicate must contain one or more terms", predicate.Op)

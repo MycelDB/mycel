@@ -566,6 +566,26 @@ func TestQRX0StructuredAndGQLGraphAndSearchErrorsFailClosed(t *testing.T) {
 	})
 }
 
+func TestGQLBoundedNegationFailsClosedWithoutDaemonCapability(t *testing.T) {
+	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{})
+	instrumented, profile := instrumentQRX0Graph(fixture.graphs)
+	service := NewQueryService(fixture.sessions, fixture.spaces).
+		WithQueryEngine(queryEngineForExplainTest(instrumented, nil))
+	readTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY)
+	query := "MATCH (n:Note) WHERE n.node_id = '00000000-0000-4000-8000-000000000001' AND NOT n.title = 'hidden' RETURN n"
+	response, err := service.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: readTx, Query: query})
+	if response != nil || status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ExecuteGQL = %v, %v; want Unimplemented and no result", response, err)
+	}
+	explain, err := service.ExplainGQL(fixture.ctx, &clientv1.ExplainGQLRequest{TransactionId: readTx, Query: query})
+	if d := explain.GetDiagnostics(); err != nil || d.GetPlanKind() != "rejected" || d.GetFullScan() || d.GetRejectedReason() == "" {
+		t.Fatalf("ExplainGQL = %v, %v; want a rejected plan", explain, err)
+	}
+	if got := profile.dataReadCalls(); got != 0 {
+		t.Fatalf("unsupported negation performed %d graph reads", got)
+	}
+}
+
 func TestQRX0CanceledRequestsStopBeforeGraphAccess(t *testing.T) {
 	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{})
 	instrumented, profile := instrumentQRX0Graph(fixture.graphs)
