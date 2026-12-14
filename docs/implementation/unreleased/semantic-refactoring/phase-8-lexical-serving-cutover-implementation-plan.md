@@ -1,6 +1,6 @@
 # Phase 8 lexical serving read views and cutover implementation plan
 
-Status: In progress — Phase 8A contract and read-view foundation
+Status: In progress — Phase 8A and 8B complete; Phase 8C next
 
 Branch: `refactor_retrieval_phase8`
 
@@ -207,6 +207,47 @@ The first tranche intentionally does not serve lexical requests. It establishes:
 The lexical branch in `RetrievalService.ExecuteRetrieval` remains disabled until
 the serving-state, snapshot-complete acquisition, and exact execution tranches
 are complete.
+
+## Phase 8B implementation checkpoint
+
+`internal/search/lexical/serving` now owns one coherent replica-local state per
+immutable lexical index version. A successful publication atomically binds:
+
+- one pinned immutable generation and its physical/content digests;
+- the remaining immutable searchable delta;
+- revision-bound ordinary update/delete suppressions;
+- exact effective statistics and independent base, durable, searchable, visible,
+  and historical watermarks;
+- the complete analyzer-field binding set; and
+- one externally pinned compatible graph version.
+
+The owner deep-copies mutable inputs, validates population and analyzer
+compatibility, optionally requires encrypted target segments, and does not
+replace the current state when any required component is missing, corrupt,
+incompatible, unauthenticated, or unexpectedly plaintext. Same-revision flush
+or merge replacement is accepted only when the complete logical corpus,
+statistics, analyzer bindings, graph version, matches, scores, and ordering are
+unchanged.
+
+Historical states use the accepted fifteen-minute default and twenty-four-hour
+hard maximum window, with bounded state-count retention. Expired states reject
+new pins, while readers that pinned before pruning retain their generation and
+graph-version resources until the last close.
+
+Cold reconstruction verifies a certified analyzed snapshot against the pinned
+base generation before replaying committed changes. Replay rebuilds the
+searchable delta through the searchable watermark and converts later ordinary
+updates/deletes into suppressions through the visible watermark, preventing
+`INDEX_ONLY` from exposing obsolete content. A replay gap or certified-base
+mismatch publishes nothing.
+
+Focused tests cover coherent publication, invalid-state fencing, plaintext
+rejection under required encryption, flush/merge equivalence, exact score and
+tie preservation, restart/replay determinism, replay gaps, bounded historical
+retention, old pinned readers, and concurrent publication/pin/prune behavior.
+The serving owner remains disconnected from daemon request execution; Phase 8C
+will acquire current authorization/security context and construct policy-specific
+read views from these pinned states.
 
 ## Validation
 

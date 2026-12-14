@@ -116,7 +116,7 @@ func TestHNSWPhysicalPackageDoesNotDependOnAuthorities(t *testing.T) {
 
 func TestLexicalTargetPackagesDoNotDependOnServingAdapters(t *testing.T) {
 	root := repositoryRoot(t)
-	packageRoots := []string{"analyzer", "document", "codec", "segment", "statistics", "ranking", "merge", "target", "orchestration", "shadow", "readview"}
+	packageRoots := []string{"analyzer", "document", "codec", "segment", "statistics", "ranking", "merge", "target", "orchestration", "shadow", "readview", "serving"}
 	forbidden := []string{
 		modulePath + "/internal/daemon",
 		modulePath + "/internal/gen",
