@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
+	graphservice "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	lexicalanalyzer "github.com/myceldb/mycel/internal/search/lexical/analyzer"
 	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
@@ -34,17 +35,20 @@ type lexicalCutoverNative interface {
 }
 
 type lexicalCutoverOperator struct {
-	mailbox     *lexicalcutover.OperatorMailbox
-	controller  *lexicalcutover.Controller
-	native      lexicalCutoverNative
-	legacy      *lexicalservice.Module
-	graph       lexicalCutoverOperatorGraph
-	quiesce     *quiesce.Coordinator
-	distributed bool
-	logger      *slog.Logger
-	cancel      context.CancelFunc
-	done        chan struct{}
-	closeOnce   sync.Once
+	mailbox      *lexicalcutover.OperatorMailbox
+	controller   *lexicalcutover.Controller
+	native       lexicalCutoverNative
+	legacy       *lexicalservice.Module
+	graph        lexicalCutoverOperatorGraph
+	quiesce      *quiesce.Coordinator
+	distributed  bool
+	replicated   *lexicalservice.ReplicatedCutoverAuthority
+	logger       *slog.Logger
+	cancel       context.CancelFunc
+	done         chan struct{}
+	agentDone    chan struct{}
+	agentStartup chan error
+	closeOnce    sync.Once
 }
 
 func startLexicalCutoverOperator(ctx context.Context, dataDir string, controller *lexicalcutover.Controller, native lexicalCutoverNative, legacy *lexicalservice.Module, graph lexicalCutoverOperatorGraph, coordinator *quiesce.Coordinator, distributed bool, logger *slog.Logger) (*lexicalCutoverOperator, error) {
@@ -56,7 +60,28 @@ func startLexicalCutoverOperator(ctx context.Context, dataDir string, controller
 		return nil, err
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
-	operator := &lexicalCutoverOperator{mailbox: mailbox, controller: controller, native: native, legacy: legacy, graph: graph, quiesce: coordinator, distributed: distributed, logger: logger, cancel: cancel, done: make(chan struct{})}
+	operator := &lexicalCutoverOperator{
+		mailbox: mailbox, controller: controller, native: native, legacy: legacy, graph: graph, quiesce: coordinator,
+		distributed: distributed, replicated: legacy.ReplicatedCutoverAuthority(), logger: logger, cancel: cancel,
+		done: make(chan struct{}), agentDone: make(chan struct{}), agentStartup: make(chan error, 1),
+	}
+	if operator.replicated != nil {
+		go operator.runDistributedAgent(workerCtx)
+		select {
+		case err := <-operator.agentStartup:
+			if err != nil {
+				cancel()
+				<-operator.agentDone
+				return nil, err
+			}
+		case <-ctx.Done():
+			cancel()
+			<-operator.agentDone
+			return nil, ctx.Err()
+		}
+	} else {
+		close(operator.agentDone)
+	}
 	go operator.run(workerCtx)
 	return operator, nil
 }
@@ -68,6 +93,7 @@ func (o *lexicalCutoverOperator) Close() {
 	o.closeOnce.Do(func() {
 		o.cancel()
 		<-o.done
+		<-o.agentDone
 	})
 }
 
@@ -85,6 +111,159 @@ func (o *lexicalCutoverOperator) run(ctx context.Context) {
 	}
 }
 
+func (o *lexicalCutoverOperator) runDistributedAgent(ctx context.Context) {
+	defer close(o.agentDone)
+	startupSent := false
+	signalStartup := func(err error) {
+		if startupSent {
+			return
+		}
+		startupSent = true
+		o.agentStartup <- err
+	}
+	for {
+		_, challenge, _ := o.replicated.ReplicatedState()
+		if challenge == nil {
+			signalStartup(nil)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(lexicalCutoverOperatorPollInterval):
+				continue
+			}
+		}
+		lease, ack := o.qualifyDistributedChallenge(ctx, *challenge)
+		acknowledged := false
+		for !acknowledged {
+			if err := o.replicated.Acknowledge(ctx, ack); err == nil {
+				acknowledged = true
+				break
+			} else if o.logger != nil {
+				o.logger.Warn("retrying lexical cutover challenge acknowledgement", "challenge_id", challenge.ID, "error", err)
+			}
+			_, current, _ := o.replicated.ReplicatedState()
+			if current == nil || current.ID != challenge.ID {
+				if lease != nil {
+					_ = lease.Release(context.Background())
+				}
+				signalStartup(nil)
+				break
+			}
+			select {
+			case <-ctx.Done():
+				if lease != nil {
+					_ = lease.Release(context.Background())
+				}
+				return
+			case <-time.After(lexicalCutoverOperatorPollInterval):
+			}
+		}
+		if !acknowledged {
+			continue
+		}
+		signalStartup(nil)
+		for {
+			_, current, _ := o.replicated.ReplicatedState()
+			if current == nil || current.ID != challenge.ID {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				if lease != nil {
+					_ = lease.Release(context.Background())
+				}
+				return
+			case <-time.After(lexicalCutoverOperatorPollInterval):
+			}
+		}
+		if lease != nil {
+			_ = lease.Release(context.Background())
+		}
+	}
+}
+
+func (o *lexicalCutoverOperator) qualifyDistributedChallenge(ctx context.Context, challenge lexicalservice.CutoverChallenge) (*quiesce.CompositeLease, lexicalservice.CutoverAcknowledgement) {
+	failure := func(code string) (*quiesce.CompositeLease, lexicalservice.CutoverAcknowledgement) {
+		if o.logger != nil {
+			o.logger.Warn("lexical cutover challenge qualification failed", "challenge_id", challenge.ID, "kind", challenge.Kind, "outcome_code", code)
+		}
+		return nil, lexicalservice.CutoverAcknowledgement{ChallengeID: challenge.ID, Ready: false, OutcomeCode: code}
+	}
+	switch challenge.Kind {
+	case lexicalservice.CutoverChallengePromote:
+		lease, err := o.quiesce.QuiesceAll(ctx, quiesce.Request{Reason: "distributed native lexical promotion", Mode: quiesce.ModeLexicalCutover, Source: "lexical-cutover-agent"})
+		if err != nil {
+			return failure("QUIESCE_FAILED")
+		}
+		scopes, err := o.native.PromotionScopes(ctx)
+		if err != nil || !equalDistributedScopes(scopes, challenge.Scopes) {
+			_ = lease.Release(context.Background())
+			return failure("NATIVE_NOT_READY")
+		}
+		digest, err := lexicalservice.CutoverPlanDigest(distributedCutoverScopes(scopes))
+		if err != nil || digest != challenge.PlanDigest {
+			_ = lease.Release(context.Background())
+			return failure("PLAN_MISMATCH")
+		}
+		return lease, lexicalservice.CutoverAcknowledgement{ChallengeID: challenge.ID, Ready: true, Digest: digest}
+	case lexicalservice.CutoverChallengeRollback:
+		lastStabilityCode := "LEGACY_NOT_STABLE"
+		for attempt := 0; attempt < 3; attempt++ {
+			scopes, err := o.native.PromotionScopes(ctx)
+			if err != nil || !equalDistributedScopes(scopes, challenge.Scopes) {
+				return failure("NATIVE_PLAN_CHANGED")
+			}
+			revisions := make(map[string]uint64, len(scopes))
+			for _, scope := range uniquePromotionScopes(scopes) {
+				revision, err := o.catchUpLegacyScope(ctx, scope.SpaceID, scope.DomainID)
+				if err != nil {
+					return failure("LEGACY_CATCHUP_FAILED")
+				}
+				revisions[scope.SpaceID+"\x00"+scope.DomainID] = revision
+			}
+			lease, err := o.quiesce.QuiesceAll(ctx, quiesce.Request{Reason: "distributed native lexical rollback", Mode: quiesce.ModeLexicalCutover, Source: "lexical-cutover-agent"})
+			if err != nil {
+				return failure("QUIESCE_FAILED")
+			}
+			if fresh, code := o.legacyScopesFresh(ctx, scopes, revisions); !fresh {
+				lastStabilityCode = code
+				_ = lease.Release(context.Background())
+				continue
+			}
+			digest, revision, err := lexicalCatchupDigest(revisions)
+			if err != nil {
+				_ = lease.Release(context.Background())
+				return failure("CATCHUP_DIGEST_FAILED")
+			}
+			return lease, lexicalservice.CutoverAcknowledgement{ChallengeID: challenge.ID, Ready: true, Digest: digest, CatchupRevision: revision}
+		}
+		return failure(lastStabilityCode)
+	default:
+		return failure("INVALID_CHALLENGE")
+	}
+}
+
+func (o *lexicalCutoverOperator) legacyScopesFresh(ctx context.Context, scopes []nativeLexicalPromotionScope, revisions map[string]uint64) (bool, string) {
+	ctx = graphservice.WithReplicaIndexBuildRead(ctx)
+	for _, scope := range uniquePromotionScopes(scopes) {
+		latest, err := o.graph.IndexBuildCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
+		if err != nil {
+			return false, "LEGACY_REVISION_UNAVAILABLE"
+		}
+		if latest != revisions[scope.SpaceID+"\x00"+scope.DomainID] {
+			return false, "LEGACY_REVISION_CHANGED"
+		}
+		status := o.legacy.LocalStatus(scope.SpaceID, scope.DomainID, latest)
+		if status.IndexedGraphRevision != latest {
+			return false, "LEGACY_CURSOR_MISMATCH"
+		}
+		if status.State != lexicalservice.StateFresh {
+			return false, "LEGACY_STATUS_" + strings.ToUpper(string(status.State))
+		}
+	}
+	return true, ""
+}
+
 func (o *lexicalCutoverOperator) processPending(ctx context.Context) {
 	request, ok, err := o.mailbox.Pending()
 	if err != nil {
@@ -98,9 +277,9 @@ func (o *lexicalCutoverOperator) processPending(ctx context.Context) {
 		return
 	}
 	response := lexicalcutover.OperatorResponse{RequestID: request.RequestID, State: o.controller.State()}
-	if o.distributed {
+	if o.distributed && o.replicated == nil {
 		response.ErrorCode = "DISTRIBUTED_CUTOVER_UNAVAILABLE"
-		response.Message = "lexical cutover operator commands are unavailable for multi-node clusters"
+		response.Message = "lexical cutover operator commands require replicated cluster authority"
 	} else {
 		state, qualificationDigest, catchupDigest, processErr := o.process(ctx, request)
 		if state.Revision == 0 {
@@ -153,7 +332,28 @@ func (o *lexicalCutoverOperator) promote(ctx context.Context, request lexicalcut
 	if err := validatePromotionReport(scopes, report); err != nil {
 		return current, digest, "", err
 	}
-	lease, err := o.quiesce.QuiesceAll(ctx, quiesce.Request{Reason: "native lexical promotion", Mode: quiesce.ModeBackup, Source: "lexical-cutover-operator"})
+	if o.replicated != nil {
+		challenge, err := o.replicated.BeginChallenge(ctx, lexicalservice.CutoverChallengePromote, request.ExpectedRevision, digest, distributedCutoverScopes(scopes))
+		if err != nil {
+			return current, digest, "", err
+		}
+		completed := false
+		defer func() {
+			if !completed {
+				_ = o.replicated.CancelChallenge(context.Background(), challenge)
+			}
+		}()
+		if _, err := o.replicated.WaitForAcknowledgements(ctx, challenge); err != nil {
+			return current, digest, "", err
+		}
+		state, err := o.controller.PromoteContext(ctx, lexicalcutover.Evidence{
+			ExpectedRevision: request.ExpectedRevision, TargetReady: true, EquivalenceQualified: true, RollbackReady: true,
+			QualificationDigest: digest, CompleteIndexVersionIDs: report.CompleteIndexVersionIDs, SourceRevisions: promotionSourceRevisions(scopes),
+		})
+		completed = err == nil
+		return state, digest, "", err
+	}
+	lease, err := o.quiesce.QuiesceAll(ctx, quiesce.Request{Reason: "native lexical promotion", Mode: quiesce.ModeLexicalCutover, Source: "lexical-cutover-operator"})
 	if err != nil {
 		return current, digest, "", errors.Join(lexicalcutover.ErrPrecondition, err)
 	}
@@ -170,9 +370,9 @@ func (o *lexicalCutoverOperator) promote(ctx context.Context, request lexicalcut
 	if err := validatePromotionReport(scopes, report); err != nil {
 		return current, digest, "", err
 	}
-	state, promoteErr := o.controller.Promote(lexicalcutover.Evidence{
+	state, promoteErr := o.controller.PromoteContext(ctx, lexicalcutover.Evidence{
 		ExpectedRevision: request.ExpectedRevision, TargetReady: true, EquivalenceQualified: true, RollbackReady: true,
-		QualificationDigest: digest, CompleteIndexVersionIDs: report.CompleteIndexVersionIDs,
+		QualificationDigest: digest, CompleteIndexVersionIDs: report.CompleteIndexVersionIDs, SourceRevisions: promotionSourceRevisions(scopes),
 	})
 	releaseErr := lease.Release(context.Background())
 	released = releaseErr == nil
@@ -194,6 +394,29 @@ func (o *lexicalCutoverOperator) rollback(ctx context.Context, request lexicalcu
 	if !equalOperatorIDs(current.CompleteIndexVersionIDs, promotionScopeIDs(scopes)) {
 		return current, current.QualificationDigest, "", lexicalcutover.ErrPrecondition
 	}
+	if o.replicated != nil {
+		challenge, err := o.replicated.BeginChallenge(ctx, lexicalservice.CutoverChallengeRollback, request.ExpectedRevision, "", distributedCutoverScopes(scopes))
+		if err != nil {
+			return current, current.QualificationDigest, "", err
+		}
+		completed := false
+		defer func() {
+			if !completed {
+				_ = o.replicated.CancelChallenge(context.Background(), challenge)
+			}
+		}()
+		acknowledgements, err := o.replicated.WaitForAcknowledgements(ctx, challenge)
+		if err != nil {
+			return current, current.QualificationDigest, "", err
+		}
+		catchupDigest, maxRevision, err := o.replicated.AggregateRollback(challenge, acknowledgements)
+		if err != nil {
+			return current, current.QualificationDigest, "", err
+		}
+		state, err := o.controller.RollbackContext(ctx, lexicalcutover.RollbackEvidence{ExpectedRevision: request.ExpectedRevision, LegacyCaughtUp: true, CatchupRevision: maxRevision, CatchupDigest: catchupDigest})
+		completed = err == nil
+		return state, current.QualificationDigest, catchupDigest, err
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		revisions := make(map[string]uint64, len(scopes))
 		for _, scope := range uniquePromotionScopes(scopes) {
@@ -203,7 +426,7 @@ func (o *lexicalCutoverOperator) rollback(ctx context.Context, request lexicalcu
 			}
 			revisions[scope.SpaceID+"\x00"+scope.DomainID] = revision
 		}
-		lease, err := o.quiesce.QuiesceAll(ctx, quiesce.Request{Reason: "native lexical rollback", Mode: quiesce.ModeBackup, Source: "lexical-cutover-operator"})
+		lease, err := o.quiesce.QuiesceAll(ctx, quiesce.Request{Reason: "native lexical rollback", Mode: quiesce.ModeLexicalCutover, Source: "lexical-cutover-operator"})
 		if err != nil {
 			return current, current.QualificationDigest, "", errors.Join(lexicalcutover.ErrPrecondition, err)
 		}
@@ -229,7 +452,7 @@ func (o *lexicalCutoverOperator) rollback(ctx context.Context, request lexicalcu
 			_ = lease.Release(context.Background())
 			return current, current.QualificationDigest, "", err
 		}
-		state, rollbackErr := o.controller.Rollback(lexicalcutover.RollbackEvidence{ExpectedRevision: request.ExpectedRevision, LegacyCaughtUp: true, CatchupRevision: maxRevision, CatchupDigest: catchupDigest})
+		state, rollbackErr := o.controller.RollbackContext(ctx, lexicalcutover.RollbackEvidence{ExpectedRevision: request.ExpectedRevision, LegacyCaughtUp: true, CatchupRevision: maxRevision, CatchupDigest: catchupDigest})
 		releaseErr := lease.Release(context.Background())
 		if releaseErr != nil {
 			releaseErr = errors.Join(releaseErr, lease.Release(context.Background()))
@@ -243,8 +466,13 @@ func (o *lexicalCutoverOperator) rollback(ctx context.Context, request lexicalcu
 }
 
 func (o *lexicalCutoverOperator) catchUpLegacyScope(ctx context.Context, spaceID, domainID string) (uint64, error) {
+	ctx = graphservice.WithReplicaIndexBuildRead(ctx)
 	var captured uint64
-	err := o.legacy.RebuildFromSnapshot(ctx, spaceID, domainID, func() ([]lexicalindex.IndexedDocument, uint64, error) {
+	rebuild := o.legacy.RebuildFromSnapshot
+	if o.distributed {
+		rebuild = o.legacy.RebuildFromSnapshotWithoutPublication
+	}
+	err := rebuild(ctx, spaceID, domainID, func() ([]lexicalindex.IndexedDocument, uint64, error) {
 		revision, err := o.graph.IndexBuildCurrentRevision(ctx, spaceID, domainID)
 		if err != nil {
 			return nil, 0, err
@@ -306,6 +534,29 @@ func promotionScopeIDs(scopes []nativeLexicalPromotionScope) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func promotionSourceRevisions(scopes []nativeLexicalPromotionScope) map[string]uint64 {
+	out := make(map[string]uint64, len(scopes))
+	for _, scope := range scopes {
+		out[strings.ToLower(strings.TrimSpace(scope.SpaceID))+"\x00"+strings.ToLower(strings.TrimSpace(scope.DomainID))] = scope.Revision
+	}
+	return out
+}
+
+func distributedCutoverScopes(scopes []nativeLexicalPromotionScope) []lexicalservice.CutoverScope {
+	out := make([]lexicalservice.CutoverScope, 0, len(scopes))
+	for _, scope := range scopes {
+		out = append(out, lexicalservice.CutoverScope{IndexVersionID: scope.IndexVersionID, SpaceID: scope.SpaceID, DomainID: scope.DomainID, Revision: scope.Revision})
+	}
+	return out
+}
+
+func equalDistributedScopes(scopes []nativeLexicalPromotionScope, expected []lexicalservice.CutoverScope) bool {
+	left := distributedCutoverScopes(scopes)
+	leftDigest, leftErr := lexicalservice.CutoverPlanDigest(left)
+	rightDigest, rightErr := lexicalservice.CutoverPlanDigest(expected)
+	return leftErr == nil && rightErr == nil && leftDigest == rightDigest
 }
 
 func uniquePromotionScopes(scopes []nativeLexicalPromotionScope) []nativeLexicalPromotionScope {
@@ -374,6 +625,10 @@ func lexicalCutoverOperatorError(err error) (string, string) {
 	case errors.Is(err, lexicalcutover.ErrInvalid):
 		return "INVALID_CUTOVER_EVIDENCE", "lexical cutover request or evidence is invalid"
 	case errors.Is(err, lexicalcutover.ErrPrecondition):
+		var acknowledgementErr *lexicalservice.CutoverAcknowledgementError
+		if errors.As(err, &acknowledgementErr) {
+			return "CUTOVER_PRECONDITION_FAILED", acknowledgementErr.Error()
+		}
 		return "CUTOVER_PRECONDITION_FAILED", "lexical cutover readiness or catch-up precondition failed"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "CUTOVER_CANCELED", "lexical cutover operation was canceled"

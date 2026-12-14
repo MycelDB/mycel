@@ -269,12 +269,6 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval continuations: %v\n", err)
 		return 1
 	}
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, LexicalCutover: lexicalCutover, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
-		return 1
-	}
-	defer stopServer()
 	distributedCutover := strings.EqualFold(strings.TrimSpace(cfg.Mode), "mesh") || (cfg.Cluster.RaftRuntimeConfigured() && cfg.Cluster.RaftNodeCount > 1) || len(cfg.Cluster.RaftNodeAddrs) > 1
 	cutoverOperator, err := startLexicalCutoverOperator(serverCtx, cfg.DataDir, lexicalCutover, nativeLexical, lexicalService, graphService, rt.Quiesce, distributedCutover, rt.Logger)
 	if err != nil {
@@ -282,6 +276,12 @@ func Run(ctx context.Context) int {
 		return 1
 	}
 	defer cutoverOperator.Close()
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, LexicalCutover: lexicalCutover, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
+		return 1
+	}
+	defer stopServer()
 
 	rt.Logger.Info("daemon ready", "grpc_addr", grpcServer.Addr())
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.started", "Daemon started", nil)
@@ -429,6 +429,12 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 	automationService.WithBlobReader(blobService)
 	inferenceService.SetSecretResolver(inferenceservice.NewEnvelopeSecretResolver(enc))
 	lexicalService := lexicalservice.NewModule()
+	if cfg.Cluster.RaftRuntimeConfigured() && cfg.Cluster.RaftNodeCount > 1 {
+		if err := lexicalService.ConfigureReplicatedCutover(consensus.NodeID(cfg.Cluster.RaftLocalNodeID), uint64(cfg.Cluster.RaftNodeCount)); err != nil {
+			_ = rt.Close()
+			return nil, fmt.Errorf("configure replicated lexical cutover: %w", err)
+		}
+	}
 	semanticService := daemonsemantic.NewModule(daemonsemantic.Config{
 		SchemaReader:        schemaService,
 		GraphReader:         graphService,
@@ -591,7 +597,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		backupService.PrepareExperimentalRaftMode()
 		systemMetadataSM := consensus.NewSystemStateMachine()
 		if err := initializeExperimentalRaft(ctx, rt, func() consensus.StateMachine {
-			return compositeSystemStateMachine{systemMetadataSM, identityservice.PrincipalRaftStateMachine{Module: principalService}, backupservice.RaftStateMachine{Module: backupService}, catalogservice.RaftStateMachine{Module: catalogService}, daemonsemantic.RaftStateMachine{Module: semanticService, System: true, PartitionCount: uint32(cfg.Cluster.RaftPartitionCount)}, inferenceservice.AuthorizationRaftStateMachine{Module: inferenceService}}
+			return compositeSystemStateMachine{systemMetadataSM, identityservice.PrincipalRaftStateMachine{Module: principalService}, backupservice.RaftStateMachine{Module: backupService}, catalogservice.RaftStateMachine{Module: catalogService}, daemonsemantic.RaftStateMachine{Module: semanticService, System: true, PartitionCount: uint32(cfg.Cluster.RaftPartitionCount)}, inferenceservice.AuthorizationRaftStateMachine{Module: inferenceService}, lexicalService.CutoverRaftStateMachine()}
 		}, func(partitionID uint32) consensus.StateMachine {
 			partitionCount := uint32(cfg.Cluster.RaftPartitionCount)
 			return compositePartitionStateMachine{

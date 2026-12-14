@@ -15,6 +15,9 @@ type Mode string
 const (
 	// ModeBackup is used when services are quiesced for data-directory backup.
 	ModeBackup Mode = "backup"
+	// ModeLexicalCutover drains cluster work while the replicated lexical
+	// serving authority is qualified and atomically changed.
+	ModeLexicalCutover Mode = "lexical_cutover"
 )
 
 const (

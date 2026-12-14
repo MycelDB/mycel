@@ -37,6 +37,7 @@ type Module struct {
 	started              bool
 	legacyWritesEnabled  bool
 	cutover              *lexicalcutover.Controller
+	replicatedCutover    *ReplicatedCutoverAuthority
 	startedAt            time.Time
 	lastErr              error
 	encryption           *encryption.Service
@@ -49,6 +50,36 @@ type Module struct {
 
 func NewModule() *Module {
 	return &Module{services: map[string]*Service{}, gate: quiesce.NewGate(ModuleName), legacyWritesEnabled: true}
+}
+
+func (m *Module) ConfigureReplicatedCutover(localNode consensus.NodeID, nodeCount uint64) error {
+	if m == nil {
+		return lexicalcutover.ErrInvalid
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cutover != nil || m.replicatedCutover != nil {
+		return lexicalcutover.ErrPrecondition
+	}
+	authority, err := NewReplicatedCutoverAuthority(localNode, nodeCount, m)
+	if err != nil {
+		return err
+	}
+	m.replicatedCutover = authority
+	return nil
+}
+
+func (m *Module) ReplicatedCutoverAuthority() *ReplicatedCutoverAuthority {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.replicatedCutover
+}
+
+func (m *Module) CutoverRaftStateMachine() consensus.StateMachine {
+	return m.ReplicatedCutoverAuthority()
 }
 
 func (m *Module) Name() string { return ModuleName }
@@ -65,10 +96,14 @@ func (m *Module) WithProjectionRegistryManager(manager *projection.RegistryManag
 // artifact remains node-local; only lifecycle metadata is replicated.
 func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, localNode consensus.NodeID, partitionCount uint32) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.raftGroups = groups
 	m.raftLocalNode = localNode
 	m.raftPartitionCount = partitionCount
+	replicatedCutover := m.replicatedCutover
+	m.mu.Unlock()
+	if replicatedCutover != nil {
+		replicatedCutover.AttachGroups(groups)
+	}
 }
 
 func (m *Module) Init(_ context.Context, host runtime.Host) runtime.InitResult {
@@ -90,9 +125,18 @@ func (m *Module) Init(_ context.Context, host runtime.Host) runtime.InitResult {
 		m.services = map[string]*Service{}
 	}
 	m.mu.Unlock()
-	store, err := lexicalcutover.NewFileStore(filepath.Join(host.DataDir(), "control", "lexical-cutover.json"))
-	if err != nil {
-		return runtime.Abort(ModuleName, "cutover-storage", "configure lexical cutover storage", err)
+	m.mu.Lock()
+	replicatedCutover := m.replicatedCutover
+	m.mu.Unlock()
+	var store lexicalcutover.StateStore
+	if replicatedCutover != nil {
+		store = replicatedCutover
+	} else {
+		fileStore, err := lexicalcutover.NewFileStore(filepath.Join(host.DataDir(), "control", "lexical-cutover.json"))
+		if err != nil {
+			return runtime.Abort(ModuleName, "cutover-storage", "configure lexical cutover storage", err)
+		}
+		store = fileStore
 	}
 	controller, err := lexicalcutover.NewPersistent(store, m)
 	if err != nil {
@@ -131,12 +175,19 @@ func (m *Module) StatusReport(context.Context) runtime.ServiceStatus {
 }
 
 func (m *Module) Status(ctx context.Context, spaceID string, domainID string, latestKnownGraphRevision uint64) Status {
-	status := m.serviceFor(spaceID, domainID).Status(latestKnownGraphRevision)
+	status := m.LocalStatus(spaceID, domainID, latestKnownGraphRevision)
 	if err := m.validateCommonLexicalProjection(ctx, spaceID, domainID, status, true); err != nil {
 		status.State = StateUnavailable
 		status.LastError = err.Error()
 	}
 	return status
+}
+
+// LocalStatus validates only the replica-local legacy artifact. Distributed
+// rollback uses it before the all-member barrier because followers must prove
+// local catch-up without claiming common projection ownership.
+func (m *Module) LocalStatus(spaceID, domainID string, latestKnownGraphRevision uint64) Status {
+	return m.serviceFor(spaceID, domainID).Status(latestKnownGraphRevision)
 }
 
 func (m *Module) SetLegacyWritesEnabled(enabled bool) error {
@@ -186,6 +237,12 @@ func (m *Module) MarkRebuildRequired(ctx context.Context, spaceID string, domain
 		return err
 	}
 	defer release()
+	m.mu.Lock()
+	writesEnabled := m.legacyWritesEnabled
+	m.mu.Unlock()
+	if !writesEnabled {
+		return nil
+	}
 	m.serviceFor(spaceID, domainID).MarkRebuildRequired(reason)
 	return m.publishCommonLexicalProjection(ctx, spaceID, domainID, latestRevision)
 }
@@ -220,6 +277,17 @@ func (m *Module) rebuild(ctx context.Context, spaceID string, domainID string, d
 // change application for the same lexical scope. Events that arrive while the
 // snapshot is being collected apply after the snapshot is published.
 func (m *Module) RebuildFromSnapshot(ctx context.Context, spaceID string, domainID string, snapshot RebuildSnapshot) error {
+	return m.rebuildFromSnapshot(ctx, spaceID, domainID, snapshot, true)
+}
+
+// RebuildFromSnapshotWithoutPublication catches a replica-local legacy
+// artifact up without claiming common projection ownership. Distributed
+// rollback uses this on every member before the all-member authority barrier.
+func (m *Module) RebuildFromSnapshotWithoutPublication(ctx context.Context, spaceID string, domainID string, snapshot RebuildSnapshot) error {
+	return m.rebuildFromSnapshot(ctx, spaceID, domainID, snapshot, false)
+}
+
+func (m *Module) rebuildFromSnapshot(ctx context.Context, spaceID string, domainID string, snapshot RebuildSnapshot, publish bool) error {
 	release, err := m.enterMutation(ctx)
 	if err != nil {
 		return err
@@ -233,6 +301,9 @@ func (m *Module) RebuildFromSnapshot(ctx context.Context, spaceID string, domain
 	}
 	if err := m.serviceFor(spaceID, domainID).RebuildFromSnapshot(wrapped); err != nil {
 		return err
+	}
+	if !publish {
+		return nil
 	}
 	return m.publishCommonLexicalProjection(ctx, spaceID, domainID, latestRevision)
 }

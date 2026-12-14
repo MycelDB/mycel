@@ -27,6 +27,12 @@ func TestModuleLegacyWriteGateSkipsCommittedGraphMutation(t *testing.T) {
 	}
 	spaceID := domainspace.SpaceID(uuid.New())
 	domainID := graph.DomainID(uuid.New())
+	if err := m.MarkRebuildRequired(ctx, spaceID.String(), domainID.String(), "expected native-authority replay gap", 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.services) != 0 {
+		t.Fatalf("disabled legacy writes created rebuild-required service state: %d", len(m.services))
+	}
 	nodeID := graph.NodeID(uuid.New())
 	event := graphchange.CommittedEvent{ID: uuid.New(), SpaceID: spaceID, DomainID: domainID, DomainIDs: []graph.DomainID{domainID}, GraphRevision: 1, Revision: 1, Changes: []graphchange.Change{{Type: graphchange.ChangeTypeNodeCreated, NodeID: nodeID.String(), Node: &graph.Node{ID: nodeID, DomainID: domainID, Labels: []string{"Page"}, Payload: map[string]any{"text": "native authority"}}}}}
 	if err := m.OnGraphCommitted(ctx, event); err != nil {

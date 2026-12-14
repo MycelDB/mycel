@@ -1,11 +1,30 @@
 package cutover
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+type ambiguousStateStore struct {
+	state State
+}
+
+func (s *ambiguousStateStore) Load() (State, error) { return cloneState(s.state), nil }
+
+func (s *ambiguousStateStore) CompareAndSwap(expectedRevision uint64, next State) error {
+	return s.CompareAndSwapContext(context.Background(), expectedRevision, next)
+}
+
+func (s *ambiguousStateStore) CompareAndSwapContext(ctx context.Context, expectedRevision uint64, next State) error {
+	if s.state.Revision != expectedRevision {
+		return ErrConflict
+	}
+	s.state = cloneState(next)
+	return context.DeadlineExceeded
+}
 
 type recordingLegacyWrites struct {
 	values []bool
@@ -83,6 +102,32 @@ func TestPersistentControllerRestoresAuthorityAndLegacyWriteGate(t *testing.T) {
 	}
 	if state := final.State(); state.Authority != AuthorityLegacy || state.Revision != rolledBack.Revision || !state.LegacyWritesEnabled {
 		t.Fatalf("persisted rollback state=%+v", state)
+	}
+}
+
+func TestPromotionAmbiguousOutcomeKeepsWritesClosedUntilAuthorityIsRead(t *testing.T) {
+	store := &ambiguousStateStore{state: State{Authority: AuthorityLegacy, Revision: 1, LegacyWritesEnabled: true}}
+	writes := &recordingLegacyWrites{}
+	controller, err := NewPersistent(store, writes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = controller.PromoteContext(context.Background(), Evidence{
+		ExpectedRevision: 1, TargetReady: true, EquivalenceQualified: true, RollbackReady: true,
+		QualificationDigest: "digest", CompleteIndexVersionIDs: []string{"version"},
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("promotion error=%v", err)
+	}
+	if writes.values[len(writes.values)-1] {
+		t.Fatalf("legacy writes reopened after ambiguous promotion: %v", writes.values)
+	}
+	state, err := controller.StateContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Authority != AuthorityNative || state.Revision != 2 || writes.values[len(writes.values)-1] {
+		t.Fatalf("resolved state=%+v writes=%v", state, writes.values)
 	}
 }
 

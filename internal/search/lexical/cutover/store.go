@@ -1,6 +1,7 @@
 package cutover
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,20 @@ var ErrStateNotFound = errors.New("lexical cutover: persisted state not found")
 type StateStore interface {
 	Load() (State, error)
 	CompareAndSwap(expectedRevision uint64, next State) error
+}
+
+// LinearizableStateStore is implemented by replicated authorities that can
+// fence a read through consensus before returning the locally applied state.
+type LinearizableStateStore interface {
+	StateStore
+	LoadContext(context.Context) (State, error)
+}
+
+// ContextStateStore permits a replicated compare-and-swap to be bounded by the
+// operator request while preserving the possibility of an ambiguous commit.
+type ContextStateStore interface {
+	StateStore
+	CompareAndSwapContext(context.Context, uint64, State) error
 }
 
 type stateDocument struct {
@@ -155,14 +170,39 @@ func validateState(state State) error {
 	if err != nil || !equalStrings(ids, state.CompleteIndexVersionIDs) {
 		return ErrInvalid
 	}
+	revisions, err := normalizeSourceRevisions(state.SourceRevisions)
+	if err != nil || !equalSourceRevisions(revisions, state.SourceRevisions) {
+		return ErrInvalid
+	}
+	if state.QualificationDigest != strings.ToLower(strings.TrimSpace(state.QualificationDigest)) || state.RollbackCatchupDigest != strings.ToLower(strings.TrimSpace(state.RollbackCatchupDigest)) {
+		return ErrInvalid
+	}
 	if state.Authority == AuthorityNative {
-		if state.LegacyWritesEnabled || strings.TrimSpace(state.QualificationDigest) == "" || len(state.CompleteIndexVersionIDs) == 0 {
+		if state.LegacyWritesEnabled || state.QualificationDigest == "" || len(state.CompleteIndexVersionIDs) == 0 || state.RollbackCatchupRevision != 0 || state.RollbackCatchupDigest != "" {
 			return ErrInvalid
 		}
 	} else if !state.LegacyWritesEnabled {
 		return ErrInvalid
 	}
+	if (state.RollbackCatchupRevision == 0) != (state.RollbackCatchupDigest == "") {
+		return ErrInvalid
+	}
 	return nil
+}
+
+// ValidateState verifies a persisted or replicated serving authority value.
+func ValidateState(state State) error { return validateState(state) }
+
+func equalSourceRevisions(left, right map[string]uint64) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for scope, revision := range left {
+		if right[scope] != revision {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeIDsAllowEmpty(values []string) ([]string, error) {

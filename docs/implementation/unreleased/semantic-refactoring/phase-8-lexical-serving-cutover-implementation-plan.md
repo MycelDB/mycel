@@ -1,6 +1,6 @@
 # Phase 8 lexical serving read views and cutover implementation plan
 
-Status: In progress — Phase 8A through 8C complete; Phase 8D next
+Status: Implementation complete — synchronized qualification and final exit review pending
 
 Branch: `refactor_retrieval_phase8`
 
@@ -379,9 +379,25 @@ mismatches and at least one comparison, checks the exact complete active-ready
 version set and per-scope graph revisions twice with local writes
 quiesced for the final check, and stores only its canonical digest. Commands use
 private local files and bounded responses; ambiguous client timeouts require a
-status read rather than a blind retry. Multi-node commands fail closed with
-`DISTRIBUTED_CUTOVER_UNAVAILABLE`: the local persistent controller is not
-cluster-wide cutover authority.
+status read rather than a blind retry.
+
+Multi-node Raft deployments now use the system-Raft
+`ReplicatedCutoverAuthority`; a deployment that lacks it still fails closed with
+`DISTRIBUTED_CUTOVER_UNAVAILABLE`. A replicated challenge binds the transition
+kind, expected authority revision, qualification digest, exact scope revisions,
+and deterministic plan digest. Every configured member—not merely a Raft
+quorum—must acknowledge replica-local readiness before promotion or verified
+legacy catch-up before rollback. An unavailable member blocks the existing
+challenge until it recovers and acknowledges.
+
+Serving-authority reads are linearizable. Authority, active challenge, and
+acknowledgements are included in system-Raft snapshots, and committed ambiguous
+outcomes are resolved by a subsequent authority read rather than by reopening
+legacy writes. Distributed rollback catches every replica-local legacy artifact
+up without claiming common projection ownership, quiesces with
+`ModeLexicalCutover`, verifies exact local freshness, aggregates bounded digest
+and revision evidence, and re-enables legacy writes only after the replicated
+CAS commits. Recovered challenges are qualified before gRPC ingress starts.
 
 ## Phase 8G implementation checkpoint
 
@@ -408,20 +424,33 @@ scenarios:
 - `SR-LEXICAL-CUTOVER-001`; and
 - `SR-LEXICAL-CLIENTS-001`.
 
-A local source-only run passed all four scenarios with redaction enabled. The
-report SHA-256 values were:
+Clean-head source runs previously passed all four scenarios with redaction
+enabled. The synchronized report SHA-256 values were:
 
-- clients: `d5f202d38f3e0a26bd82f3a5465a334951726b50bf9e28c0965ceeddbfa59823`;
-- cutover: `ac7319077d27adc62e2ea7c5c56fcba87b19a69e532df7348aad837388fc503a`;
-- DAAT execution: `9b22b2b3a9b9565d6f54b068a35890faf78d7e67caec24dcb734021702dc2214`;
-- typed retrieval: `a2e4ad33237363e215b4dbadab8e6e8f6dc04f1692f5dd78a7f0faa977fdada1`.
+- clients: `64c60ad680ab77ed6819978524783bbeb24d94289939ab05f9b4d145838a46b3`;
+- cutover: `ffbcc2121f7aaa8f87150430a49e06111e6d070232a6c970c3e603b834c8677a`;
+- DAAT execution: `8ae302e4b547ba5e97a9efc48bc27a71016f091af40f4fe907f4bdb24721a6ca`;
+- typed retrieval: `502cda068dfbd082c945d1a3a177fb239d1ba06e32342d630b0baf08d2e8a226`.
 
-These are development/source-contract results, not distributed or production
-performance evidence. Production runtime registration and graph-revision
-retention are now implemented and locally qualified. Phase 8H remains open for
-non-destructive daemon restart and standalone operator-command qualification,
-cluster-wide cutover authority, three-node promotion/rollback qualification, synchronized clean repository
-heads, and the final exit review.
+The cutover scenario now also executes the actual three-node system-Raft CAS
+qualification and real-daemon recovery tests. Together they cover promotion,
+all-member acknowledgement, blocked transition while a configured member is
+unavailable, leader loss and reelection, empty-storage member recovery and
+catch-up, retained native authority across abrupt daemon restart, replica-local
+rollback catch-up, and successful rollback to legacy authority. A development
+run of the expanded four-scenario suite passed with report SHA-256 values:
+
+- clients: `dcfa95afa02a367ee2ddf6400f925d45f3746c88aeb05fd63293661c63399980`;
+- cutover: `1a9aa20010b781860bc5a1c0c73358aa431b3a0f5e955c4d018f13918313e85c`;
+- DAAT execution: `c8182892a99f5ddb2cbfc7c1555307abdd35edcba6abcc83b4f784612612d3ea`;
+- typed retrieval: `cf37830279ea02ec08b4ee465f5f7dbd1d3617a52aff0e5ba8b89b4e261b3e91`.
+
+These remain development/source-contract results, not Phase 13 production
+performance evidence. Phase 8H remains open only for the complete synchronized
+serial/race/vet/cross-platform/SDK/Console validation, clean-head reruns of the
+expanded Lab scenarios, release-evidence refresh, and the final Phase 8 exit
+review. Phase 9 implementation remains blocked until that review explicitly
+approves it.
 
 ## Validation
 

@@ -381,6 +381,7 @@ func (s *nativeLexicalRuntimeService) reconcile(ctx context.Context) {
 }
 
 func (s *nativeLexicalRuntimeService) reconcileVersion(ctx context.Context, version indexmodel.Version) error {
+	ctx = graphservice.WithReplicaIndexBuildRead(ctx)
 	revision, err := s.graph.IndexBuildCurrentRevision(ctx, version.SpaceID, version.DomainID)
 	if err != nil {
 		return err
@@ -474,6 +475,7 @@ func (s *nativeLexicalRuntimeService) registerActive(state *nativeLexicalVersion
 }
 
 func (s *nativeLexicalRuntimeService) ReadyForLexicalActivation(ctx context.Context, scope indexservice.Scope, version indexmodel.Version) (bool, error) {
+	ctx = graphservice.WithReplicaIndexBuildRead(ctx)
 	if version.Kind != indexmodel.KindLexical || scope.SpaceID != version.SpaceID || scope.DomainID != version.DomainID {
 		return false, indexservice.ErrInvalidArgument
 	}
@@ -504,6 +506,7 @@ func (s *nativeLexicalRuntimeService) ReadyForLexicalActivation(ctx context.Cont
 }
 
 func (s *nativeLexicalRuntimeService) PromotionScopes(ctx context.Context) ([]nativeLexicalPromotionScope, error) {
+	ctx = graphservice.WithReplicaIndexBuildRead(ctx)
 	if s == nil {
 		return nil, errors.New("native lexical runtime is unavailable")
 	}

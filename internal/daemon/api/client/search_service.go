@@ -91,7 +91,14 @@ func (s *SearchService) Search(ctx context.Context, req *clientv1.SearchRequest)
 		}
 		return nil, err
 	}
-	nativeAuthority := s.lexicalCutover != nil && s.lexicalCutover.State().Authority == lexicalcutover.AuthorityNative
+	nativeAuthority := false
+	if s.lexicalCutover != nil {
+		cutoverState, err := s.lexicalCutover.StateContext(ctx)
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "lexical serving authority is unavailable")
+		}
+		nativeAuthority = cutoverState.Authority == lexicalcutover.AuthorityNative
+	}
 	if s.lexical == nil && !nativeAuthority {
 		return nil, status.Error(codes.FailedPrecondition, "lexical search service is not configured")
 	}
@@ -505,8 +512,14 @@ func (s *SearchService) GetLexicalIndexStatus(ctx context.Context, req *clientv1
 		}
 		return nil, err
 	}
-	if s.lexicalCutover != nil && s.lexicalCutover.State().Authority == lexicalcutover.AuthorityNative {
-		return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "read legacy lexical status", "legacy lexical status is not authoritative after native promotion", nil), nil)
+	if s.lexicalCutover != nil {
+		cutoverState, err := s.lexicalCutover.StateContext(ctx)
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "lexical serving authority is unavailable")
+		}
+		if cutoverState.Authority == lexicalcutover.AuthorityNative {
+			return nil, structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "read legacy lexical status", "legacy lexical status is not authoritative after native promotion", nil), nil)
+		}
 	}
 	if s.lexical == nil {
 		return nil, status.Error(codes.FailedPrecondition, "lexical search service is not configured")
