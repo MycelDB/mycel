@@ -117,6 +117,9 @@ func retrievalDisposition(reason retrievalmodel.Reason) (codes.Code, commonv1.Re
 		retrievalmodel.ReasonAuthorizedFallbackLimitExceeded,
 		retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded,
 		retrievalmodel.ReasonAuthorizedFallbackMemoryLimitExceeded,
+		retrievalmodel.ReasonLexicalCatchupDocumentLimitExceeded,
+		retrievalmodel.ReasonLexicalCatchupByteLimitExceeded,
+		retrievalmodel.ReasonLexicalFallbackDocumentLimitExceeded,
 		retrievalmodel.ReasonQueryResourceLimitExceeded:
 		return codes.ResourceExhausted, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, "retrieval resource limit was exceeded"
 	case retrievalmodel.ReasonInferenceDenied:
@@ -157,6 +160,12 @@ func retrievalLimitDetail(reason retrievalmodel.Reason) *commonv1.LimitErrorDeta
 		name, unit = "maximum_working_memory_bytes", "bytes"
 	case retrievalmodel.ReasonAuthorizedFallbackLimitExceeded:
 		name, unit = "maximum_authoritative_vector_bytes", "bytes"
+	case retrievalmodel.ReasonLexicalCatchupDocumentLimitExceeded:
+		name, unit = "maximum_query_local_lexical_documents", "documents"
+	case retrievalmodel.ReasonLexicalCatchupByteLimitExceeded:
+		name, unit = "maximum_lexical_source_bytes", "bytes"
+	case retrievalmodel.ReasonLexicalFallbackDocumentLimitExceeded:
+		name, unit = "maximum_lexical_fallback_documents", "documents"
 	case retrievalmodel.ReasonQueryResourceLimitExceeded:
 		name, unit = "query_execution_budget", "units"
 	}

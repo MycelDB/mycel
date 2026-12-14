@@ -1,4 +1,5 @@
-// Package target implements the non-serving Phase 7 lexical target segment.
+// Package target implements the immutable native lexical segment qualified in
+// Phase 7 and pinned by coherent Phase 8 read views.
 package target
 
 import (

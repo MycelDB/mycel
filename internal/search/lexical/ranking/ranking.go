@@ -1,5 +1,6 @@
-// Package ranking implements exact, non-serving Phase 7 lexical expression
-// evaluation and BM25/BM25F scoring over immutable target snapshots.
+// Package ranking implements exact lexical expression evaluation and
+// BM25/BM25F scoring over immutable native snapshots. Phase 7 qualified it
+// side-by-side; Phase 8 read views use it as the exhaustive score authority.
 package ranking
 
 import (

@@ -472,6 +472,15 @@ func retrievalPolicyFromProto(value *commonv1.RetrievalPolicy) (retrievalmodel.R
 			}
 			mapped.MaximumWait = budget.GetMaximumWait().AsDuration()
 		}
+		if budget.MaximumQueryLocalLexicalDocuments != nil {
+			mapped.MaximumQueryLocalLexicalDocuments = budget.GetMaximumQueryLocalLexicalDocuments()
+		}
+		if budget.MaximumLexicalSourceBytes != nil {
+			mapped.MaximumLexicalSourceBytes = budget.GetMaximumLexicalSourceBytes()
+		}
+		if budget.MaximumLexicalFallbackDocuments != nil {
+			mapped.MaximumLexicalFallbackDocuments = budget.GetMaximumLexicalFallbackDocuments()
+		}
 		out.CoverageBudget = &mapped
 	}
 	resolved, budget, err := out.Resolve(nil)
@@ -504,7 +513,7 @@ func retrievalPolicyToProto(value retrievalmodel.RetrievalPolicy) *commonv1.Retr
 	}
 	if value.CoverageBudget != nil {
 		budget := value.CoverageBudget
-		out.CoverageBudget = &commonv1.CoverageBudget{MaximumPendingRevisionSpan: uint64Pointer(budget.MaximumPendingRevisionSpan), MaximumPendingExactVectors: uint64Pointer(budget.MaximumPendingExactVectors), MaximumFullFallbackPopulation: uint64Pointer(budget.MaximumFullFallbackPopulation), MaximumAuthoritativeVectorBytes: uint64Pointer(budget.MaximumAuthoritativeVectorBytes), MaximumWorkingMemoryBytes: uint64Pointer(budget.MaximumWorkingMemoryBytes), MaximumWait: durationpb.New(budget.MaximumWait)}
+		out.CoverageBudget = &commonv1.CoverageBudget{MaximumPendingRevisionSpan: uint64Pointer(budget.MaximumPendingRevisionSpan), MaximumPendingExactVectors: uint64Pointer(budget.MaximumPendingExactVectors), MaximumFullFallbackPopulation: uint64Pointer(budget.MaximumFullFallbackPopulation), MaximumAuthoritativeVectorBytes: uint64Pointer(budget.MaximumAuthoritativeVectorBytes), MaximumWorkingMemoryBytes: uint64Pointer(budget.MaximumWorkingMemoryBytes), MaximumWait: durationpb.New(budget.MaximumWait), MaximumQueryLocalLexicalDocuments: uint64Pointer(budget.MaximumQueryLocalLexicalDocuments), MaximumLexicalSourceBytes: uint64Pointer(budget.MaximumLexicalSourceBytes), MaximumLexicalFallbackDocuments: uint64Pointer(budget.MaximumLexicalFallbackDocuments)}
 	}
 	return out
 }

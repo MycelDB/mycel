@@ -13,23 +13,27 @@ func TestCoverageBudgetsUseAcceptedDefaultsAndCallerLowering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defaults.MaximumPendingRevisionSpan != 10_000 || defaults.MaximumPendingExactVectors != 50_000 || defaults.MaximumFullFallbackPopulation != 100_000 || defaults.MaximumAuthoritativeVectorBytes != 512<<20 || defaults.MaximumWorkingMemoryBytes != 128<<20 || defaults.MaximumWait != 2*time.Second {
+	if defaults.MaximumPendingRevisionSpan != 10_000 || defaults.MaximumPendingExactVectors != 50_000 || defaults.MaximumFullFallbackPopulation != 100_000 || defaults.MaximumAuthoritativeVectorBytes != 512<<20 || defaults.MaximumWorkingMemoryBytes != 128<<20 || defaults.MaximumWait != 2*time.Second || defaults.MaximumQueryLocalLexicalDocuments != 10_000 || defaults.MaximumLexicalSourceBytes != 64<<20 || defaults.MaximumLexicalFallbackDocuments != 50_000 {
 		t.Fatalf("defaults=%+v", defaults)
 	}
 	server, err := retrievalmodel.ResolveCoverageBudget(nil, &retrievalmodel.CoverageBudget{MaximumPendingExactVectors: 20})
 	if err != nil || server.MaximumPendingExactVectors != 20 || server.MaximumWait != defaults.MaximumWait {
 		t.Fatalf("server=%+v err=%v", server, err)
 	}
-	lowered, err := retrievalmodel.ResolveCoverageBudget(&retrievalmodel.CoverageBudget{MaximumPendingExactVectors: 10, MaximumWait: time.Second}, nil)
+	lowered, err := retrievalmodel.ResolveCoverageBudget(&retrievalmodel.CoverageBudget{MaximumPendingExactVectors: 10, MaximumWait: time.Second, MaximumQueryLocalLexicalDocuments: 500, MaximumLexicalSourceBytes: 1 << 20, MaximumLexicalFallbackDocuments: 1_000}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lowered.MaximumPendingExactVectors != 10 || lowered.MaximumWait != time.Second || lowered.MaximumPendingRevisionSpan != defaults.MaximumPendingRevisionSpan {
+	if lowered.MaximumPendingExactVectors != 10 || lowered.MaximumWait != time.Second || lowered.MaximumPendingRevisionSpan != defaults.MaximumPendingRevisionSpan || lowered.MaximumQueryLocalLexicalDocuments != 500 || lowered.MaximumLexicalSourceBytes != 1<<20 || lowered.MaximumLexicalFallbackDocuments != 1_000 {
 		t.Fatalf("lowered=%+v", lowered)
 	}
 	_, err = retrievalmodel.ResolveCoverageBudget(&retrievalmodel.CoverageBudget{MaximumPendingExactVectors: defaults.MaximumPendingExactVectors + 1}, nil)
 	if err == nil {
 		t.Fatal("expected caller ceiling rejection")
+	}
+	_, err = retrievalmodel.ResolveCoverageBudget(&retrievalmodel.CoverageBudget{MaximumLexicalSourceBytes: defaults.MaximumLexicalSourceBytes + 1}, nil)
+	if err == nil {
+		t.Fatal("expected lexical caller ceiling rejection")
 	}
 }
 

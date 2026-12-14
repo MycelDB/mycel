@@ -35,6 +35,23 @@ func TestRetrievalPolicyAccuracyRoundTripsApproximateAndAuto(t *testing.T) {
 	}
 }
 
+func TestRetrievalPolicyRoundTripsLexicalCoverageBudgets(t *testing.T) {
+	policy := retrievalmodel.RetrievalPolicy{CoverageBudget: &retrievalmodel.CoverageBudget{
+		MaximumQueryLocalLexicalDocuments: 500,
+		MaximumLexicalSourceBytes:         1 << 20,
+		MaximumLexicalFallbackDocuments:   1_000,
+	}}
+	mapped := retrievalPolicyToProto(policy)
+	parsed, err := retrievalPolicyFromProto(mapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := parsed.CoverageBudget
+	if budget == nil || budget.MaximumQueryLocalLexicalDocuments != 500 || budget.MaximumLexicalSourceBytes != 1<<20 || budget.MaximumLexicalFallbackDocuments != 1_000 {
+		t.Fatalf("coverage budget=%+v", budget)
+	}
+}
+
 type retrievalAPITestExecutor struct{ calls int }
 
 func (f *retrievalAPITestExecutor) CaptureSecurityBinding(context.Context, retrievalservice.ExecuteRequest) (uint64, retrievalmodel.SecurityBinding, error) {

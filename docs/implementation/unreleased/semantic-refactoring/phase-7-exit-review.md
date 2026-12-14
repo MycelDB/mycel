@@ -1,6 +1,6 @@
 # Phase 7 native lexical core exit review
 
-Status: Implementation complete; approval required before Phase 8 serving work
+Status: Approved; Phase 8 implementation authorized, with serving cutover still gated by Phase 8 qualification
 
 Branch: `refactor_retrieval_phase7`
 
@@ -12,9 +12,11 @@ and ADR-SR-013.
 ## Decision
 
 Phases 7A–7H are implemented as a side-by-side, non-serving native lexical
-core. This review does not authorize serving cutover. The legacy lexical engine
-and `SearchService` remain authoritative until Phase 8 adds snapshot-complete
-read views, authorization-safe planning and an explicitly approved cutover.
+core. The operator authorized Phase 8 to begin after the clean-source evidence
+below passed. This approval authorizes Phase 8 implementation, not an immediate
+serving cutover. The legacy lexical engine and `SearchService` remain
+authoritative until Phase 8 adds snapshot-complete read views,
+authorization-safe execution and an explicitly qualified cutover.
 
 ## Delivered
 
@@ -103,8 +105,9 @@ a control-plane/generation identity only.
 - public lexical retrieval request/response execution contracts;
 - controlled legacy-to-target cutover, rollback and compatibility handling.
 
-## Exit recommendation
+## Exit decision
 
-Approve Phase 7 only if the required clean-source qualification reports pass and
-all six repository branches remain synchronized. After approval, Phase 8 may
-begin. No ANN work is reopened by this decision.
+The required clean-source qualification reports passed and all six repository
+branches were synchronized at approval. Phase 7 is approved and Phase 8 may
+proceed on `refactor_retrieval_phase8`. No ANN work is reopened by this decision,
+and no lexical serving pointer changes until the Phase 8 cutover gates pass.

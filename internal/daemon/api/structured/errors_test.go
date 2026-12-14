@@ -39,20 +39,34 @@ func TestRetrievalErrorUsesStableTypedDetailsWithoutCauseText(t *testing.T) {
 }
 
 func TestRetrievalLimitErrorCarriesBoundedLimitIdentity(t *testing.T) {
-	err := Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonCoverageMemoryLimitExceeded, "coverage", "bounded", nil), nil)
-	st := status.Convert(err)
-	if st.Code() != codes.ResourceExhausted {
-		t.Fatalf("code=%s", st.Code())
+	cases := []struct {
+		reason retrievalmodel.Reason
+		name   string
+		unit   string
+	}{
+		{retrievalmodel.ReasonCoverageMemoryLimitExceeded, "maximum_working_memory_bytes", "bytes"},
+		{retrievalmodel.ReasonLexicalCatchupDocumentLimitExceeded, "maximum_query_local_lexical_documents", "documents"},
+		{retrievalmodel.ReasonLexicalCatchupByteLimitExceeded, "maximum_lexical_source_bytes", "bytes"},
+		{retrievalmodel.ReasonLexicalFallbackDocumentLimitExceeded, "maximum_lexical_fallback_documents", "documents"},
 	}
-	for _, item := range st.Details() {
-		if detail, ok := item.(*commonv1.MycelErrorDetail); ok {
-			if detail.GetLimit().GetLimitName() != "maximum_working_memory_bytes" || detail.GetLimit().GetUnit() != "bytes" {
-				t.Fatalf("limit detail=%+v", detail.GetLimit())
+	for _, test := range cases {
+		t.Run(string(test.reason), func(t *testing.T) {
+			err := Retrieval(retrievalmodel.NewError(test.reason, "coverage", "bounded", nil), nil)
+			st := status.Convert(err)
+			if st.Code() != codes.ResourceExhausted {
+				t.Fatalf("code=%s", st.Code())
 			}
-			return
-		}
+			for _, item := range st.Details() {
+				if detail, ok := item.(*commonv1.MycelErrorDetail); ok {
+					if detail.GetLimit().GetLimitName() != test.name || detail.GetLimit().GetUnit() != test.unit {
+						t.Fatalf("limit detail=%+v", detail.GetLimit())
+					}
+					return
+				}
+			}
+			t.Fatal("missing MycelErrorDetail")
+		})
 	}
-	t.Fatal("missing MycelErrorDetail")
 }
 
 func contains(value, fragment string) bool {
