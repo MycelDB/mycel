@@ -1,6 +1,6 @@
 # Phase 8 lexical serving read views and cutover implementation plan
 
-Status: Implementation complete — synchronized qualification and final exit review pending
+Status: Complete — Phase 8 exit approved; Phase 9 implementation authorized
 
 Branch: `refactor_retrieval_phase8`
 
@@ -411,8 +411,8 @@ The Console retrieval path now supports typed lexical JSON expressions,
 projection narrowing, exact/auto lexical accuracy, lexical evidence and work
 statistics, Explain, and retained pagination. `/search` redirects to the typed
 retrieval route and the qualified navigation no longer exposes the legacy
-lexical request model. Source-only SDK and Console tests pass; complete Phase 8G
-repository qualification and compatibility metadata updates remain pending.
+lexical request model. Full SDK and Console tests, compatibility validation and
+synchronized compatibility metadata updates pass.
 
 ## Phase 8H source-qualification checkpoint
 
@@ -424,33 +424,24 @@ scenarios:
 - `SR-LEXICAL-CUTOVER-001`; and
 - `SR-LEXICAL-CLIENTS-001`.
 
-Clean-head source runs previously passed all four scenarios with redaction
-enabled. The synchronized report SHA-256 values were:
-
-- clients: `64c60ad680ab77ed6819978524783bbeb24d94289939ab05f9b4d145838a46b3`;
-- cutover: `ffbcc2121f7aaa8f87150430a49e06111e6d070232a6c970c3e603b834c8677a`;
-- DAAT execution: `8ae302e4b547ba5e97a9efc48bc27a71016f091af40f4fe907f4bdb24721a6ca`;
-- typed retrieval: `502cda068dfbd082c945d1a3a177fb239d1ba06e32342d630b0baf08d2e8a226`.
-
-The cutover scenario now also executes the actual three-node system-Raft CAS
+The cutover scenario executes the actual three-node system-Raft CAS
 qualification and real-daemon recovery tests. Together they cover promotion,
 all-member acknowledgement, blocked transition while a configured member is
 unavailable, leader loss and reelection, empty-storage member recovery and
 catch-up, retained native authority across abrupt daemon restart, replica-local
-rollback catch-up, and successful rollback to legacy authority. A development
-run of the expanded four-scenario suite passed with report SHA-256 values:
+rollback catch-up, and successful rollback to legacy authority.
 
-- clients: `dcfa95afa02a367ee2ddf6400f925d45f3746c88aeb05fd63293661c63399980`;
-- cutover: `1a9aa20010b781860bc5a1c0c73358aa431b3a0f5e955c4d018f13918313e85c`;
-- DAAT execution: `c8182892a99f5ddb2cbfc7c1555307abdd35edcba6abcc83b4f784612612d3ea`;
-- typed retrieval: `cf37830279ea02ec08b4ee465f5f7dbd1d3617a52aff0e5ba8b89b4e261b3e91`.
+The final clean-head four-scenario run passed with redaction and stable source
+provenance. Report SHA-256 values were:
+
+- clients: `3286533637a8e8a6b795fbe8a20a13bd10fc973d1f8656be0b23764c72933ea0`;
+- cutover: `1824a671c7d9f41d5500390d0590a62462747894ec7e94f01c3c59253ef1721e`;
+- DAAT execution: `3d52acbb49fadc8f7ca854ae5282d960022c05b64655359e3b52b999221f8d13`;
+- typed retrieval: `77d956a07a6311d44290d491ad3b3306640f2425fa848ee9487bfb7fd69b2cac`.
 
 These remain development/source-contract results, not Phase 13 production
-performance evidence. Phase 8H remains open only for the complete synchronized
-serial/race/vet/cross-platform/SDK/Console validation, clean-head reruns of the
-expanded Lab scenarios, release-evidence refresh, and the final Phase 8 exit
-review. Phase 9 implementation remains blocked until that review explicitly
-approves it.
+performance evidence. The complete qualification and approval decision are
+recorded in [the Phase 8 exit review](phase-8-exit-review.md).
 
 ## Validation
 
