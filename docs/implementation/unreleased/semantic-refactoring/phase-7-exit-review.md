@@ -62,6 +62,19 @@ Development benchmark and clean-source evidence is recorded in
 [`baselines/phase7h-native-lexical-development-arm64.json`](baselines/phase7h-native-lexical-development-arm64.json)
 and makes no Phase 13 production-performance claim.
 
+The final `--require-clean` run used Mycel revision
+`a9a957d7e568096e95bd92313059763f98877de3` and Mycel Lab revision
+`5c86decc16f098478fbb9ac596ab6458a356b080`. Every report recorded
+`sourceStable=true`, `redactionPassed=true` and `dirty=false` for every
+participating repository:
+
+| Scenario | Artifact directory below `mycel-lab/artifacts/phase7-contract/` | Report SHA-256 |
+| --- | --- | --- |
+| `SR-LEXICAL-EXACT-RANKING-001` | `sr-lexical-exact-ranking-001-20261214-122715.500730000` | `500172f59f8a1d5c941e0dd1bde007bc2ff4103dd395063736aee7568dc590b7` |
+| `SR-LEXICAL-GENERATION-RECOVERY-001` | `sr-lexical-generation-recovery-001-20261214-122716.544594000` | `7b39fa081c7b2a45d6d4ab33ce028b754e0404af6a575ef697c4d3d7d42c8fcc` |
+| `SR-LEXICAL-SHADOW-QUALIFICATION-001` | `sr-lexical-shadow-qualification-001-20261214-122717.466394000` | `fda9c78874f900f141508571e51a496e276c2fee6b8ba22f317881132bd1c854` |
+| `SR-LEXICAL-TARGET-SEGMENT-001` | `sr-lexical-target-segment-001-20261214-122723.694458000` | `cb6516272ad18f1e7682739a8abc0bcf5bf6fd9818da0c3e1e2ffac6ea290a7d` |
+
 ## Security and failure review
 
 - shared statistics require a certified homogeneous security population;
