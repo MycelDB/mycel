@@ -58,8 +58,9 @@ Required checks include:
 - Mycel Lab `phase7 run-all` clean-source reports with bounded output and
   redaction scans.
 
-Development benchmark evidence is recorded separately and makes no Phase 13
-production-performance claim.
+Development benchmark and clean-source evidence is recorded in
+[`baselines/phase7h-native-lexical-development-arm64.json`](baselines/phase7h-native-lexical-development-arm64.json)
+and makes no Phase 13 production-performance claim.
 
 ## Security and failure review
 

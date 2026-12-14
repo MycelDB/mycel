@@ -51,7 +51,10 @@ runs. The current lexical engine remains the serving authority until Phase 8.
   merge, pinning, reclamation and recovery; see
   [`phase-7f-lexical-generation-recovery-contract.md`](phase-7f-lexical-generation-recovery-contract.md).
 - Phases 7G–7H add scheduler-bounded snapshot/replay builds, bounded redacted
-  shadow comparison and Lab qualification. The exit boundary is recorded in
+  shadow comparison and Lab qualification. Clean-source and development-native
+  benchmark evidence is recorded in
+  [`baselines/phase7h-native-lexical-development-arm64.json`](baselines/phase7h-native-lexical-development-arm64.json),
+  and the exit boundary is recorded in
   [`phase-7-exit-review.md`](phase-7-exit-review.md).
 - No lexical retrieval execution, legacy serving cutover or target serving
   readiness is enabled by these completed tranches.
