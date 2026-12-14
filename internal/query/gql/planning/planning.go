@@ -550,10 +550,15 @@ func planSearch(search *ast.SearchClause) *planmodel.SearchSpec {
 	if search == nil {
 		return nil
 	}
+	parameters := map[string]string{}
+	for name, value := range search.ProfileParameters {
+		parameters[name] = value
+	}
 	return &planmodel.SearchSpec{
 		TargetAlias: search.TargetAlias, Kind: string(search.Kind), IndexID: search.IndexID,
 		IndexVersionID: search.IndexVersionID, InputKind: string(search.InputKind),
 		QueryParameter: search.QueryParameter, TopParameter: search.TopParameter, HitAlias: search.HitAlias,
+		ProfileID: search.ProfileID, ProfileVersionID: search.ProfileVersionID, ProfileParameters: parameters,
 	}
 }
 

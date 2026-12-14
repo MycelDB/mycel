@@ -192,11 +192,29 @@ func (b *binder) validateSearch(search *querylogical.DirectSearch, mutationMatch
 	if !ok || variable.Kind != VariableNode {
 		return b.invalid("search target %q is not a node", search.TargetAlias)
 	}
-	if strings.TrimSpace(search.IndexID) == "" || strings.TrimSpace(search.QueryParameter) == "" || strings.TrimSpace(search.HitAlias) == "" {
-		return b.invalid("search requires index, query parameter, and hit alias")
+	if strings.TrimSpace(search.HitAlias) == "" {
+		return b.invalid("search requires a hit alias")
 	}
 	if _, exists := b.variables[search.HitAlias]; exists {
 		return b.invalid("search alias %q conflicts with a graph variable", search.HitAlias)
+	}
+	if search.Kind == querylogical.SearchKindProfile {
+		if strings.TrimSpace(search.ProfileID) == "" || len(search.ProfileParameters) == 0 {
+			return b.invalid("profile search requires a profile and parameter bindings")
+		}
+		for name, parameter := range search.ProfileParameters {
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(parameter) == "" {
+				return b.invalid("profile search parameter binding is invalid")
+			}
+			if _, ok := b.environment.Parameters[parameter]; !ok {
+				return b.invalid("missing parameter %q", parameter)
+			}
+		}
+		b.searchAlias = search.HitAlias
+		return nil
+	}
+	if strings.TrimSpace(search.IndexID) == "" || strings.TrimSpace(search.QueryParameter) == "" {
+		return b.invalid("search requires index and query parameter")
 	}
 	query, ok := b.environment.Parameters[search.QueryParameter]
 	if !ok {

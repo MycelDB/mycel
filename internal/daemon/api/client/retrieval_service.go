@@ -15,11 +15,13 @@ import (
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
+	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	lexicalexecution "github.com/myceldb/mycel/internal/search/lexical/execution"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	sessionservice "github.com/myceldb/mycel/internal/session/service"
@@ -70,15 +72,22 @@ type retrievalIndexCatalog interface {
 	GetVersion(context.Context, indexservice.Scope, indexmodel.IndexVersionID, uint64) (indexmodel.Version, uint64, error)
 }
 
+type composedSchemaResolver interface {
+	GetDomainSchema(context.Context, graphmodel.DomainID) (schemamodel.DomainSchema, error)
+}
+
 type RetrievalService struct {
 	clientv1.UnimplementedRetrievalServiceServer
-	retrieval    exactRetrievalExecutor
-	lexical      lexicalRetrievalExecutor
-	queries      retrievalQueryResolver
-	continuation retrievalContinuationManager
-	indexes      retrievalIndexCatalog
-	spaces       retrievalDomainAuthorizer
-	sessions     sessionservice.Manager
+	retrieval       exactRetrievalExecutor
+	lexical         lexicalRetrievalExecutor
+	queries         retrievalQueryResolver
+	continuation    retrievalContinuationManager
+	indexes         retrievalIndexCatalog
+	spaces          retrievalDomainAuthorizer
+	sessions        sessionservice.Manager
+	profiles        searchProfileResolver
+	profileGraph    searchProfileGraphReader
+	composedSchemas composedSchemaResolver
 }
 
 func NewRetrievalService(retrieval exactRetrievalExecutor, queries retrievalQueryResolver, continuation retrievalContinuationManager, indexes retrievalIndexCatalog, spaces retrievalDomainAuthorizer, sessions sessionservice.Manager) (*RetrievalService, error) {
@@ -88,6 +97,23 @@ func NewRetrievalService(retrieval exactRetrievalExecutor, queries retrievalQuer
 	service := &RetrievalService{retrieval: retrieval, queries: queries, continuation: continuation, indexes: indexes, spaces: spaces, sessions: sessions}
 	service.lexical, _ = retrieval.(lexicalRetrievalExecutor)
 	return service, nil
+}
+
+func (s *RetrievalService) WithComposedRetrieval(schemas composedSchemaResolver, graph searchProfileGraphReader) *RetrievalService {
+	if s != nil {
+		s.composedSchemas = schemas
+		if graph != nil {
+			s.profileGraph = graph
+		}
+	}
+	return s
+}
+
+func (s *RetrievalService) WithSearchProfiles(profiles searchProfileResolver, graph searchProfileGraphReader) *RetrievalService {
+	if s != nil {
+		s.profiles, s.profileGraph = profiles, graph
+	}
+	return s
 }
 
 func (s *RetrievalService) ExecuteRetrieval(ctx context.Context, req *clientv1.ExecuteRetrievalRequest) (*clientv1.ExecuteRetrievalResponse, error) {
@@ -105,6 +131,14 @@ func (s *RetrievalService) ExecuteRetrieval(ctx context.Context, req *clientv1.E
 	}
 	if len(req.GetPageToken()) != 0 {
 		return s.executeContinuation(ctx, req, scope, principal.PrincipalID, principal.AuthSessionID, pageSize, selection)
+	}
+	if composed := req.GetRetrieval().GetComposed(); composed != nil {
+		if len(composed.GetGraphTraversals()) != 0 {
+			if err := s.authorizeComposedGraph(ctx, scope, principal); err != nil {
+				return nil, status.Error(codes.PermissionDenied, "composed retrieval graph visibility is not authorized")
+			}
+		}
+		return s.executeComposed(ctx, req, scope, principal, pageSize, selection)
 	}
 	if req.GetRetrieval() != nil && req.GetRetrieval().GetLexical() != nil {
 		return s.executeLexical(ctx, req, scope, principal, pageSize, selection)
@@ -278,6 +312,14 @@ func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.E
 	selection, err := s.resolveReadSelection(ctx, principal.PrincipalID, scope, req.GetReadContext(), false)
 	if err != nil {
 		return nil, err
+	}
+	if composed := req.GetRetrieval().GetComposed(); composed != nil {
+		if len(composed.GetGraphTraversals()) != 0 {
+			if err := s.authorizeComposedGraph(ctx, scope, principal); err != nil {
+				return nil, status.Error(codes.PermissionDenied, "composed retrieval graph visibility is not authorized")
+			}
+		}
+		return s.explainComposed(ctx, req, scope, selection)
 	}
 	if req.GetRetrieval() != nil && req.GetRetrieval().GetLexical() != nil {
 		return s.explainLexical(ctx, req, scope, principal, selection)
@@ -885,6 +927,12 @@ func executeResultToProto(domainID string, value retrievalmodel.ExecuteResult) *
 		if result.LexicalEvidence != nil {
 			item.LexicalEvidence = retrievalLexicalEvidenceToProto(*result.LexicalEvidence)
 		}
+		for _, evidence := range result.PathEvidence {
+			item.PathEvidence = append(item.PathEvidence, retrievalResultPathEvidenceToProto(evidence))
+		}
+		if result.FusionEvidence != nil {
+			item.FusionEvidence = &clientv1.RetrievalFusionEvidence{Algorithm: clientv1.ComposedRetrievalFusionAlgorithm_COMPOSED_RETRIEVAL_FUSION_ALGORITHM_WEIGHTED_RECIPROCAL_RANK, ReciprocalRankConstant: result.FusionEvidence.ReciprocalRankConstant, ContributingPathIds: append([]string(nil), result.FusionEvidence.ContributingPathIDs...)}
+		}
 		results = append(results, item)
 	}
 	return &clientv1.ExecuteRetrievalResponse{Results: results, ReadEvidence: retrievalReadEvidenceToProto(domainID, value.Evidence), ExecutionStatistics: retrievalStatisticsToProto(value.Statistics)}
@@ -920,6 +968,35 @@ func retrievalLexicalEvidenceToProto(value retrievalmodel.LexicalEvidence) *clie
 		algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F
 	}
 	return &clientv1.LexicalRetrievalEvidence{LexicalDocumentId: value.DocumentID, ProjectionId: value.ProjectionID, IndexId: string(value.IndexID), IndexVersionId: string(value.IndexVersionID), IndexGenerationId: string(value.IndexGenerationID), RankingAlgorithm: algorithm, MatchedLexicalFieldIds: append([]string(nil), value.MatchedLexicalFields...)}
+}
+
+func retrievalResultPathEvidenceToProto(value retrievalmodel.ResultPathEvidence) *clientv1.RetrievalResultPathEvidence {
+	out := &clientv1.RetrievalResultPathEvidence{PathId: value.PathID, OriginalRank: value.OriginalRank, RawScore: value.RawScore, ReciprocalRankContribution: value.ReciprocalRankContribution, SourceEntity: retrievalEntityToProto(value.SourceEntity), Degraded: value.Degraded}
+	if value.VectorEvidence != nil {
+		out.VectorEvidence = retrievalVectorEvidenceToProto(*value.VectorEvidence)
+	}
+	if value.LexicalEvidence != nil {
+		out.LexicalEvidence = retrievalLexicalEvidenceToProto(*value.LexicalEvidence)
+	}
+	for _, graph := range value.GraphEvidence {
+		out.GraphEvidence = append(out.GraphEvidence, &clientv1.RetrievalGraphEvidence{TraversalId: graph.TraversalID, Role: retrievalGraphRoleToProto(graph.Role), EdgeTypeId: graph.EdgeTypeID, Depth: graph.Depth})
+	}
+	return out
+}
+
+func retrievalGraphRoleToProto(value string) clientv1.ComposedRetrievalGraphRole {
+	switch value {
+	case "CONSTRAINT":
+		return clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_CONSTRAINT
+	case "DISCOVERY":
+		return clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_DISCOVERY
+	case "EXPANSION":
+		return clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_EXPANSION
+	case "REFINEMENT":
+		return clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_REFINEMENT
+	default:
+		return clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_UNSPECIFIED
+	}
 }
 
 func retrievalVectorEvidenceToProto(value retrievalmodel.VectorEvidence) *clientv1.VectorRetrievalEvidence {

@@ -13,7 +13,7 @@ func Explain(plan Plan) querylogical.Diagnostics {
 	for _, index := range plan.Indexes {
 		indexes = append(indexes, index.Name)
 	}
-	return querylogical.Diagnostics{
+	diagnostics := querylogical.Diagnostics{
 		Plan:                plan.Name,
 		PlanKind:            string(plan.Family),
 		Indexes:             indexes,
@@ -51,6 +51,12 @@ func Explain(plan Plan) querylogical.Diagnostics {
 			MaxExecutionMillis:          plan.Limits.MaxExecutionMillis,
 		},
 	}
+	if retrieval := plan.Access.Retrieval; retrieval != nil && retrieval.ProfileID != "" {
+		diagnostics.ResolvedSearchProfileID = retrieval.ProfileID
+		diagnostics.ResolvedSearchProfileVersionID = retrieval.ProfileVersionID
+		diagnostics.ResolvedSearchProfileFingerprint = retrieval.ProfileStructuralFingerprint
+	}
+	return diagnostics
 }
 
 func explainOperators(root Operator) []string {

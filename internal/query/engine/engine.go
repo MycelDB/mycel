@@ -357,7 +357,7 @@ func applyExecutionPreconditions(diagnostics *querylogical.Diagnostics, plan que
 		return
 	}
 	diagnostics.ExecutableInSelectedTransaction = true
-	if plan.Family != queryphysical.FamilyLexicalRetrieval && plan.Family != queryphysical.FamilyVectorRetrieval {
+	if plan.Family != queryphysical.FamilyLexicalRetrieval && plan.Family != queryphysical.FamilyVectorRetrieval && plan.Family != queryphysical.FamilyProfileRetrieval {
 		return
 	}
 	readOnly := tx.Mode == sessionmodel.TransactionModeReadOnly

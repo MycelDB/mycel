@@ -134,7 +134,86 @@ func protoNeutralRetrievalEvidence(value querylogical.RetrievalEvidence) *client
 			RankingAlgorithm: algorithm, MatchedLexicalFieldIds: append([]string(nil), value.Lexical.MatchedLexicalFieldIDs...),
 		}}
 	}
+	out.SearchProfileId = value.ProfileID
+	out.SearchProfileVersionId = value.ProfileVersionID
+	for _, path := range value.Paths {
+		out.PathEvidence = append(out.PathEvidence, protoNeutralProfilePathEvidence(path))
+	}
+	if value.Fusion != nil {
+		algorithm := clientv1.ComposedRetrievalFusionAlgorithm_COMPOSED_RETRIEVAL_FUSION_ALGORITHM_UNSPECIFIED
+		if value.Fusion.Algorithm == "WEIGHTED_RECIPROCAL_RANK" {
+			algorithm = clientv1.ComposedRetrievalFusionAlgorithm_COMPOSED_RETRIEVAL_FUSION_ALGORITHM_WEIGHTED_RECIPROCAL_RANK
+		}
+		out.FusionEvidence = &clientv1.RetrievalFusionEvidence{Algorithm: algorithm, ReciprocalRankConstant: value.Fusion.ReciprocalRankConstant, ContributingPathIds: append([]string(nil), value.Fusion.ContributingPathIDs...)}
+	}
 	return out
+}
+
+func protoNeutralProfilePathEvidence(value querylogical.ProfileResultPathEvidence) *clientv1.RetrievalResultPathEvidence {
+	out := &clientv1.RetrievalResultPathEvidence{PathId: value.PathID, OriginalRank: value.OriginalRank, RawScore: value.RawScore, ReciprocalRankContribution: value.ReciprocalRankContribution, Degraded: value.Degraded}
+	if value.SourceEntityID != "" {
+		kind := commonv1.EntityKind_ENTITY_KIND_UNSPECIFIED
+		if value.SourceEntityKind == "node" {
+			kind = commonv1.EntityKind_ENTITY_KIND_NODE
+		} else if value.SourceEntityKind == "edge" {
+			kind = commonv1.EntityKind_ENTITY_KIND_EDGE
+		}
+		out.SourceEntity = &clientv1.RetrievalEntityRef{EntityKind: kind, EntityId: value.SourceEntityID}
+	}
+	if value.Vector != nil {
+		out.VectorEvidence = protoNeutralVectorEvidence(value.Vector)
+	}
+	if value.Lexical != nil {
+		out.LexicalEvidence = protoNeutralLexicalEvidence(value.Lexical)
+	}
+	for _, graph := range value.Graph {
+		role := clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_UNSPECIFIED
+		switch graph.Role {
+		case "CONSTRAINT":
+			role = clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_CONSTRAINT
+		case "DISCOVERY":
+			role = clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_DISCOVERY
+		case "EXPANSION":
+			role = clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_EXPANSION
+		case "REFINEMENT":
+			role = clientv1.ComposedRetrievalGraphRole_COMPOSED_RETRIEVAL_GRAPH_ROLE_REFINEMENT
+		}
+		out.GraphEvidence = append(out.GraphEvidence, &clientv1.RetrievalGraphEvidence{TraversalId: graph.TraversalID, Role: role, EdgeTypeId: graph.EdgeTypeID, Depth: graph.Depth})
+	}
+	return out
+}
+func protoNeutralVectorEvidence(value *querylogical.VectorRetrievalEvidence) *clientv1.VectorRetrievalEvidence {
+	if value == nil {
+		return nil
+	}
+	metric := commonv1.VectorMetric_VECTOR_METRIC_UNSPECIFIED
+	switch value.Metric {
+	case "COSINE":
+		metric = commonv1.VectorMetric_VECTOR_METRIC_COSINE
+	case "INNER_PRODUCT":
+		metric = commonv1.VectorMetric_VECTOR_METRIC_INNER_PRODUCT
+	case "SQUARED_L2":
+		metric = commonv1.VectorMetric_VECTOR_METRIC_SQUARED_L2
+	}
+	orientation := commonv1.MetricOrientation_METRIC_ORIENTATION_UNSPECIFIED
+	if value.RawMetricOrientation == "HIGHER_IS_BETTER" {
+		orientation = commonv1.MetricOrientation_METRIC_ORIENTATION_HIGHER_IS_BETTER
+	} else if value.RawMetricOrientation == "LOWER_IS_BETTER" {
+		orientation = commonv1.MetricOrientation_METRIC_ORIENTATION_LOWER_IS_BETTER
+	}
+	return &clientv1.VectorRetrievalEvidence{EmbeddingId: value.EmbeddingID, EmbeddingSetId: value.EmbeddingSetID, EmbeddingDefinitionVersionId: value.EmbeddingDefinitionVersionID, IndexId: value.IndexID, IndexVersionId: value.IndexVersionID, IndexGenerationId: value.IndexGenerationID, Metric: metric, RawMetricValue: value.RawMetricValue, RawMetricOrientation: orientation}
+}
+func protoNeutralLexicalEvidence(value *querylogical.LexicalRetrievalEvidence) *clientv1.LexicalRetrievalEvidence {
+	if value == nil {
+		return nil
+	}
+	algorithm := commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_UNSPECIFIED
+	if value.RankingAlgorithm == "BM25" {
+		algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25
+	} else if value.RankingAlgorithm == "BM25F" {
+		algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F
+	}
+	return &clientv1.LexicalRetrievalEvidence{LexicalDocumentId: value.DocumentID, ProjectionId: value.ProjectionID, IndexId: value.IndexID, IndexVersionId: value.IndexVersionID, IndexGenerationId: value.IndexGenerationID, RankingAlgorithm: algorithm, MatchedLexicalFieldIds: append([]string(nil), value.MatchedLexicalFieldIDs...)}
 }
 
 func protoNeutralNode(node querylogical.Node) *clientv1.Node {

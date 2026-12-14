@@ -123,10 +123,15 @@ func fromGQLSearch(search *planmodel.SearchSpec) *DirectSearch {
 	if search == nil {
 		return nil
 	}
+	parameters := map[string]string{}
+	for name, value := range search.ProfileParameters {
+		parameters[name] = value
+	}
 	return &DirectSearch{
 		TargetAlias: search.TargetAlias, Kind: SearchKind(search.Kind), IndexID: search.IndexID,
 		IndexVersionID: search.IndexVersionID, InputKind: SearchInputKind(search.InputKind),
 		QueryParameter: search.QueryParameter, TopParameter: search.TopParameter, HitAlias: search.HitAlias,
+		ProfileID: search.ProfileID, ProfileVersionID: search.ProfileVersionID, ProfileParameters: parameters,
 	}
 }
 

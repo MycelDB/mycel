@@ -130,6 +130,10 @@ func protoQueryDiagnostics(diagnostics querylogical.Diagnostics) *clientv1.Query
 		ExecutionMillis:                 diagnostics.ExecutionMillis,
 		ShapingMillis:                   diagnostics.ShapingMillis,
 		FallbackMode:                    diagnostics.FallbackMode,
+		Operators:                       append([]string(nil), diagnostics.Operators...),
+		ResolvedSearchProfileId:         diagnostics.ResolvedSearchProfileID,
+		ResolvedSearchProfileVersionId:  diagnostics.ResolvedSearchProfileVersionID,
+		ResolvedSearchProfileStructuralFingerprint: opaqueDigest(diagnostics.ResolvedSearchProfileFingerprint),
 	}
 }
 

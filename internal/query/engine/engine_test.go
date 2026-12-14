@@ -594,6 +594,45 @@ func (r *recordingRetrievalReader) ExecuteRetrieval(_ context.Context, request q
 	return r.batch, nil
 }
 
+type recordingProfileRetrievalReader struct {
+	recordingRetrievalReader
+	profileRequest queryengine.ProfileRetrievalRequest
+	profileBatch   queryengine.RetrievalBatch
+	profileCalls   int
+}
+
+func (r *recordingProfileRetrievalReader) ExecuteProfile(_ context.Context, request queryengine.ProfileRetrievalRequest) (queryengine.RetrievalBatch, error) {
+	r.profileCalls++
+	r.profileRequest = request
+	return r.profileBatch, nil
+}
+
+func TestEngineExecutesImmutableProfileRetrieval(t *testing.T) {
+	nodeID, domainID := uuid.New(), uuid.New()
+	reader := &recordingProfileRetrievalReader{profileBatch: queryengine.RetrievalBatch{Candidates: []queryengine.RetrievalCandidate{{EntityKind: "node", EntityID: nodeID.String(), Score: 0.75, Rank: 1, Evidence: queryengine.RetrievalEvidence{PathID: "lexical", Kind: queryengine.RetrievalKindLexical}}}, Work: queryengine.RetrievalWork{RetrievalPaths: 2, CandidatesExamined: 4}, Recheck: func(context.Context) error { return nil }}}
+	engine := queryengine.New(queryengine.Ports{Entities: &recordingEntityReader{byID: map[string]graph.Node{nodeID.String(): {ID: nodeID, DomainID: domainID}}}, Retrievals: reader})
+	query := querylogical.Query{Source: querylogical.SourceGQL, AccessMode: querylogical.AccessModeReadOnly, Start: querylogical.NodePattern{Alias: "n"}, Search: &querylogical.DirectSearch{TargetAlias: "n", Kind: querylogical.SearchKindProfile, ProfileID: "profile-1", ProfileVersionID: "version-1", ProfileStructuralFingerprint: "fingerprint-1", ProfileParameters: map[string]string{"query": "input"}, ProfileExecutionLimits: querylogical.ProfileExecutionLimits{MaximumRetrievalPaths: 2, MaximumCandidates: 10, MaximumNodesLoaded: 10, MaximumRetainedMemoryBytes: 1 << 20}, HitAlias: "hit"}, Returns: []querylogical.Projection{{Kind: querylogical.ProjectionNode, Alias: "n"}, {Kind: querylogical.ProjectionScore, SearchAlias: "hit", OutputName: "score"}}, Page: querylogical.PageSpec{Size: 10}}
+	tx := sessionmodel.GraphTransaction{ID: "tx-profile", PrincipalID: "principal", AuthSessionID: "auth", SpaceID: uuid.NewString(), DomainID: domainID.String(), Mode: sessionmodel.TransactionModeReadOnly, State: sessionmodel.TransactionStateActive, BaseRevision: 7}
+	planning := queryengine.PlanningContext{Transaction: tx, Domain: queryengine.DomainPolicy{ExplicitSearchable: true}, Parameters: map[string]querylogical.Value{"input": {Kind: querylogical.ValueString, String: "private"}}}
+	prepared, err := engine.Prepare(context.Background(), planning, querylogical.ReadStatement(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Physical.Family != queryphysical.FamilyProfileRetrieval {
+		t.Fatalf("family=%q", prepared.Physical.Family)
+	}
+	result, err := engine.Execute(context.Background(), queryengine.ExecutionContext{Transaction: tx}, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.profileCalls != 1 || reader.profileRequest.ProfileVersionID != "version-1" || reader.profileRequest.Parameters["query"].String != "private" {
+		t.Fatalf("request=%+v calls=%d", reader.profileRequest, reader.profileCalls)
+	}
+	if len(result.Rows) != 1 || result.Rows[0].Fields["score"].Score == nil || *result.Rows[0].Fields["score"].Score != 0.75 {
+		t.Fatalf("rows=%+v", result.Rows)
+	}
+}
+
 func TestEngineExecutesDirectLexicalRetrievalWithTypedValues(t *testing.T) {
 	nodeID := uuid.New()
 	domainID := uuid.New()

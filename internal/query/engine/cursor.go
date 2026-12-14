@@ -77,7 +77,7 @@ func decodeIndexedCursor(prepared PreparedQuery) (indexedCursor, error) {
 		}
 		return cursor, nil
 	}
-	if prepared.Physical.Family == queryphysical.FamilyLexicalRetrieval || prepared.Physical.Family == queryphysical.FamilyVectorRetrieval {
+	if prepared.Physical.Family == queryphysical.FamilyLexicalRetrieval || prepared.Physical.Family == queryphysical.FamilyVectorRetrieval || prepared.Physical.Family == queryphysical.FamilyProfileRetrieval {
 		return indexedCursor{}, staleCursor("retrieval cursor requires retained continuation state", nil)
 	}
 	if prepared.readViewIdentity != "" && prepared.readViewIdentity != "0" {
@@ -161,7 +161,7 @@ func validateIndexedCursor(prepared PreparedQuery, cursor indexedCursor) error {
 	if prepared.Physical.Family != queryphysical.FamilySemantic && cursor.SemanticIdentity != "" {
 		return staleCursor("cursor contains incompatible semantic continuation state", nil)
 	}
-	retrievalFamily := prepared.Physical.Family == queryphysical.FamilyLexicalRetrieval || prepared.Physical.Family == queryphysical.FamilyVectorRetrieval
+	retrievalFamily := prepared.Physical.Family == queryphysical.FamilyLexicalRetrieval || prepared.Physical.Family == queryphysical.FamilyVectorRetrieval || prepared.Physical.Family == queryphysical.FamilyProfileRetrieval
 	if !retrievalFamily && cursor.RetrievalStateID != "" {
 		return staleCursor("cursor contains incompatible retrieval continuation state", nil)
 	}

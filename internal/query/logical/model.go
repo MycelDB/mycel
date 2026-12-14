@@ -347,6 +347,7 @@ type SearchKind string
 const (
 	SearchKindLexical SearchKind = "lexical"
 	SearchKindVector  SearchKind = "vector"
+	SearchKindProfile SearchKind = "profile"
 )
 
 type SearchInputKind string
@@ -358,18 +359,47 @@ const (
 
 // DirectSearch is one immutable-resource retrieval path in a read statement.
 // Query values remain in PlanningContext.Parameters and are referenced by name.
+type ProfileExecutionLimits struct {
+	MaximumRetrievalPaths      uint64 `json:"maximum_retrieval_paths,omitempty"`
+	MaximumTermExpansions      uint64 `json:"maximum_term_expansions,omitempty"`
+	MaximumIndexEntries        uint64 `json:"maximum_index_entries,omitempty"`
+	MaximumCandidates          uint64 `json:"maximum_candidates,omitempty"`
+	MaximumVectorsScored       uint64 `json:"maximum_vectors_scored,omitempty"`
+	MaximumGraphStartNodes     uint64 `json:"maximum_graph_start_nodes,omitempty"`
+	MaximumNodesLoaded         uint64 `json:"maximum_nodes_loaded,omitempty"`
+	MaximumEdgesLoaded         uint64 `json:"maximum_edges_loaded,omitempty"`
+	MaximumAdjacencyCalls      uint64 `json:"maximum_adjacency_calls,omitempty"`
+	MaximumIntermediateRows    uint64 `json:"maximum_intermediate_rows,omitempty"`
+	MaximumOutputRows          uint64 `json:"maximum_output_rows,omitempty"`
+	MaximumRetainedMemoryBytes uint64 `json:"maximum_retained_memory_bytes,omitempty"`
+	MaximumTraversalDepth      uint32 `json:"maximum_traversal_depth,omitempty"`
+}
+
+type ProfilePlanOperator struct {
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	InputIDs []string `json:"input_ids,omitempty"`
+}
+
 type DirectSearch struct {
-	TargetAlias                 string          `json:"target_alias"`
-	Kind                        SearchKind      `json:"kind"`
-	IndexID                     string          `json:"index_id"`
-	IndexVersionID              string          `json:"index_version_id,omitempty"`
-	IndexStructuralFingerprint  string          `json:"index_structural_fingerprint,omitempty"`
-	SecurityPopulationVersionID string          `json:"security_population_version_id,omitempty"`
-	MembershipPolicyFingerprint string          `json:"membership_policy_fingerprint,omitempty"`
-	InputKind                   SearchInputKind `json:"input_kind"`
-	QueryParameter              string          `json:"query_parameter"`
-	TopParameter                string          `json:"top_parameter,omitempty"`
-	HitAlias                    string          `json:"hit_alias"`
+	TargetAlias                   string                 `json:"target_alias"`
+	Kind                          SearchKind             `json:"kind"`
+	IndexID                       string                 `json:"index_id"`
+	IndexVersionID                string                 `json:"index_version_id,omitempty"`
+	IndexStructuralFingerprint    string                 `json:"index_structural_fingerprint,omitempty"`
+	SecurityPopulationVersionID   string                 `json:"security_population_version_id,omitempty"`
+	MembershipPolicyFingerprint   string                 `json:"membership_policy_fingerprint,omitempty"`
+	InputKind                     SearchInputKind        `json:"input_kind"`
+	QueryParameter                string                 `json:"query_parameter"`
+	TopParameter                  string                 `json:"top_parameter,omitempty"`
+	HitAlias                      string                 `json:"hit_alias"`
+	ProfileID                     string                 `json:"profile_id,omitempty"`
+	ProfileVersionID              string                 `json:"profile_version_id,omitempty"`
+	ProfileStructuralFingerprint  string                 `json:"profile_structural_fingerprint,omitempty"`
+	ProfileParameters             map[string]string      `json:"profile_parameters,omitempty"`
+	ProfileDependencyFingerprints []string               `json:"profile_dependency_fingerprints,omitempty"`
+	ProfileExecutionLimits        ProfileExecutionLimits `json:"profile_execution_limits,omitempty"`
+	ProfilePlanOperators          []ProfilePlanOperator  `json:"profile_plan_operators,omitempty"`
 }
 
 type AggregateFunction string

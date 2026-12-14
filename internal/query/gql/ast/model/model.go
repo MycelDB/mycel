@@ -43,6 +43,7 @@ type SearchKind string
 const (
 	SearchLexical SearchKind = "lexical"
 	SearchVector  SearchKind = "vector"
+	SearchProfile SearchKind = "profile"
 )
 
 type SearchInputKind string
@@ -55,14 +56,17 @@ const (
 // SearchClause is one direct structural retrieval path. Resource identities are
 // literals; query and TOP inputs retain parameter names without values.
 type SearchClause struct {
-	TargetAlias    string
-	Kind           SearchKind
-	IndexID        string
-	IndexVersionID string
-	InputKind      SearchInputKind
-	QueryParameter string
-	TopParameter   string
-	HitAlias       string
+	TargetAlias       string
+	Kind              SearchKind
+	IndexID           string
+	IndexVersionID    string
+	InputKind         SearchInputKind
+	QueryParameter    string
+	TopParameter      string
+	HitAlias          string
+	ProfileID         string
+	ProfileVersionID  string
+	ProfileParameters map[string]string
 }
 
 // MatchCreateStatement represents MATCH ..., ... CREATE relationship.

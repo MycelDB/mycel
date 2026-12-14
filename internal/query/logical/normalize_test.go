@@ -139,6 +139,20 @@ func TestFromGQLPlanPreservesDirectSearchAndNamespacedPredicates(t *testing.T) {
 	}
 }
 
+func TestFromGQLPlanPreservesProfileSearchBindings(t *testing.T) {
+	plan, err := gql.CompileWithParams("MATCH (n:Note) SEARCH n USING PROFILE 'hybrid-notes' VERSION 'v1' PARAMETERS {query: $query, locale: $locale} AS hit RETURN n, SCORE(hit) AS score", map[string]any{"query": "private", "locale": "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query, ok := FromGQLPlan(plan)
+	if !ok || query.Search == nil {
+		t.Fatalf("query=%+v ok=%v", query, ok)
+	}
+	if query.Search.Kind != SearchKindProfile || query.Search.ProfileID != "hybrid-notes" || query.Search.ProfileVersionID != "v1" || query.Search.ProfileParameters["query"] != "query" || query.Search.ProfileParameters["locale"] != "locale" {
+		t.Fatalf("search=%+v", query.Search)
+	}
+}
+
 func TestFromGQLPlanPreservesNamespacedComparisonsAndRanges(t *testing.T) {
 	plan, err := gql.Compile("MATCH (n:Note {score: 10}) WHERE n.payload.score = 10 AND n.meta.rank < 5 AND n.payload.weight BETWEEN 1 AND 3 AND n.meta.level BETWEEN 2 AND 4 RETURN n")
 	if err != nil {

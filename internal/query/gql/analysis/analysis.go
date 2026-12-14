@@ -4,6 +4,7 @@ package analysis
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/myceldb/mycel/internal/query/gql/ast/model"
 	queryparameter "github.com/myceldb/mycel/internal/query/parameter"
@@ -599,6 +600,23 @@ func analyzeSearchClause(search model.SearchClause, defined map[string]struct{},
 	}
 	if _, exists := defined[search.HitAlias]; exists {
 		return fmt.Errorf("search alias %q conflicts with a graph variable", search.HitAlias)
+	}
+	if search.Kind == model.SearchProfile {
+		if search.ProfileID == "" {
+			return fmt.Errorf("search profile id is required")
+		}
+		if len(search.ProfileParameters) == 0 {
+			return fmt.Errorf("search profile parameters are required")
+		}
+		for name, parameter := range search.ProfileParameters {
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(parameter) == "" {
+				return fmt.Errorf("search profile parameter binding is invalid")
+			}
+			if _, ok := params[parameter]; !ok {
+				return fmt.Errorf("missing parameter %q", parameter)
+			}
+		}
+		return nil
 	}
 	if search.IndexID == "" {
 		return fmt.Errorf("search index id is required")

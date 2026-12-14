@@ -127,6 +127,12 @@
     {
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
+      "to": "internal/graph/query",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
       "to": "internal/graph/service",
       "toZone": "graph"
     },

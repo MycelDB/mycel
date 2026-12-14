@@ -42,6 +42,7 @@ func TestTransactionLocalRetrievalRejectedBeforeQueryEngineEffects(t *testing.T)
 	queries := []string{
 		"MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score",
 		"MATCH (n:Note) SEARCH n USING VECTOR INDEX 'note-vectors' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score",
+		"MATCH (n:Note) SEARCH n USING PROFILE 'profile-1' PARAMETERS {query: $query} AS hit RETURN n, SCORE(hit) AS score",
 	}
 	params := map[string]*clientv1.QueryParameterValue{
 		"query": {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewStringValue("needle")}},
@@ -72,15 +73,17 @@ func TestTransactionLocalRetrievalExplainIsSideEffectFree(t *testing.T) {
 	queryEngine := &countingQueryFacade{}
 	service := NewQueryService(fixture.sessions, fixture.spaces).WithQueryEngine(queryEngine)
 	txID := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE)
-	query := "MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score"
+	queries := []string{"MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score", "MATCH (n:Note) SEARCH n USING PROFILE 'profile-1' PARAMETERS {query: $query} AS hit RETURN n, SCORE(hit) AS score"}
 	params := map[string]*clientv1.QueryParameterValue{
 		"query": {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewStringValue("needle")}},
 		"top":   {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewNumberValue(10)}},
 	}
-	if _, err := service.ExplainGQL(fixture.ctx, &clientv1.ExplainGQLRequest{TransactionId: txID, Query: query, Params: params}); err != nil {
-		t.Fatalf("ExplainGQL() error = %v", err)
+	for _, query := range queries {
+		if _, err := service.ExplainGQL(fixture.ctx, &clientv1.ExplainGQLRequest{TransactionId: txID, Query: query, Params: params}); err != nil {
+			t.Fatalf("ExplainGQL() error = %v", err)
+		}
 	}
-	if queryEngine.explainCalls != 1 || queryEngine.prepareCalls != 0 || queryEngine.executeCalls != 0 {
+	if queryEngine.explainCalls != len(queries) || queryEngine.prepareCalls != 0 || queryEngine.executeCalls != 0 {
 		t.Fatalf("explain effects: prepare=%d execute=%d explain=%d", queryEngine.prepareCalls, queryEngine.executeCalls, queryEngine.explainCalls)
 	}
 }

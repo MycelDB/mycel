@@ -52,47 +52,66 @@ func (e *Engine) retrievalSource(ctx context.Context, execution ExecutionContext
 		}
 		return queryexecution.NewSliceSource(state.Rows, tracker.Limits().BatchSize, nil), nil
 	}
-	query, ok := prepared.Planning.Parameters[access.QueryParameter]
-	if !ok {
-		return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", fmt.Sprintf("missing parameter %q", access.QueryParameter), nil)
-	}
-	limit, err := directRetrievalLimit(access.TopParameter, prepared.Planning.Parameters)
-	if err != nil {
-		return nil, err
-	}
-	request := RetrievalRequest{
-		Transaction: execution.Transaction, IndexID: access.IndexID, IndexVersionID: access.IndexVersionID, Limit: limit,
-		MaximumTermExpansions: uint64(tracker.Limits().MaxTermExpansions),
-		MaximumCandidates:     uint64(tracker.Limits().MaxCandidates), MaximumIndexEntries: uint64(tracker.Limits().MaxIndexEntries),
-		MaximumVectorsScored: uint64(tracker.Limits().MaxVectorsScored), MaximumVectorBytes: uint64(tracker.Limits().MaxAuthoritativeVectorBytes),
-		MaximumRetainedMemory: uint64(tracker.Limits().MaxMemoryBytes),
-	}
-	switch prepared.Physical.Family {
-	case queryphysical.FamilyLexicalRetrieval:
-		request.Kind, request.InputKind = RetrievalKindLexical, RetrievalInputText
-		if query.Kind != querylogical.ValueString {
-			return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", "lexical SEARCH requires a text parameter", nil)
+	var batch RetrievalBatch
+	var err error
+	if prepared.Physical.Family == queryphysical.FamilyProfileRetrieval {
+		reader, ok := e.ports.Retrievals.(ProfileRetrievalReader)
+		if !ok {
+			return nil, querylogical.NewError(querylogical.ErrorUnavailableAccessPath, "execute profile retrieval", "search profile execution is unavailable", nil)
 		}
-		request.QueryText = query.String
-	case queryphysical.FamilyVectorRetrieval:
-		request.Kind = RetrievalKindVector
-		switch query.Kind {
-		case querylogical.ValueString:
-			request.InputKind, request.QueryText = RetrievalInputText, query.String
-		case querylogical.ValueTypedVector:
-			if query.TypedVector == nil {
-				return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", "typed vector parameter is missing", nil)
+		parameters := make(map[string]querylogical.Value, len(access.ProfileParameters))
+		for name, source := range access.ProfileParameters {
+			value, exists := prepared.Planning.Parameters[source]
+			if !exists {
+				return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute profile retrieval", fmt.Sprintf("missing parameter %q", source), nil)
 			}
-			request.InputKind = RetrievalInputVector
-			request.EmbeddingTypeID = query.TypedVector.EmbeddingTypeID
-			request.VectorFloat32LE = append([]byte(nil), query.TypedVector.Float32LE...)
-		default:
-			return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", "vector SEARCH requires text or typed-vector input", nil)
+			parameters[name] = value
 		}
-	default:
-		return nil, querylogical.NewError(querylogical.ErrorInternal, "execute retrieval", "physical retrieval family is unsupported", nil)
+		limits := tracker.Limits()
+		batch, err = reader.ExecuteProfile(ctx, ProfileRetrievalRequest{Transaction: execution.Transaction, ProfileID: access.ProfileID, ProfileVersionID: access.ProfileVersionID, Parameters: parameters, PageSize: 500, MaximumRetrievalPaths: uint64(limits.MaxRetrievalPaths), MaximumTermExpansions: uint64(limits.MaxTermExpansions), MaximumCandidates: uint64(limits.MaxCandidates), MaximumIndexEntries: uint64(limits.MaxIndexEntries), MaximumVectorsScored: uint64(limits.MaxVectorsScored), MaximumGraphStartNodes: uint64(limits.MaxStartNodes), MaximumNodesLoaded: uint64(limits.MaxNodesLoaded), MaximumEdgesLoaded: uint64(limits.MaxEdgesLoaded), MaximumAdjacencyCalls: uint64(limits.MaxAdjacencyCalls), MaximumIntermediateRows: uint64(limits.MaxIntermediateRows), MaximumOutputRows: access.ProfileExecutionLimits.MaximumOutputRows, MaximumRetainedMemory: uint64(limits.MaxMemoryBytes), MaximumTraversalDepth: access.ProfileExecutionLimits.MaximumTraversalDepth})
+	} else {
+		query, ok := prepared.Planning.Parameters[access.QueryParameter]
+		if !ok {
+			return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", fmt.Sprintf("missing parameter %q", access.QueryParameter), nil)
+		}
+		limit, limitErr := directRetrievalLimit(access.TopParameter, prepared.Planning.Parameters)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		request := RetrievalRequest{
+			Transaction: execution.Transaction, IndexID: access.IndexID, IndexVersionID: access.IndexVersionID, Limit: limit,
+			MaximumTermExpansions: uint64(tracker.Limits().MaxTermExpansions),
+			MaximumCandidates:     uint64(tracker.Limits().MaxCandidates), MaximumIndexEntries: uint64(tracker.Limits().MaxIndexEntries),
+			MaximumVectorsScored: uint64(tracker.Limits().MaxVectorsScored), MaximumVectorBytes: uint64(tracker.Limits().MaxAuthoritativeVectorBytes),
+			MaximumRetainedMemory: uint64(tracker.Limits().MaxMemoryBytes),
+		}
+		switch prepared.Physical.Family {
+		case queryphysical.FamilyLexicalRetrieval:
+			request.Kind, request.InputKind = RetrievalKindLexical, RetrievalInputText
+			if query.Kind != querylogical.ValueString {
+				return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", "lexical SEARCH requires a text parameter", nil)
+			}
+			request.QueryText = query.String
+		case queryphysical.FamilyVectorRetrieval:
+			request.Kind = RetrievalKindVector
+			switch query.Kind {
+			case querylogical.ValueString:
+				request.InputKind, request.QueryText = RetrievalInputText, query.String
+			case querylogical.ValueTypedVector:
+				if query.TypedVector == nil {
+					return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", "typed vector parameter is missing", nil)
+				}
+				request.InputKind = RetrievalInputVector
+				request.EmbeddingTypeID = query.TypedVector.EmbeddingTypeID
+				request.VectorFloat32LE = append([]byte(nil), query.TypedVector.Float32LE...)
+			default:
+				return nil, querylogical.NewError(querylogical.ErrorInvalidQuery, "execute retrieval", "vector SEARCH requires text or typed-vector input", nil)
+			}
+		default:
+			return nil, querylogical.NewError(querylogical.ErrorInternal, "execute retrieval", "physical retrieval family is unsupported", nil)
+		}
+		batch, err = e.ports.Retrievals.ExecuteRetrieval(ctx, request)
 	}
-	batch, err := e.ports.Retrievals.ExecuteRetrieval(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -202,11 +221,20 @@ func chargeRetrievalWork(tracker *queryexecution.Tracker, work RetrievalWork) er
 	if err := tracker.ScoreVectors(int64(work.VectorsScored)); err != nil {
 		return err
 	}
+	if err := tracker.LoadNodes(int64(work.GraphEntitiesExamined)); err != nil {
+		return err
+	}
+	if err := tracker.LoadEdges(int64(work.GraphEdgesExamined)); err != nil {
+		return err
+	}
+	if err := tracker.ProduceIntermediate(int64(work.ProjectedCandidates + work.FusedCandidates)); err != nil {
+		return err
+	}
 	return tracker.ReadAuthoritativeVectorBytes(int64(work.AuthoritativeVectorBytes))
 }
 
 func logicalRetrievalEvidence(value RetrievalEvidence) querylogical.RetrievalEvidence {
-	out := querylogical.RetrievalEvidence{PathID: value.PathID, Kind: string(value.Kind)}
+	out := querylogical.RetrievalEvidence{PathID: value.PathID, Kind: string(value.Kind), ProfileID: value.ProfileID, ProfileVersionID: value.ProfileVersionID}
 	if value.Vector != nil {
 		out.Vector = &querylogical.VectorRetrievalEvidence{
 			EmbeddingID: value.Vector.EmbeddingID, EmbeddingSetID: value.Vector.EmbeddingSetID,
@@ -216,11 +244,30 @@ func logicalRetrievalEvidence(value RetrievalEvidence) querylogical.RetrievalEvi
 		}
 	}
 	if value.Lexical != nil {
-		out.Lexical = &querylogical.LexicalRetrievalEvidence{
-			DocumentID: value.Lexical.DocumentID, ProjectionID: value.Lexical.ProjectionID,
-			IndexID: value.Lexical.IndexID, IndexVersionID: value.Lexical.IndexVersionID, IndexGenerationID: value.Lexical.IndexGenerationID,
-			RankingAlgorithm: value.Lexical.RankingAlgorithm, MatchedLexicalFieldIDs: append([]string(nil), value.Lexical.MatchedLexicalFieldIDs...),
+		out.Lexical = logicalLexicalEvidence(value.Lexical)
+	}
+	for _, path := range value.Paths {
+		mapped := querylogical.ProfileResultPathEvidence{PathID: path.PathID, OriginalRank: path.OriginalRank, RawScore: path.RawScore, ReciprocalRankContribution: path.ReciprocalRankContribution, SourceEntityKind: path.SourceEntityKind, SourceEntityID: path.SourceEntityID, Degraded: path.Degraded, Vector: logicalVectorEvidence(path.Vector), Lexical: logicalLexicalEvidence(path.Lexical)}
+		for _, graph := range path.Graph {
+			mapped.Graph = append(mapped.Graph, querylogical.ProfileGraphEvidence{TraversalID: graph.TraversalID, Role: graph.Role, EdgeTypeID: graph.EdgeTypeID, Depth: graph.Depth})
 		}
+		out.Paths = append(out.Paths, mapped)
+	}
+	if value.Fusion != nil {
+		out.Fusion = &querylogical.ProfileFusionEvidence{Algorithm: value.Fusion.Algorithm, ReciprocalRankConstant: value.Fusion.ReciprocalRankConstant, ContributingPathIDs: append([]string(nil), value.Fusion.ContributingPathIDs...)}
 	}
 	return out
+}
+
+func logicalVectorEvidence(value *VectorRetrievalEvidence) *querylogical.VectorRetrievalEvidence {
+	if value == nil {
+		return nil
+	}
+	return &querylogical.VectorRetrievalEvidence{EmbeddingID: value.EmbeddingID, EmbeddingSetID: value.EmbeddingSetID, EmbeddingDefinitionVersionID: value.EmbeddingDefinitionVersionID, IndexID: value.IndexID, IndexVersionID: value.IndexVersionID, IndexGenerationID: value.IndexGenerationID, Metric: value.Metric, RawMetricValue: value.RawMetricValue, RawMetricOrientation: value.RawMetricOrientation}
+}
+func logicalLexicalEvidence(value *LexicalRetrievalEvidence) *querylogical.LexicalRetrievalEvidence {
+	if value == nil {
+		return nil
+	}
+	return &querylogical.LexicalRetrievalEvidence{DocumentID: value.DocumentID, ProjectionID: value.ProjectionID, IndexID: value.IndexID, IndexVersionID: value.IndexVersionID, IndexGenerationID: value.IndexGenerationID, RankingAlgorithm: value.RankingAlgorithm, MatchedLexicalFieldIDs: append([]string(nil), value.MatchedLexicalFieldIDs...)}
 }

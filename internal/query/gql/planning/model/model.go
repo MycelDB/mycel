@@ -52,14 +52,17 @@ type QueryNodesOperation struct {
 // SearchSpec retains structural resource identities and parameter names while
 // excluding request values from the planned template.
 type SearchSpec struct {
-	TargetAlias    string
-	Kind           string
-	IndexID        string
-	IndexVersionID string
-	InputKind      string
-	QueryParameter string
-	TopParameter   string
-	HitAlias       string
+	TargetAlias       string
+	Kind              string
+	IndexID           string
+	IndexVersionID    string
+	InputKind         string
+	QueryParameter    string
+	TopParameter      string
+	HitAlias          string
+	ProfileID         string
+	ProfileVersionID  string
+	ProfileParameters map[string]string
 }
 
 func (QueryNodesOperation) operation() {}

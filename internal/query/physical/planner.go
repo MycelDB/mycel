@@ -126,8 +126,17 @@ func (p planner) planDirectSearch(query querylogical.Query) (Plan, bool, error) 
 		if search.InputKind != querylogical.SearchInputText && search.InputKind != querylogical.SearchInputVector {
 			return Plan{}, true, p.invalid("vector SEARCH requires text or typed-vector input")
 		}
+	case querylogical.SearchKindProfile:
+		family, accessKind, name = FamilyProfileRetrieval, AccessProfileRetrieval, "ProfileRetrieval"
+		if strings.TrimSpace(search.ProfileID) == "" {
+			return Plan{}, true, p.invalid("profile SEARCH requires a profile id")
+		}
 	default:
 		return Plan{}, true, p.invalid("unsupported SEARCH kind %q", search.Kind)
+	}
+	indexes := []IndexUse{{Name: search.IndexID}}
+	if family == FamilyProfileRetrieval {
+		indexes = nil
 	}
 	return Plan{
 		Name: name, Family: family,
@@ -138,9 +147,10 @@ func (p planner) planDirectSearch(query querylogical.Query) (Plan, bool, error) 
 				IndexStructuralFingerprint: search.IndexStructuralFingerprint, SecurityPopulationVersionID: search.SecurityPopulationVersionID,
 				MembershipPolicyFingerprint: search.MembershipPolicyFingerprint,
 				InputKind:                   search.InputKind, QueryParameter: search.QueryParameter, TopParameter: search.TopParameter, HitAlias: search.HitAlias,
+				ProfileID: search.ProfileID, ProfileVersionID: search.ProfileVersionID, ProfileStructuralFingerprint: search.ProfileStructuralFingerprint, ProfileParameters: search.ProfileParameters, ProfileDependencyFingerprints: append([]string(nil), search.ProfileDependencyFingerprints...), ProfileExecutionLimits: search.ProfileExecutionLimits, ProfilePlanOperators: append([]querylogical.ProfilePlanOperator(nil), search.ProfilePlanOperators...),
 			},
 		},
-		Indexes: []IndexUse{{Name: search.IndexID}}, ResidualPredicate: query.Predicate,
+		Indexes: indexes, ResidualPredicate: query.Predicate,
 		Ordering: OrderingGuarantee{Stable: true, Source: "retrieval_rank"}, Cursor: nativeCursor("retrieval_rank"),
 		Limits: p.resourceLimits(query, family),
 	}, true, nil
@@ -610,7 +620,7 @@ func mutationOperator(kind querylogical.MutationKind) (string, OperatorKind, err
 
 func nativeReadFamily(family Family) bool {
 	switch family {
-	case FamilyNodeIDLookup, FamilyLabelIndex, FamilyTagIndex, FamilyIndexedPath, FamilyIndexedAdjacency, FamilyIndexedEquality, FamilySemantic, FamilyLexicalRetrieval, FamilyVectorRetrieval, FamilyIndexedPredicate, FamilyIndexedOrder, FamilyIndexedSubtree, FamilyBoundedFullScan:
+	case FamilyNodeIDLookup, FamilyLabelIndex, FamilyTagIndex, FamilyIndexedPath, FamilyIndexedAdjacency, FamilyIndexedEquality, FamilySemantic, FamilyLexicalRetrieval, FamilyVectorRetrieval, FamilyProfileRetrieval, FamilyIndexedPredicate, FamilyIndexedOrder, FamilyIndexedSubtree, FamilyBoundedFullScan:
 		return true
 	default:
 		return false
@@ -640,6 +650,8 @@ func operatorPipeline(plan Plan, query querylogical.Query) Operator {
 		accessKind = OperatorLexicalAccess
 	case FamilyVectorRetrieval:
 		accessKind = OperatorVectorExactSearch
+	case FamilyProfileRetrieval:
+		return shapingPipeline(profileOperatorPipeline(plan), plan, query)
 	case FamilyIndexedSubtree:
 		rootScan := Operator{Kind: OperatorOrderedIndex, Name: "OrderedNodePropertyIndexScan"}
 		access := Operator{Kind: OperatorSubtree, Name: plan.Name, Inputs: []Operator{rootScan}}
@@ -660,6 +672,18 @@ func operatorPipeline(plan Plan, query querylogical.Query) Operator {
 		return shapingPipeline(access, plan, query)
 	}
 	return shapingPipeline(Operator{Kind: accessKind, Name: plan.Name}, plan, query)
+}
+
+func profileOperatorPipeline(plan Plan) Operator {
+	operators := plan.Access.Retrieval.ProfilePlanOperators
+	if len(operators) == 0 {
+		return Operator{Kind: OperatorProfileAccess, Name: plan.Name}
+	}
+	current := Operator{Kind: OperatorKind("profile_" + operators[len(operators)-1].Kind), Name: operators[len(operators)-1].ID}
+	for index := len(operators) - 2; index >= 0; index-- {
+		current = Operator{Kind: OperatorKind("profile_" + operators[index].Kind), Name: operators[index].ID, Inputs: []Operator{current}}
+	}
+	return current
 }
 
 func structuredEdgeRowTraversal(query querylogical.Query) bool {
@@ -872,6 +896,19 @@ func (p planner) resourceLimits(query querylogical.Query, family Family) Resourc
 		if family == FamilyVectorRetrieval {
 			limits.MaxVectorsScored = 100_000
 		}
+	case FamilyProfileRetrieval:
+		profile := query.Search.ProfileExecutionLimits
+		limits.MaxRetrievalPaths = positiveLimit(profile.MaximumRetrievalPaths, 32)
+		limits.MaxTermExpansions = positiveLimit(profile.MaximumTermExpansions, defaultMaxTermExpansions)
+		limits.MaxCandidates = positiveLimit(profile.MaximumCandidates, defaultMaxCandidates)
+		limits.MaxNodesLoaded = positiveLimit(profile.MaximumNodesLoaded, defaultMaxNodesLoaded)
+		limits.MaxEdgesLoaded = positiveLimit(profile.MaximumEdgesLoaded, defaultMaxEdgesLoaded)
+		limits.MaxIndexEntries = positiveLimit(profile.MaximumIndexEntries, defaultMaxIndexEntries)
+		limits.MaxStartNodes = positiveLimit(profile.MaximumGraphStartNodes, defaultPathMaxStartNodes)
+		limits.MaxAdjacencyCalls = positiveLimit(profile.MaximumAdjacencyCalls, defaultMaxAdjacencyCalls)
+		limits.MaxVectorsScored = positiveLimit(profile.MaximumVectorsScored, 100_000)
+		limits.MaxIntermediateRows = positiveLimit(profile.MaximumIntermediateRows, 50_000)
+		limits.MaxMemoryBytes = positiveLimit(profile.MaximumRetainedMemoryBytes, 64<<20)
 	case FamilyBoundedFullScan:
 		limits.MaxNodesLoaded, limits.MaxEdgesLoaded = graphLimits(query)
 		if len(query.Steps) > 0 {
@@ -886,6 +923,13 @@ func (p planner) resourceLimits(query querylogical.Query, family Family) Resourc
 		limits.MaxAdjacencyCalls = defaultMaxAdjacencyCalls
 	}
 	return limits
+}
+
+func positiveLimit(value uint64, fallback int64) int64 {
+	if value == 0 || value > uint64(^uint64(0)>>1) {
+		return fallback
+	}
+	return int64(value)
 }
 
 func graphLimits(query querylogical.Query) (int64, int64) {

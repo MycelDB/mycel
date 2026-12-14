@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
+	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
+	querylogical "github.com/myceldb/mycel/internal/query/logical"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	lexicalparser "github.com/myceldb/mycel/internal/search/lexical/parser"
@@ -25,16 +29,17 @@ type queryRetrievalReader struct {
 	lexical   lexicalRetrievalExecutor
 	queries   defaultRetrievalQueryResolver
 	indexes   retrievalIndexCatalog
+	profiles  *RetrievalService
 }
 
 // NewQueryRetrievalReader adapts the qualified retrieval runtime to the query
 // engine's consumer-owned direct SEARCH port.
-func NewQueryRetrievalReader(retrieval exactRetrievalExecutor, queries retrievalQueryResolver, indexes retrievalIndexCatalog) queryengine.RetrievalReader {
+func NewQueryRetrievalReader(retrieval exactRetrievalExecutor, queries retrievalQueryResolver, indexes retrievalIndexCatalog, profiles *RetrievalService) queryengine.RetrievalReader {
 	resolvedQueries, ok := queries.(defaultRetrievalQueryResolver)
 	if retrieval == nil || !ok || indexes == nil {
 		return nil
 	}
-	reader := &queryRetrievalReader{retrieval: retrieval, queries: resolvedQueries, indexes: indexes}
+	reader := &queryRetrievalReader{retrieval: retrieval, queries: resolvedQueries, indexes: indexes, profiles: profiles}
 	reader.lexical, _ = retrieval.(lexicalRetrievalExecutor)
 	return reader
 }
@@ -58,6 +63,129 @@ func (r *queryRetrievalReader) ExecuteRetrieval(ctx context.Context, request que
 	default:
 		return queryengine.RetrievalBatch{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "execute query retrieval", "retrieval kind is unsupported", nil)
 	}
+}
+
+func (r *queryRetrievalReader) ExecuteProfile(ctx context.Context, request queryengine.ProfileRetrievalRequest) (queryengine.RetrievalBatch, error) {
+	if r == nil || r.profiles == nil {
+		return queryengine.RetrievalBatch{}, errors.New("query profile runtime is unavailable")
+	}
+	if request.Transaction.Mode != "read_only" {
+		return queryengine.RetrievalBatch{}, transactionLocalRetrievalError()
+	}
+	parameters := make(map[string]*clientv1.SearchProfileParameterValue, len(request.Parameters))
+	for name, value := range request.Parameters {
+		if value.Kind == querylogical.ValueTypedVector {
+			if value.TypedVector == nil {
+				return queryengine.RetrievalBatch{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "execute query profile", "typed vector parameter is missing", nil)
+			}
+			parameters[name] = &clientv1.SearchProfileParameterValue{Value: &clientv1.SearchProfileParameterValue_TypedVector{TypedVector: &clientv1.TypedQueryVector{EmbeddingTypeId: value.TypedVector.EmbeddingTypeID, VectorFloat32Le: append([]byte(nil), value.TypedVector.Float32LE...)}}}
+		} else {
+			parameters[name] = &clientv1.SearchProfileParameterValue{Value: &clientv1.SearchProfileParameterValue_ScalarOrStructured{ScalarOrStructured: protoNeutralValue(value)}}
+		}
+	}
+	limits := &commonv1.RetrievalExecutionLimits{MaximumRetrievalPaths: u64ptr(request.MaximumRetrievalPaths), MaximumTermExpansions: u64ptr(request.MaximumTermExpansions), MaximumPostingsOrIndexEntries: u64ptr(request.MaximumIndexEntries), MaximumCandidatesExamined: u64ptr(request.MaximumCandidates), MaximumVectorsScored: u64ptr(request.MaximumVectorsScored), MaximumGraphStartNodes: u64ptr(request.MaximumGraphStartNodes), MaximumNodesLoaded: u64ptr(request.MaximumNodesLoaded), MaximumEdgesLoaded: u64ptr(request.MaximumEdgesLoaded), MaximumAdjacencyCalls: u64ptr(request.MaximumAdjacencyCalls), MaximumIntermediateRows: u64ptr(request.MaximumIntermediateRows), MaximumOutputRows: u64ptr(request.MaximumOutputRows), MaximumRetainedMemoryBytes: u64ptr(request.MaximumRetainedMemory), MaximumTraversalDepth: u32ptr(request.MaximumTraversalDepth)}
+	profileRequest := &clientv1.ExecuteSearchProfileRequest{Scope: &commonv1.ResourceScope{SpaceId: request.Transaction.SpaceID, DomainId: request.Transaction.DomainID}, ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ReadOnlyTransactionId{ReadOnlyTransactionId: request.Transaction.ID}}, SearchProfileId: request.ProfileID, SearchProfileVersionId: request.ProfileVersionID, Parameters: parameters, RetrievalRequestId: "gql-profile-" + uuid.NewString(), PageSize: request.PageSize, ExecutionLimits: limits}
+	response, err := r.profiles.ExecuteSearchProfile(ctx, profileRequest)
+	if err != nil {
+		return queryengine.RetrievalBatch{}, err
+	}
+	var recheckToken []byte
+	if response.GetNextPage() != nil {
+		recheckToken = append([]byte(nil), response.GetNextPage().GetToken()...)
+	}
+	for pages := 0; response.GetNextPage() != nil && len(response.GetNextPage().GetToken()) != 0 && pages < 4096; pages++ {
+		if request.MaximumOutputRows != 0 && uint64(len(response.Results)) >= request.MaximumOutputRows {
+			break
+		}
+		profileRequest.PageToken = append(profileRequest.PageToken[:0], response.GetNextPage().GetToken()...)
+		profileRequest.Parameters = nil
+		profileRequest.ExecutionLimits = nil
+		next, nextErr := r.profiles.ExecuteSearchProfile(ctx, profileRequest)
+		if nextErr != nil {
+			return queryengine.RetrievalBatch{}, nextErr
+		}
+		response.Results = append(response.Results, next.GetResults()...)
+		response.NextPage = next.GetNextPage()
+	}
+	if response.GetNextPage() != nil && len(response.GetNextPage().GetToken()) != 0 && (request.MaximumOutputRows == 0 || uint64(len(response.Results)) < request.MaximumOutputRows) {
+		return queryengine.RetrievalBatch{}, retrievalmodel.NewError(retrievalmodel.ReasonQueryResourceLimitExceeded, "execute query profile", "profile continuation page limit was exceeded", nil)
+	}
+	batch := queryProfileRetrievalBatch(response)
+	batch.Recheck = func(recheckCtx context.Context) error {
+		if len(recheckToken) != 0 {
+			_, err := r.profiles.ExecuteSearchProfile(recheckCtx, &clientv1.ExecuteSearchProfileRequest{Scope: profileRequest.Scope, ReadContext: profileRequest.ReadContext, SearchProfileId: request.ProfileID, SearchProfileVersionId: request.ProfileVersionID, PageSize: 1, PageToken: recheckToken})
+			return err
+		}
+		_, err := r.profiles.resolveQuerySearchProfile(recheckCtx, request.Transaction, request.ProfileID, request.ProfileVersionID)
+		return err
+	}
+	return batch, nil
+}
+
+func u64ptr(value uint64) *uint64 {
+	if value == 0 {
+		return nil
+	}
+	return &value
+}
+func u32ptr(value uint32) *uint32 {
+	if value == 0 {
+		return nil
+	}
+	return &value
+}
+
+func queryProfileRetrievalBatch(response *clientv1.ExecuteSearchProfileResponse) queryengine.RetrievalBatch {
+	batch := queryengine.RetrievalBatch{Candidates: make([]queryengine.RetrievalCandidate, 0, len(response.GetResults()))}
+	for _, item := range response.GetResults() {
+		candidate := queryengine.RetrievalCandidate{EntityKind: strings.ToLower(strings.TrimPrefix(item.GetEntity().GetEntityKind().String(), "ENTITY_KIND_")), EntityID: item.GetEntity().GetEntityId(), Score: item.GetScore(), Rank: item.GetRank(), Evidence: queryengine.RetrievalEvidence{ProfileID: response.GetSearchProfileId(), ProfileVersionID: response.GetSearchProfileVersionId()}}
+		for _, path := range item.GetPathEvidence() {
+			candidate.Evidence.Paths = append(candidate.Evidence.Paths, queryProfilePathEvidence(path))
+		}
+		if len(item.GetPathEvidence()) != 0 {
+			path := item.GetPathEvidence()[0]
+			candidate.Evidence.PathID = path.GetPathId()
+			if path.GetVectorEvidence() != nil {
+				candidate.Evidence.Kind = queryengine.RetrievalKindVector
+				candidate.Evidence.Vector = queryVectorEvidence(path.GetVectorEvidence())
+			} else if path.GetLexicalEvidence() != nil {
+				candidate.Evidence.Kind = queryengine.RetrievalKindLexical
+				candidate.Evidence.Lexical = queryLexicalEvidence(path.GetLexicalEvidence())
+			}
+		}
+		if fusion := item.GetFusionEvidence(); fusion != nil {
+			candidate.Evidence.Fusion = &queryengine.ProfileFusionEvidence{Algorithm: strings.TrimPrefix(fusion.GetAlgorithm().String(), "COMPOSED_RETRIEVAL_FUSION_ALGORITHM_"), ReciprocalRankConstant: fusion.GetReciprocalRankConstant(), ContributingPathIDs: append([]string(nil), fusion.GetContributingPathIds()...)}
+		}
+		batch.Candidates = append(batch.Candidates, candidate)
+	}
+	stats := response.GetExecutionStatistics()
+	batch.Work = queryengine.RetrievalWork{RetrievalPaths: stats.GetRetrievalPathsExecuted(), CandidatesExamined: stats.GetCandidatesExamined(), IndexEntriesExamined: stats.GetPostingsDecoded(), VectorsScored: stats.GetVectorsScored(), AuthoritativeVectorBytes: stats.GetAuthoritativeVectorBytesRead(), RetainedMemoryBytes: stats.GetRetainedMemoryBytes(), GraphEntitiesExamined: stats.GetGraphEntitiesExamined(), GraphEdgesExamined: stats.GetGraphEdgesExamined(), ProjectedCandidates: stats.GetProjectedCandidates(), FusedCandidates: stats.GetFusedCandidates()}
+	return batch
+}
+
+func queryProfilePathEvidence(value *clientv1.RetrievalResultPathEvidence) queryengine.ProfileResultPathEvidence {
+	out := queryengine.ProfileResultPathEvidence{PathID: value.GetPathId(), OriginalRank: value.GetOriginalRank(), RawScore: value.GetRawScore(), ReciprocalRankContribution: value.GetReciprocalRankContribution(), Degraded: value.GetDegraded(), Vector: queryVectorEvidence(value.GetVectorEvidence()), Lexical: queryLexicalEvidence(value.GetLexicalEvidence())}
+	if source := value.GetSourceEntity(); source != nil {
+		out.SourceEntityKind = strings.ToLower(strings.TrimPrefix(source.GetEntityKind().String(), "ENTITY_KIND_"))
+		out.SourceEntityID = source.GetEntityId()
+	}
+	for _, graph := range value.GetGraphEvidence() {
+		out.Graph = append(out.Graph, queryengine.ProfileGraphEvidence{TraversalID: graph.GetTraversalId(), Role: strings.TrimPrefix(graph.GetRole().String(), "COMPOSED_RETRIEVAL_GRAPH_ROLE_"), EdgeTypeID: graph.GetEdgeTypeId(), Depth: graph.GetDepth()})
+	}
+	return out
+}
+
+func queryVectorEvidence(value *clientv1.VectorRetrievalEvidence) *queryengine.VectorRetrievalEvidence {
+	if value == nil {
+		return nil
+	}
+	return &queryengine.VectorRetrievalEvidence{EmbeddingID: value.GetEmbeddingId(), EmbeddingSetID: value.GetEmbeddingSetId(), EmbeddingDefinitionVersionID: value.GetEmbeddingDefinitionVersionId(), IndexID: value.GetIndexId(), IndexVersionID: value.GetIndexVersionId(), IndexGenerationID: value.GetIndexGenerationId(), Metric: strings.TrimPrefix(value.GetMetric().String(), "VECTOR_METRIC_"), RawMetricValue: value.GetRawMetricValue(), RawMetricOrientation: strings.TrimPrefix(value.GetRawMetricOrientation().String(), "METRIC_ORIENTATION_")}
+}
+func queryLexicalEvidence(value *clientv1.LexicalRetrievalEvidence) *queryengine.LexicalRetrievalEvidence {
+	if value == nil {
+		return nil
+	}
+	return &queryengine.LexicalRetrievalEvidence{DocumentID: value.GetLexicalDocumentId(), ProjectionID: value.GetProjectionId(), IndexID: value.GetIndexId(), IndexVersionID: value.GetIndexVersionId(), IndexGenerationID: value.GetIndexGenerationId(), RankingAlgorithm: strings.TrimPrefix(value.GetRankingAlgorithm().String(), "LEXICAL_RANKING_ALGORITHM_"), MatchedLexicalFieldIDs: append([]string(nil), value.GetMatchedLexicalFieldIds()...)}
 }
 
 func (r *queryRetrievalReader) executeLexical(ctx context.Context, scope indexservice.Scope, request queryengine.RetrievalRequest) (queryengine.RetrievalBatch, error) {

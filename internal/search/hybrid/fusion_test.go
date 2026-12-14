@@ -7,6 +7,30 @@ import (
 	"testing"
 )
 
+func TestFuseNamedArbitraryPathsAndStableTies(t *testing.T) {
+	results, err := FuseNamed([]NamedCandidate{
+		{EntityKey: "node:b", PathID: "lexical", RawScore: 7, Rank: 1},
+		{EntityKey: "node:a", PathID: "lexical", RawScore: 6, Rank: 1},
+		{EntityKey: "node:a", PathID: "semantic", RawScore: 0.8, Rank: 2},
+		{EntityKey: "node:a", PathID: "semantic", RawScore: 0.9, Rank: 3},
+	}, map[string]float64{"lexical": 2, "semantic": 1}, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].EntityKey != "node:a" {
+		t.Fatalf("results=%+v", results)
+	}
+	if len(results[0].Contributions) != 2 || results[0].Contributions[1].RawScore != 0.9 {
+		t.Fatalf("contributions=%+v", results[0].Contributions)
+	}
+	if results[1].EntityKey != "node:b" {
+		t.Fatalf("stable result=%+v", results[1])
+	}
+	if _, err := FuseNamed([]NamedCandidate{{EntityKey: "node:a", PathID: "x", Rank: 1}}, map[string]float64{"x": -1}, 60); err == nil {
+		t.Fatal("negative weight accepted")
+	}
+}
+
 func TestNormalizeWeightsDefaultsAndNormalizes(t *testing.T) {
 	defaults, err := NormalizeWeights(WeightOptions{})
 	if err != nil {

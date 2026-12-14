@@ -47,6 +47,7 @@ import (
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
+	profileservice "github.com/myceldb/mycel/internal/search/profile/service"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 	daemonsession "github.com/myceldb/mycel/internal/session/service"
 	daemonspace "github.com/myceldb/mycel/internal/space/service"
@@ -96,6 +97,7 @@ type Config struct {
 	EmbeddingManager         *embeddingservice.Module
 	DerivedDataManager       *derivedservice.Module
 	IndexManager             *indexservice.Module
+	SearchProfileManager     *profileservice.Module
 	IndexStorage             *indexstorage.Store
 	IndexWorker              *indexservice.BuildWorker
 	SchemaBackfillWorker     *schemaservice.SchemaBackfillWorker
@@ -287,6 +289,20 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		}
 		adminv1.RegisterAdminIndexServiceServer(grpcServer, indexAPI)
 	}
+	if cfg.SearchProfileManager != nil {
+		if !phase5DomainAuthorizationOK {
+			return nil, fmt.Errorf("search profile API authorization dependency is incomplete")
+		}
+		pageKey, deriveErr := cfg.TokenManager.DeriveKey("admin-search-profile-page-v1")
+		if deriveErr != nil {
+			return nil, fmt.Errorf("derive search profile page token key: %w", deriveErr)
+		}
+		profileAPI, constructErr := adminapi.NewAdminSearchProfileService(cfg.SearchProfileManager, phase5DomainAuthorizer, pageKey)
+		if constructErr != nil {
+			return nil, fmt.Errorf("construct admin search profile service: %w", constructErr)
+		}
+		adminv1.RegisterAdminSearchProfileServiceServer(grpcServer, profileAPI)
+	}
 	if cfg.IndexWorker != nil || cfg.SchemaBackfillWorker != nil || cfg.MaintenanceScheduler != nil {
 		maintenanceGraph, revisionOK := cfg.GraphManager.(retrievalMaintenanceGraph)
 		if cfg.IndexManager == nil || cfg.IndexStorage == nil || cfg.IndexWorker == nil || cfg.SchemaBackfillWorker == nil || cfg.MaintenanceScheduler == nil || !phase5DomainAuthorizationOK || !revisionOK {
@@ -354,16 +370,31 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		WithClientRequestRouter(clientRouter).
 		WithCommitOutcomeCallerValidator(commitOutcomeCallerValidator(cfg))
 	graphAPI := clientapi.NewGraphService(cfg.SessionManager, cfg.GraphManager, cfg.BlobManager).WithSpaceManager(cfg.SpaceManager).WithLogger(cfg.Logger).WithClientRequestRouter(clientRouter)
+	var retrievalAPI *clientapi.RetrievalService
+	if cfg.RetrievalManager != nil || cfg.QueryEmbeddingResolver != nil || cfg.RetrievalContinuations != nil {
+		if cfg.RetrievalManager == nil || cfg.QueryEmbeddingResolver == nil || cfg.RetrievalContinuations == nil || cfg.IndexManager == nil || !phase5DomainAuthorizationOK {
+			return nil, fmt.Errorf("phase 5 retrieval API dependencies are incomplete")
+		}
+		var constructErr error
+		retrievalAPI, constructErr = clientapi.NewRetrievalService(cfg.RetrievalManager, cfg.QueryEmbeddingResolver, cfg.RetrievalContinuations, cfg.IndexManager, phase5DomainAuthorizer, cfg.SessionManager)
+		if constructErr != nil {
+			return nil, fmt.Errorf("construct retrieval service: %w", constructErr)
+		}
+		retrievalAPI.WithComposedRetrieval(cfg.SchemaManager, cfg.GraphManager)
+		if cfg.SearchProfileManager != nil {
+			retrievalAPI.WithSearchProfiles(cfg.SearchProfileManager, cfg.GraphManager)
+		}
+	}
 	queryEngine := queryengine.New(queryengine.Ports{
 		Entities:           cfg.GraphManager,
 		Traversals:         cfg.GraphManager,
 		Indexes:            cfg.GraphManager,
 		Catalog:            cfg.SchemaManager,
 		SemanticCandidates: clientapi.NewQuerySemanticCandidateReader(cfg.SemanticManager),
-		Retrievals:         clientapi.NewQueryRetrievalReader(cfg.RetrievalManager, cfg.QueryEmbeddingResolver, cfg.IndexManager),
+		Retrievals:         clientapi.NewQueryRetrievalReader(cfg.RetrievalManager, cfg.QueryEmbeddingResolver, cfg.IndexManager, retrievalAPI),
 		Mutations:          cfg.GraphManager,
 	})
-	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithIndexManager(cfg.IndexManager).WithClientRequestRouter(clientRouter)
+	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithIndexManager(cfg.IndexManager).WithSearchProfiles(retrievalAPI).WithClientRequestRouter(clientRouter)
 	searchAPI := clientapi.NewSearchService(cfg.LexicalManager, cfg.SpaceManager, cfg.GraphManager).WithHybridRRFRankConstant(cfg.SearchConfig.HybridRRFK).WithSemanticManager(cfg.SemanticManager).WithClientRequestRouter(clientRouter)
 	if cfg.RetrievalManager != nil && cfg.LexicalCutover != nil {
 		searchAPI.WithNativeLexicalCutover(cfg.RetrievalManager, cfg.LexicalCutover)
@@ -414,14 +445,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		clientv1.RegisterEmbeddingServiceServer(grpcServer, embeddingAPI)
 		clientv1.RegisterDerivedDataServiceServer(grpcServer, clientapi.NewDerivedDataService(cfg.DerivedDataManager, embeddingAPI))
 	}
-	if cfg.RetrievalManager != nil || cfg.QueryEmbeddingResolver != nil || cfg.RetrievalContinuations != nil {
-		if cfg.RetrievalManager == nil || cfg.QueryEmbeddingResolver == nil || cfg.RetrievalContinuations == nil || cfg.IndexManager == nil || !phase5DomainAuthorizationOK {
-			return nil, fmt.Errorf("phase 5 retrieval API dependencies are incomplete")
-		}
-		retrievalAPI, constructErr := clientapi.NewRetrievalService(cfg.RetrievalManager, cfg.QueryEmbeddingResolver, cfg.RetrievalContinuations, cfg.IndexManager, phase5DomainAuthorizer, cfg.SessionManager)
-		if constructErr != nil {
-			return nil, fmt.Errorf("construct retrieval service: %w", constructErr)
-		}
+	if retrievalAPI != nil {
 		clientv1.RegisterRetrievalServiceServer(grpcServer, retrievalAPI)
 	}
 	semanticCursorKey, deriveErr := cfg.TokenManager.DeriveKey("direct-semantic-cursor-v1")

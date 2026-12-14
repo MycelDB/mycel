@@ -309,7 +309,7 @@ func buildMatchStatement(ctx generated.IMatchStatementContext) (model.Query, err
 
 func buildSearchClause(ctx generated.ISearchClauseContext) (model.SearchClause, error) {
 	searchCtx, ok := ctx.(*generated.SearchClauseContext)
-	if !ok || len(searchCtx.AllVariable()) != 2 || searchCtx.SearchKind() == nil || searchCtx.SearchInputKind() == nil || len(searchCtx.AllSTRING()) == 0 || len(searchCtx.AllPARAMETER()) == 0 {
+	if !ok || len(searchCtx.AllVariable()) != 2 || len(searchCtx.AllSTRING()) == 0 {
 		return model.SearchClause{}, fmt.Errorf("invalid search clause")
 	}
 	target, ok := searchCtx.Variable(0).(*generated.VariableContext)
@@ -320,7 +320,7 @@ func buildSearchClause(ctx generated.ISearchClauseContext) (model.SearchClause, 
 	if !ok || hit.IDENTIFIER() == nil {
 		return model.SearchClause{}, fmt.Errorf("invalid search alias")
 	}
-	indexID, err := unquoteString(searchCtx.STRING(0).GetText())
+	resourceID, err := unquoteString(searchCtx.STRING(0).GetText())
 	if err != nil {
 		return model.SearchClause{}, fmt.Errorf("invalid search index: %w", err)
 	}
@@ -334,6 +334,27 @@ func buildSearchClause(ctx generated.ISearchClauseContext) (model.SearchClause, 
 			return model.SearchClause{}, fmt.Errorf("invalid search version: %w", err)
 		}
 	}
+	if searchCtx.PROFILE() != nil {
+		bindings := map[string]string{}
+		for _, raw := range searchCtx.AllProfileParameterBinding() {
+			binding, ok := raw.(*generated.ProfileParameterBindingContext)
+			if !ok || binding.IdentifierName() == nil || binding.PARAMETER() == nil {
+				return model.SearchClause{}, fmt.Errorf("invalid profile parameter binding")
+			}
+			name := binding.IdentifierName().GetText()
+			if _, exists := bindings[name]; exists {
+				return model.SearchClause{}, fmt.Errorf("duplicate profile parameter %q", name)
+			}
+			bindings[name] = strings.TrimPrefix(binding.PARAMETER().GetText(), "$")
+		}
+		if len(bindings) == 0 {
+			return model.SearchClause{}, fmt.Errorf("profile parameters are required")
+		}
+		return model.SearchClause{TargetAlias: target.IDENTIFIER().GetText(), Kind: model.SearchProfile, ProfileID: resourceID, ProfileVersionID: versionID, ProfileParameters: bindings, HitAlias: hit.IDENTIFIER().GetText()}, nil
+	}
+	if searchCtx.SearchKind() == nil || searchCtx.SearchInputKind() == nil || len(searchCtx.AllPARAMETER()) == 0 {
+		return model.SearchClause{}, fmt.Errorf("invalid direct search clause")
+	}
 	parameters := searchCtx.AllPARAMETER()
 	queryParameter := strings.TrimPrefix(parameters[0].GetText(), "$")
 	topParameter := ""
@@ -345,7 +366,7 @@ func buildSearchClause(ctx generated.ISearchClauseContext) (model.SearchClause, 
 	}
 	return model.SearchClause{
 		TargetAlias: target.IDENTIFIER().GetText(), Kind: model.SearchKind(strings.ToLower(searchCtx.SearchKind().GetText())),
-		IndexID: indexID, IndexVersionID: versionID, InputKind: model.SearchInputKind(strings.ToLower(searchCtx.SearchInputKind().GetText())),
+		IndexID: resourceID, IndexVersionID: versionID, InputKind: model.SearchInputKind(strings.ToLower(searchCtx.SearchInputKind().GetText())),
 		QueryParameter: queryParameter, TopParameter: topParameter, HitAlias: hit.IDENTIFIER().GetText(),
 	}, nil
 }

@@ -30,7 +30,7 @@ func TestResolveDirectSearchVersionPinsImmutableStructuralAndSecurityIdentity(t 
 	service := (&QueryService{}).WithIndexManager(catalog)
 	statement := querylogical.ReadStatement(querylogical.Query{Search: &querylogical.DirectSearch{Kind: querylogical.SearchKindLexical, IndexID: "index-1"}})
 	tx := sessionmodel.GraphTransaction{SpaceID: "space-1", DomainID: "domain-1", BaseRevision: 12}
-	if err := service.resolveDirectSearchVersion(context.Background(), tx, &statement); err != nil {
+	if err := service.resolveDirectSearchVersion(context.Background(), tx, &statement, nil); err != nil {
 		t.Fatal(err)
 	}
 	search := statement.Read.Search
@@ -46,7 +46,7 @@ func TestResolveDirectSearchVersionRejectsNonActiveOrNonReadyVersion(t *testing.
 	}
 	service := (&QueryService{}).WithIndexManager(catalog)
 	statement := querylogical.ReadStatement(querylogical.Query{Search: &querylogical.DirectSearch{Kind: querylogical.SearchKindVector, IndexID: "index-1"}})
-	if err := service.resolveDirectSearchVersion(context.Background(), sessionmodel.GraphTransaction{}, &statement); err == nil {
+	if err := service.resolveDirectSearchVersion(context.Background(), sessionmodel.GraphTransaction{}, &statement, nil); err == nil {
 		t.Fatal("non-active version was accepted")
 	}
 }

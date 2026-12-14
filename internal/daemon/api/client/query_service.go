@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
+	profilemodel "github.com/myceldb/mycel/internal/search/profile/model"
+	profileplan "github.com/myceldb/mycel/internal/search/profile/plan"
 	semanticsearch "github.com/myceldb/mycel/internal/semantic/search"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
@@ -36,6 +39,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
+
+type querySearchProfileResolver interface {
+	resolveQuerySearchProfile(context.Context, sessionmodel.GraphTransaction, string, string) (profilemodel.Version, error)
+}
 
 type semanticQuerySearcher interface {
 	Search(ctx context.Context, in daemonsemantic.SearchInput) (semanticsearch.Result, error)
@@ -50,6 +57,7 @@ type QueryService struct {
 	queryEngine queryengine.Facade
 	graphs      daegraph.Manager
 	indexes     retrievalIndexCatalog
+	profiles    querySearchProfileResolver
 	router      ClientRequestRouter
 }
 
@@ -79,6 +87,11 @@ func (s *QueryService) WithGraphManager(graphs daegraph.Manager) *QueryService {
 
 func (s *QueryService) WithIndexManager(indexes retrievalIndexCatalog) *QueryService {
 	s.indexes = indexes
+	return s
+}
+
+func (s *QueryService) WithSearchProfiles(profiles querySearchProfileResolver) *QueryService {
+	s.profiles = profiles
 	return s
 }
 
@@ -213,11 +226,12 @@ func (s *QueryService) ExecuteGQL(ctx context.Context, req *clientv1.ExecuteGQLR
 	if tx.Mode == sessionmodel.TransactionModeReadWrite && statementUsesRetrieval(statement) {
 		return nil, transactionLocalRetrievalUnsupported()
 	}
-	if err := s.resolveDirectSearchVersion(ctx, tx, &statement); err != nil {
+	logicalParams := logicalQueryParameters(params)
+	if err := s.resolveDirectSearchVersion(ctx, tx, &statement, logicalParams); err != nil {
 		return nil, err
 	}
 	planning := s.queryEnginePlanningContext(tx, domain, schemaCtx)
-	planning.Parameters = logicalQueryParameters(params)
+	planning.Parameters = logicalParams
 	planning.Budget = limits.budget
 	prepared, err := s.queryEngine.Prepare(ctx, planning, statement)
 	if err != nil {
@@ -330,7 +344,7 @@ func (s *QueryService) ExplainGQL(ctx context.Context, req *clientv1.ExplainGQLR
 		return &clientv1.ExplainGQLResponse{Diagnostics: diagnostics}, nil
 	}
 	if tx.Mode != sessionmodel.TransactionModeReadWrite {
-		if err := s.resolveDirectSearchVersion(ctx, tx, &statement); err != nil {
+		if err := s.resolveDirectSearchVersion(ctx, tx, &statement, logicalQueryParameters(params)); err != nil {
 			return nil, err
 		}
 	}
@@ -413,7 +427,7 @@ func (s *QueryService) ExecuteGQLScript(ctx context.Context, req *clientv1.Execu
 		Execution: queryengine.ExecutionContext{Transaction: tx, Budget: limits.budget},
 		PageSize:  req.GetPageSize(), StopOnError: req.GetStopOnError(),
 		ResolveStatement: func(resolveCtx context.Context, statement *querylogical.Statement) error {
-			return s.resolveDirectSearchVersion(resolveCtx, tx, statement)
+			return s.resolveDirectSearchVersion(resolveCtx, tx, statement, logicalQueryParameters(params))
 		},
 		StatementDone: func(statement queryapplication.StatementResult) {
 			statementMetadata[statement.Index] = protoReadMetadata(recorder.Summary())
@@ -604,14 +618,61 @@ func logicalTypedVectorParameter(vector *clientv1.TypedQueryVector) (querylogica
 	}, nil
 }
 
-func (s *QueryService) resolveDirectSearchVersion(ctx context.Context, tx sessionmodel.GraphTransaction, statement *querylogical.Statement) error {
+func validateQueryProfileParameters(version profilemodel.Version, bindings map[string]string, parameters map[string]querylogical.Value) error {
+	values := make(map[string]*clientv1.SearchProfileParameterValue, len(bindings))
+	for name, source := range bindings {
+		value, ok := parameters[source]
+		if !ok {
+			return fmt.Errorf("missing parameter %q", source)
+		}
+		if value.Kind == querylogical.ValueTypedVector {
+			if value.TypedVector == nil {
+				return fmt.Errorf("typed vector parameter %q is missing", source)
+			}
+			values[name] = &clientv1.SearchProfileParameterValue{Value: &clientv1.SearchProfileParameterValue_TypedVector{TypedVector: &clientv1.TypedQueryVector{EmbeddingTypeId: value.TypedVector.EmbeddingTypeID, VectorFloat32Le: append([]byte(nil), value.TypedVector.Float32LE...)}}}
+		} else {
+			values[name] = &clientv1.SearchProfileParameterValue{Value: &clientv1.SearchProfileParameterValue_ScalarOrStructured{ScalarOrStructured: protoNeutralValue(value)}}
+		}
+	}
+	_, err := bindProfileParameters(version, values)
+	return err
+}
+
+func (s *QueryService) resolveDirectSearchVersion(ctx context.Context, tx sessionmodel.GraphTransaction, statement *querylogical.Statement, parameters map[string]querylogical.Value) error {
 	if statement == nil || statement.Kind != querylogical.StatementRead || statement.Read == nil || statement.Read.Search == nil {
+		return nil
+	}
+	search := statement.Read.Search
+	if search.Kind == querylogical.SearchKindProfile {
+		if s.profiles == nil {
+			return status.Error(codes.Unimplemented, "search profiles are unavailable")
+		}
+		version, err := s.profiles.resolveQuerySearchProfile(ctx, tx, search.ProfileID, search.ProfileVersionID)
+		if err != nil {
+			return err
+		}
+		if err := validateQueryProfileParameters(version, search.ProfileParameters, parameters); err != nil {
+			return profileParameterError(err)
+		}
+		search.ProfileVersionID = string(version.ID)
+		search.ProfileStructuralFingerprint = version.StructuralFingerprint
+		dependencies := make([]string, 0, len(version.ResolvedDependencies))
+		for _, dependency := range version.ResolvedDependencies {
+			identity := dependency.Identity
+			dependencies = append(dependencies, dependency.DependencyKind+"|"+identity.ResourceType+"|"+identity.ResourceID+"|"+identity.VersionID+"|"+dependency.StructuralFingerprint)
+		}
+		sort.Strings(dependencies)
+		search.ProfileDependencyFingerprints = dependencies
+		limits := version.ExecutionLimits
+		search.ProfileExecutionLimits = querylogical.ProfileExecutionLimits{MaximumRetrievalPaths: limits.MaximumRetrievalPaths, MaximumTermExpansions: limits.MaximumTermExpansions, MaximumIndexEntries: limits.MaximumPostingsOrIndexEntries, MaximumCandidates: limits.MaximumCandidatesExamined, MaximumVectorsScored: limits.MaximumVectorsScored, MaximumGraphStartNodes: limits.MaximumGraphStartNodes, MaximumNodesLoaded: limits.MaximumNodesLoaded, MaximumEdgesLoaded: limits.MaximumEdgesLoaded, MaximumAdjacencyCalls: limits.MaximumAdjacencyCalls, MaximumIntermediateRows: limits.MaximumIntermediateRows, MaximumOutputRows: limits.MaximumOutputRows, MaximumRetainedMemoryBytes: limits.MaximumRetainedMemoryBytes, MaximumTraversalDepth: limits.MaximumTraversalDepth}
+		for _, operator := range profileplan.Build(version) {
+			search.ProfilePlanOperators = append(search.ProfilePlanOperators, querylogical.ProfilePlanOperator{ID: operator.ID, Kind: string(operator.Kind), InputIDs: append([]string(nil), operator.InputIDs...)})
+		}
 		return nil
 	}
 	if s.indexes == nil {
 		return structured.Retrieval(retrievalmodel.NewError(retrievalmodel.ReasonIndexNotReady, "resolve query search index", "index catalog is unavailable", nil), nil)
 	}
-	search := statement.Read.Search
 	scope := indexservice.Scope{SpaceID: tx.SpaceID, DomainID: tx.DomainID}
 	revision := uint64(tx.BaseRevision)
 	index, _, err := s.indexes.GetIndex(ctx, scope, indexmodel.IndexID(strings.TrimSpace(search.IndexID)), revision)

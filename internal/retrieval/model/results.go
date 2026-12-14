@@ -49,6 +49,31 @@ type ScoredCandidate struct {
 	Evidence    VectorEvidence
 }
 
+type ResultGraphEvidence struct {
+	TraversalID string
+	Role        string
+	EdgeTypeID  string
+	Depth       uint32
+}
+
+type ResultPathEvidence struct {
+	PathID                     string
+	OriginalRank               uint32
+	RawScore                   float64
+	ReciprocalRankContribution float64
+	SourceEntity               EntityRef
+	VectorEvidence             *VectorEvidence
+	LexicalEvidence            *LexicalEvidence
+	GraphEvidence              []ResultGraphEvidence
+	Degraded                   bool
+}
+
+type FusionEvidence struct {
+	Algorithm              string
+	ReciprocalRankConstant uint32
+	ContributingPathIDs    []string
+}
+
 type SearchResult struct {
 	Entity          EntityRef
 	Score           float64
@@ -56,6 +81,8 @@ type SearchResult struct {
 	Freshness       derivedmodel.Freshness
 	Evidence        []VectorEvidence
 	LexicalEvidence *LexicalEvidence
+	PathEvidence    []ResultPathEvidence
+	FusionEvidence  *FusionEvidence
 }
 
 type AccessPathKind string

@@ -74,6 +74,7 @@ func TestParserParsesTextPredicateAndDirectSearch(t *testing.T) {
 		"MATCH (n:Note) WHERE TEXT_CONTAINS(n.payload.text, 'graph memory') RETURN n",
 		"MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' VERSION 'v1' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score, RANK(hit) AS rank, EVIDENCE(hit) AS evidence ORDER BY SCORE(hit) DESC FETCH FIRST 10 ROWS ONLY",
 		"MATCH (n:Note) SEARCH n USING VECTOR INDEX 'notes-vector' QUERY VECTOR $vector AS hit RETURN n, SCORE(hit) AS score",
+		"MATCH (n:Note) SEARCH n USING PROFILE 'hybrid-notes' VERSION 'v1' PARAMETERS {query: $query, locale: $locale} AS hit RETURN n, SCORE(hit) AS score, RANK(hit) AS rank, EVIDENCE(hit) AS evidence",
 	}
 	for _, query := range queries {
 		if tree, err := Parse(query); err != nil || tree == nil {

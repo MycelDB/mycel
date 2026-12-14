@@ -21,6 +21,7 @@ const (
 	FamilySemantic         Family = "semantic_vector"
 	FamilyLexicalRetrieval Family = "lexical_retrieval"
 	FamilyVectorRetrieval  Family = "vector_retrieval"
+	FamilyProfileRetrieval Family = "profile_retrieval"
 	FamilyIndexedPredicate Family = "indexed_predicate"
 	FamilyIndexedOrder     Family = "indexed_order"
 	FamilyIndexedSubtree   Family = "indexed_subtree"
@@ -48,6 +49,7 @@ const (
 	OperatorCandidateUnion     OperatorKind = "candidate_union"
 	OperatorEntityAggregate    OperatorKind = "entity_aggregate"
 	OperatorRetrievalTopK      OperatorKind = "retrieval_top_k"
+	OperatorProfileAccess      OperatorKind = "profile_access"
 	OperatorSubtree            OperatorKind = "bounded_subtree_scan"
 	OperatorNodeScan           OperatorKind = "node_scan"
 	OperatorCollectTraversal   OperatorKind = "bounded_collect_traversal"
@@ -88,6 +90,7 @@ const (
 	AccessSemantic         AccessKind = "semantic_candidates"
 	AccessLexicalRetrieval AccessKind = "lexical_retrieval"
 	AccessVectorRetrieval  AccessKind = "vector_retrieval"
+	AccessProfileRetrieval AccessKind = "profile_retrieval"
 	AccessAdjacency        AccessKind = "adjacency_index"
 	AccessNodeScan         AccessKind = "node_scan"
 	AccessFullGraph        AccessKind = "full_graph"
@@ -125,17 +128,24 @@ type SemanticAccess struct {
 }
 
 type RetrievalAccess struct {
-	TargetAlias                 string                       `json:"target_alias"`
-	Kind                        querylogical.SearchKind      `json:"kind"`
-	IndexID                     string                       `json:"index_id"`
-	IndexVersionID              string                       `json:"index_version_id,omitempty"`
-	IndexStructuralFingerprint  string                       `json:"index_structural_fingerprint,omitempty"`
-	SecurityPopulationVersionID string                       `json:"security_population_version_id,omitempty"`
-	MembershipPolicyFingerprint string                       `json:"membership_policy_fingerprint,omitempty"`
-	InputKind                   querylogical.SearchInputKind `json:"input_kind"`
-	QueryParameter              string                       `json:"query_parameter"`
-	TopParameter                string                       `json:"top_parameter,omitempty"`
-	HitAlias                    string                       `json:"hit_alias"`
+	TargetAlias                   string                              `json:"target_alias"`
+	Kind                          querylogical.SearchKind             `json:"kind"`
+	IndexID                       string                              `json:"index_id"`
+	IndexVersionID                string                              `json:"index_version_id,omitempty"`
+	IndexStructuralFingerprint    string                              `json:"index_structural_fingerprint,omitempty"`
+	SecurityPopulationVersionID   string                              `json:"security_population_version_id,omitempty"`
+	MembershipPolicyFingerprint   string                              `json:"membership_policy_fingerprint,omitempty"`
+	InputKind                     querylogical.SearchInputKind        `json:"input_kind"`
+	QueryParameter                string                              `json:"query_parameter"`
+	TopParameter                  string                              `json:"top_parameter,omitempty"`
+	HitAlias                      string                              `json:"hit_alias"`
+	ProfileID                     string                              `json:"profile_id,omitempty"`
+	ProfileVersionID              string                              `json:"profile_version_id,omitempty"`
+	ProfileStructuralFingerprint  string                              `json:"profile_structural_fingerprint,omitempty"`
+	ProfileParameters             map[string]string                   `json:"profile_parameters,omitempty"`
+	ProfileDependencyFingerprints []string                            `json:"profile_dependency_fingerprints,omitempty"`
+	ProfileExecutionLimits        querylogical.ProfileExecutionLimits `json:"profile_execution_limits,omitempty"`
+	ProfilePlanOperators          []querylogical.ProfilePlanOperator  `json:"profile_plan_operators,omitempty"`
 }
 
 type TraversalStep struct {

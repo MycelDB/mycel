@@ -34,7 +34,14 @@ matchStatement
   ;
 
 searchClause
-  : SEARCH variable USING searchKind INDEX STRING (VERSION STRING)? QUERY searchInputKind PARAMETER (TOP PARAMETER)? AS variable
+  : SEARCH variable USING (
+      searchKind INDEX STRING (VERSION STRING)? QUERY searchInputKind PARAMETER (TOP PARAMETER)?
+    | PROFILE STRING (VERSION STRING)? PARAMETERS LBRACE profileParameterBinding (COMMA profileParameterBinding)* COMMA? RBRACE
+    ) AS variable
+  ;
+
+profileParameterBinding
+  : identifierName COLON PARAMETER
   ;
 
 searchKind
@@ -268,6 +275,8 @@ identifierName
   | SCORE
   | RANK
   | EVIDENCE
+  | PROFILE
+  | PARAMETERS
   ;
 
 propertyMap
@@ -329,6 +338,8 @@ BETWEEN : [Bb] [Ee] [Tt] [Ww] [Ee] [Ee] [Nn];
 GRAPH  : [Gg] [Rr] [Aa] [Pp] [Hh];
 TEXT_CONTAINS : [Tt] [Ee] [Xx] [Tt] '_' [Cc] [Oo] [Nn] [Tt] [Aa] [Ii] [Nn] [Ss];
 SEARCH : [Ss] [Ee] [Aa] [Rr] [Cc] [Hh];
+PROFILE : [Pp] [Rr] [Oo] [Ff] [Ii] [Ll] [Ee];
+PARAMETERS : [Pp] [Aa] [Rr] [Aa] [Mm] [Ee] [Tt] [Ee] [Rr] [Ss];
 USING : [Uu] [Ss] [Ii] [Nn] [Gg];
 LEXICAL : [Ll] [Ee] [Xx] [Ii] [Cc] [Aa] [Ll];
 VECTOR : [Vv] [Ee] [Cc] [Tt] [Oo] [Rr];

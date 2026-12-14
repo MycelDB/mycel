@@ -25,6 +25,33 @@ func TestPlanTemplateKeyChangesForImmutableRetrievalAndSecurityVersions(t *testi
 	}
 }
 
+func TestPlanTemplateKeyPinsProfileVersionFingerprintDependenciesAndExcludesValues(t *testing.T) {
+	statement := querylogical.ReadStatement(querylogical.Query{Search: &querylogical.DirectSearch{Kind: querylogical.SearchKindProfile, ProfileID: "profile-1", ProfileVersionID: "version-1", ProfileStructuralFingerprint: "profile-fingerprint-1", ProfileDependencyFingerprints: []string{"index|v1|fingerprint-1", "security_population|v1|policy-1"}, ProfileParameters: map[string]string{"query": "input"}}})
+	bound := querybinding.BoundStatement{SchemaVersion: "schema-v1"}
+	planning := PlanningContext{Transaction: sessionmodel.GraphTransaction{Mode: sessionmodel.TransactionModeReadOnly}, Parameters: map[string]querylogical.Value{"input": {Kind: querylogical.ValueString, String: "private first"}}}
+	first, ok := planTemplateKey(statement, bound, planning)
+	if !ok {
+		t.Fatal("first key unavailable")
+	}
+	planning.Parameters["input"] = querylogical.Value{Kind: querylogical.ValueString, String: "different private value"}
+	same, ok := planTemplateKey(statement, bound, planning)
+	if !ok || same != first {
+		t.Fatalf("runtime value changed key: %q/%q", first, same)
+	}
+	statement.Read.Search.ProfileDependencyFingerprints = []string{"index|v1|fingerprint-1", "security_population|v2|policy-2"}
+	changed, ok := planTemplateKey(statement, bound, planning)
+	if !ok || changed == first {
+		t.Fatalf("dependency did not change key: %q/%q", first, changed)
+	}
+	statement.Read.Search.ProfileDependencyFingerprints = []string{"index|v1|fingerprint-1", "security_population|v1|policy-1"}
+	statement.Read.Search.ProfileVersionID = "version-2"
+	statement.Read.Search.ProfileStructuralFingerprint = "profile-fingerprint-2"
+	changed, ok = planTemplateKey(statement, bound, planning)
+	if !ok || changed == first {
+		t.Fatalf("profile version did not change key: %q/%q", first, changed)
+	}
+}
+
 func TestParameterizePlanLiteralsMakesScalarValuesCacheSafeAndValueIndependent(t *testing.T) {
 	statementFor := func(value string) querylogical.Statement {
 		left := querylogical.FieldValue("n", "title")

@@ -10,6 +10,8 @@ import (
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	profilemodel "github.com/myceldb/mycel/internal/search/profile/model"
+	profileservice "github.com/myceldb/mycel/internal/search/profile/service"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -221,6 +223,45 @@ func Index(err error) error {
 		return Error(codes.Aborted, "INDEX_GENERATION_CHANGED", "index generation changed", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
 	default:
 		return Error(codes.Internal, "INTERNAL", "index operation failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+	}
+}
+
+func SearchProfile(err error) error {
+	if err == nil {
+		return nil
+	}
+	if hasMycelErrorInfo(err) {
+		return err
+	}
+	if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
+		if st.Code() == codes.NotFound {
+			return status.Error(codes.NotFound, "search profile resource was not found")
+		}
+		return Error(st.Code(), "SEARCH_PROFILE_VERSION_INCOMPATIBLE", "search profile dependency is unavailable", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
+	}
+	switch {
+	case errors.Is(err, profileservice.ErrInvalidArgument), errors.Is(err, profilemodel.ErrInvalidProfile), errors.Is(err, profilemodel.ErrInvalidVersion):
+		return Error(codes.InvalidArgument, "SEARCH_PROFILE_PARAMETER_INVALID", "search profile request is invalid", commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, nil)
+	case errors.Is(err, profileservice.ErrNotFound):
+		return status.Error(codes.NotFound, "search profile resource was not found")
+	case errors.Is(err, profileservice.ErrAlreadyExists):
+		return status.Error(codes.AlreadyExists, "search profile resource already exists")
+	case errors.Is(err, profileservice.ErrValidationStale):
+		return Error(codes.Aborted, "SEARCH_PROFILE_VALIDATION_STALE", "search profile validation evidence is stale", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, nil)
+	case errors.Is(err, profileservice.ErrPreconditionChanged):
+		return Error(codes.Aborted, "SEARCH_PROFILE_PRECONDITION_CHANGED", "search profile precondition changed", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, nil)
+	case errors.Is(err, profileservice.ErrIdempotencyConflict):
+		return Error(codes.Aborted, "IDEMPOTENCY_CONFLICT", "idempotency identity conflicts with committed content", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, nil)
+	case errors.Is(err, profileservice.ErrDependencyChanged):
+		return Error(codes.FailedPrecondition, "SEARCH_PROFILE_DEPENDENCY_CHANGED", "search profile dependency changed", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
+	case errors.Is(err, profileservice.ErrVersionIncompatible):
+		return Error(codes.FailedPrecondition, "SEARCH_PROFILE_VERSION_INCOMPATIBLE", "search profile version is incompatible", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+	case errors.Is(err, profileservice.ErrInUse):
+		return Error(codes.FailedPrecondition, "USAGE_REFERENCES_EXIST", "search profile resource still has usage references", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
+	case errors.Is(err, profilemodel.ErrInvalidLifecycleTransition):
+		return Error(codes.FailedPrecondition, "SEARCH_PROFILE_LIFECYCLE_TRANSITION_INVALID", "search profile lifecycle transition is invalid", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+	default:
+		return Error(codes.Internal, "INTERNAL", "search profile operation failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
 	}
 }
 

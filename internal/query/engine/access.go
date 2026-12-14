@@ -100,7 +100,7 @@ func (e *Engine) indexedSource(ctx context.Context, execution ExecutionContext, 
 		return e.predicateSetSource(execution, prepared, tracker, false)
 	case queryphysical.FamilySemantic:
 		return e.semanticSource(execution, prepared, tracker, cursor, nextRowsReturned, resumeCursor, resumeOffset, resuming, batchSize, continuation)
-	case queryphysical.FamilyLexicalRetrieval, queryphysical.FamilyVectorRetrieval:
+	case queryphysical.FamilyLexicalRetrieval, queryphysical.FamilyVectorRetrieval, queryphysical.FamilyProfileRetrieval:
 		return e.retrievalSource(ctx, execution, prepared, tracker, cursor, continuation)
 	case queryphysical.FamilyIndexedAdjacency:
 		return e.adjacencySource(execution, prepared, tracker, cursor, nextRowsReturned, batchSize)

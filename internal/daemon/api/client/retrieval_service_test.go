@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -69,9 +70,11 @@ func (f *retrievalAPITestExecutor) ExecuteExact(context.Context, retrievalservic
 
 type retrievalAPITestLexicalExecutor struct {
 	retrievalAPITestExecutor
-	executeCalls int
-	explainCalls int
-	request      retrievalservice.LexicalExecuteRequest
+	executeCalls   int
+	explainCalls   int
+	request        retrievalservice.LexicalExecuteRequest
+	servedRevision uint64
+	resultCount    int
 }
 
 func (f *retrievalAPITestLexicalExecutor) ExecuteLexical(_ context.Context, request retrievalservice.LexicalExecuteRequest) (retrievalservice.LexicalExecuteResult, error) {
@@ -83,13 +86,27 @@ func (f *retrievalAPITestLexicalExecutor) ExecuteLexical(_ context.Context, requ
 		IndexID: request.IndexID, IndexVersionID: request.IndexVersionID, IndexGenerationID: "00000000-0000-4000-8000-000000000051",
 		RankingAlgorithm: indexmodel.LexicalRankingBM25, MatchedLexicalFields: []string{"00000000-0000-4000-8000-000000000071"},
 	}
+	servedRevision := f.servedRevision
+	if servedRevision == 0 {
+		servedRevision = 7
+	}
+	count := f.resultCount
+	if count == 0 {
+		count = 1
+	}
+	results := make([]retrievalmodel.SearchResult, 0, count)
+	for index := 1; index <= count; index++ {
+		evidenceCopy := *lexicalEvidence
+		evidenceCopy.DocumentID = fmt.Sprintf("00000000-0000-4000-8000-%012d", 80+index)
+		results = append(results, retrievalmodel.SearchResult{Entity: retrievalmodel.EntityRef{Kind: "node", ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", 90+index)}, Score: 1.25 / float64(index), Rank: uint32(index), LexicalEvidence: &evidenceCopy})
+	}
 	result := retrievalmodel.ExecuteResult{
-		Results: []retrievalmodel.SearchResult{{Entity: retrievalmodel.EntityRef{Kind: "node", ID: "00000000-0000-4000-8000-000000000091"}, Score: 1.25, Rank: 1, LexicalEvidence: lexicalEvidence}},
+		Results: results,
 		Evidence: retrievalmodel.ReadEvidence{
-			RequestedRevision: 7, ServedRevision: 7, VisibleRevision: 7, AuthorizationRevision: security.AuthorizationRevision,
+			RequestedRevision: servedRevision, ServedRevision: servedRevision, VisibleRevision: servedRevision, AuthorizationRevision: security.AuthorizationRevision,
 			SecurityPopulationID: security.SecurityPopulationID, SecurityPopulationVersionID: security.SecurityPopulationVersionID,
 			RequestedPolicy: request.Policy, AchievedPolicy: request.Policy,
-			AccessPaths: []retrievalmodel.PathEvidence{{PathID: "lexical-native-exact", Kind: retrievalmodel.AccessPathLexical, IndexID: request.IndexID, IndexVersionID: request.IndexVersionID, IndexGenerationID: "00000000-0000-4000-8000-000000000051", BaseRevision: 6, SearchableRevision: 7, DurableRevision: 7, StatisticsRevision: 7}},
+			AccessPaths: []retrievalmodel.PathEvidence{{PathID: "lexical-native-exact", Kind: retrievalmodel.AccessPathLexical, IndexID: request.IndexID, IndexVersionID: request.IndexVersionID, IndexGenerationID: "00000000-0000-4000-8000-000000000051", BaseRevision: servedRevision, SearchableRevision: servedRevision, DurableRevision: servedRevision, StatisticsRevision: servedRevision}},
 		},
 		Statistics: retrievalmodel.ExecutionStatistics{CandidatesExamined: 2, PostingsDecoded: 2},
 	}
@@ -114,17 +131,23 @@ func (f *retrievalAPITestQueries) ResolveManagedQueryContract(context.Context, i
 }
 
 type retrievalAPITestContinuations struct {
-	inspectCalls int
-	binding      retrievalservice.ContinuationBinding
-	page         retrievalservice.MaterializedPage
+	inspectCalls   int
+	binding        retrievalservice.ContinuationBinding
+	page           retrievalservice.MaterializedPage
+	retainCalls    int
+	cursor         *retrievalservice.RetrievalContinuationCursor
+	retainedResult retrievalmodel.ExecuteResult
 }
 
 func (f *retrievalAPITestContinuations) InspectBinding(context.Context, []byte) (retrievalservice.ContinuationBinding, error) {
 	f.inspectCalls++
 	return f.binding, nil
 }
-func (*retrievalAPITestContinuations) RetainMaterializedOrder(context.Context, retrievalservice.ContinuationBinding, retrievalmodel.ExecuteResult, uint32, time.Duration) (*retrievalservice.RetrievalContinuationCursor, error) {
-	return nil, nil
+func (f *retrievalAPITestContinuations) RetainMaterializedOrder(_ context.Context, binding retrievalservice.ContinuationBinding, result retrievalmodel.ExecuteResult, _ uint32, _ time.Duration) (*retrievalservice.RetrievalContinuationCursor, error) {
+	f.retainCalls++
+	f.binding = binding
+	f.retainedResult = result
+	return f.cursor, nil
 }
 func (f *retrievalAPITestContinuations) PageMaterializedOrder(context.Context, retrievalservice.ContinuationBinding, []byte, uint32) (retrievalservice.MaterializedPage, error) {
 	return f.page, nil
