@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
 )
 
@@ -24,9 +25,16 @@ type CaptureRequest struct {
 	Expected      *retrievalmodel.SecurityBinding
 }
 
+type EntityAuthorizationRequest struct {
+	Revision         uint64
+	EligibleEntities []retrievalmodel.EntityRef
+	EntityKinds      []derivedmodel.EntityKind
+	MaximumEntities  uint64
+}
+
 type Controller interface {
 	Capture(context.Context, CaptureRequest) (retrievalmodel.SecurityBinding, error)
-	AuthorizeEntities(context.Context, retrievalmodel.SecurityBinding, []retrievalmodel.EntityRef) ([]retrievalmodel.EntityRef, error)
+	AuthorizeEntities(context.Context, retrievalmodel.SecurityBinding, EntityAuthorizationRequest) ([]retrievalmodel.EntityRef, error)
 	Recheck(context.Context, retrievalmodel.SecurityBinding) error
 }
 
@@ -75,25 +83,38 @@ func (c *StaticController) Capture(ctx context.Context, request CaptureRequest) 
 	return binding, nil
 }
 
-func (c *StaticController) AuthorizeEntities(ctx context.Context, binding retrievalmodel.SecurityBinding, requested []retrievalmodel.EntityRef) ([]retrievalmodel.EntityRef, error) {
+func (c *StaticController) AuthorizeEntities(ctx context.Context, binding retrievalmodel.SecurityBinding, request EntityAuthorizationRequest) ([]retrievalmodel.EntityRef, error) {
 	if err := c.Recheck(ctx, binding); err != nil {
 		return nil, err
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	kinds := make(map[derivedmodel.EntityKind]struct{}, len(request.EntityKinds))
+	for _, kind := range request.EntityKinds {
+		kinds[kind] = struct{}{}
+	}
+	include := func(entity retrievalmodel.EntityRef) bool {
+		_, ok := kinds[entity.Kind]
+		return len(kinds) == 0 || ok
+	}
 	out := make([]retrievalmodel.EntityRef, 0)
-	if len(requested) == 0 {
+	if len(request.EligibleEntities) == 0 {
 		out = make([]retrievalmodel.EntityRef, 0, len(c.authorizedEntities))
 		for _, entity := range c.authorizedEntities {
-			out = append(out, entity)
-		}
-	} else {
-		for _, entity := range requested {
-			entity = entity.Normalize()
-			if _, ok := c.authorizedEntities[entity.Key()]; ok {
+			if include(entity) {
 				out = append(out, entity)
 			}
 		}
+	} else {
+		for _, entity := range request.EligibleEntities {
+			entity = entity.Normalize()
+			if _, ok := c.authorizedEntities[entity.Key()]; ok && include(entity) {
+				out = append(out, entity)
+			}
+		}
+	}
+	if request.MaximumEntities != 0 && uint64(len(out)) > request.MaximumEntities {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded, "authorize retrieval entities", "authorized entity population exceeds the effective fallback population limit", nil)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
 	return out, nil

@@ -274,8 +274,10 @@ byte/document/memory admission, cancellation, and fail-closed source/binding
 validation. Its `EntitySource` boundary receives the resolved coverage budget so
 a daemon graph/session adapter can bound canonical reads before allocation. The
 daemon now supplies the production graph adapter and qualified per-version
-registrations for active, ready native versions. Mixed/fine-grained fallback
-still fails closed until a production entity authorizer is installed.
+registrations for active, ready native versions. The native lexical security
+controller now provides bounded, revision-pinned, authorized-ID-first graph
+enumeration when the current principal has certifiable domain-wide graph access;
+finer entity-policy scopes still fail closed.
 
 Mixed and fine-grained populations cannot open shared generations or statistics.
 They enumerate current-authorized, projection-eligible entity identities first,

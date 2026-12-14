@@ -307,7 +307,10 @@ func (a *Acquirer) openAuthorizedFallback(ctx context.Context, request Request, 
 	if err != nil {
 		return nil, err
 	}
-	authorized, err := a.security.AuthorizeEntities(ctx, security, append([]retrievalmodel.EntityRef(nil), requested...))
+	authorized, err := a.security.AuthorizeEntities(ctx, security, retrievalsecurity.EntityAuthorizationRequest{
+		Revision: revision, EligibleEntities: append([]retrievalmodel.EntityRef(nil), requested...),
+		EntityKinds: projectionEntityKinds(certification.Projections), MaximumEntities: budget.MaximumFullFallbackPopulation,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -643,6 +646,19 @@ func projectionMap(values []ProjectionBinding) map[string]derivedmodel.EntityKin
 	for _, value := range values {
 		out[value.ProjectionID] = value.EntityKind
 	}
+	return out
+}
+
+func projectionEntityKinds(projections []ProjectionBinding) []derivedmodel.EntityKind {
+	seen := make(map[derivedmodel.EntityKind]struct{}, len(projections))
+	for _, projection := range projections {
+		seen[projection.EntityKind] = struct{}{}
+	}
+	out := make([]derivedmodel.EntityKind, 0, len(seen))
+	for kind := range seen {
+		out = append(out, kind)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
 

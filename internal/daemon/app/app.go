@@ -223,6 +223,11 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval security: %v\n", err)
 		return 1
 	}
+	lexicalSecurity, err := retrievalsecurity.NewPrincipalController(principalService, spaceService, spaceService, graphService, retrievalEntityAuthorizer{graph: graphService, domains: spaceService})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: lexical retrieval security: %v\n", err)
+		return 1
+	}
 	retrievalManager, err := retrievalservice.New(phase5Services.indexes, phase5Services.storage, retrievalservice.GraphPopulationSource{Graph: graphService}, catalogService, retrievalSecurity, nil, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval service: %v\n", err)
@@ -238,7 +243,7 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: configure lexical retrieval runtime: %v\n", err)
 		return 1
 	}
-	nativeLexical, err := newNativeLexicalRuntimeService(cfg.DataDir, lexicalRegistry, phase5Services.indexes, phase5Services.buildScopes, graphService, retrievalSecurity, rt.Encryption, phase5Services.maintenance, rt.Logger)
+	nativeLexical, err := newNativeLexicalRuntimeService(cfg.DataDir, lexicalRegistry, phase5Services.indexes, phase5Services.buildScopes, graphService, lexicalSecurity, rt.Encryption, phase5Services.maintenance, rt.Logger)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: native lexical registration: %v\n", err)
 		return 1

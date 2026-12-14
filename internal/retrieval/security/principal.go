@@ -34,7 +34,7 @@ type GraphSecurityRevisionSource interface {
 // mixed or fine-grained must provide authorized-ID-first enumeration; otherwise
 // retrieval fails closed before any embedding is fetched or scored.
 type EntityAuthorizer interface {
-	AuthorizeRetrievalEntities(context.Context, Scope, string, []retrievalmodel.EntityRef) ([]retrievalmodel.EntityRef, error)
+	AuthorizeRetrievalEntities(context.Context, Scope, string, EntityAuthorizationRequest) ([]retrievalmodel.EntityRef, error)
 }
 
 type PrincipalController struct {
@@ -104,25 +104,36 @@ func (c *PrincipalController) Capture(ctx context.Context, request CaptureReques
 	return binding, nil
 }
 
-func (c *PrincipalController) AuthorizeEntities(ctx context.Context, binding retrievalmodel.SecurityBinding, requested []retrievalmodel.EntityRef) ([]retrievalmodel.EntityRef, error) {
+func (c *PrincipalController) AuthorizeEntities(ctx context.Context, binding retrievalmodel.SecurityBinding, request EntityAuthorizationRequest) ([]retrievalmodel.EntityRef, error) {
 	if err := c.Recheck(ctx, binding); err != nil {
 		return nil, err
 	}
-	requested, err := normalizedEntities(requested)
+	requested, err := normalizedEntities(request.EligibleEntities)
 	if err != nil {
 		return nil, err
 	}
+	request.EligibleEntities = requested
 	if binding.Class == indexmodel.SecurityPopulationHomogeneous {
+		if request.MaximumEntities != 0 && uint64(len(requested)) > request.MaximumEntities {
+			return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded, "authorize retrieval entities", "eligible entity population exceeds the effective fallback population limit", nil)
+		}
 		return requested, nil
 	}
 	if c.entities == nil {
 		return nil, retrievalmodel.NewError(retrievalmodel.ReasonSecurityPopulationUnsupported, "authorize retrieval entities", "authorized-ID-first enumeration is unavailable for this security population", nil)
 	}
-	values, err := c.entities.AuthorizeRetrievalEntities(ctx, Scope{SpaceID: binding.SpaceID, DomainID: binding.DomainID}, binding.PrincipalID, requested)
+	values, err := c.entities.AuthorizeRetrievalEntities(ctx, Scope{SpaceID: binding.SpaceID, DomainID: binding.DomainID}, binding.PrincipalID, request)
 	if err != nil {
 		return nil, err
 	}
-	return normalizedEntities(values)
+	values, err = normalizedEntities(values)
+	if err != nil {
+		return nil, err
+	}
+	if request.MaximumEntities != 0 && uint64(len(values)) > request.MaximumEntities {
+		return nil, retrievalmodel.NewError(retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded, "authorize retrieval entities", "authorized entity population exceeds the effective fallback population limit", nil)
+	}
+	return values, nil
 }
 
 func (c *PrincipalController) Recheck(ctx context.Context, captured retrievalmodel.SecurityBinding) error {

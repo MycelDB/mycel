@@ -57,9 +57,9 @@ func (s *recordingSecurity) Capture(ctx context.Context, request retrievalsecuri
 	return s.base.Capture(ctx, request)
 }
 
-func (s *recordingSecurity) AuthorizeEntities(ctx context.Context, binding retrievalmodel.SecurityBinding, entities []retrievalmodel.EntityRef) ([]retrievalmodel.EntityRef, error) {
+func (s *recordingSecurity) AuthorizeEntities(ctx context.Context, binding retrievalmodel.SecurityBinding, request retrievalsecurity.EntityAuthorizationRequest) ([]retrievalmodel.EntityRef, error) {
 	s.record("security.authorize")
-	return s.base.AuthorizeEntities(ctx, binding, entities)
+	return s.base.AuthorizeEntities(ctx, binding, request)
 }
 
 func (s *recordingSecurity) Recheck(ctx context.Context, binding retrievalmodel.SecurityBinding) error {
