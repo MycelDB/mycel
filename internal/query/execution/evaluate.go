@@ -30,6 +30,12 @@ func (e evaluator) predicate(row BindingRow, predicate *querylogical.Predicate) 
 		return true, nil
 	}
 	switch predicate.Op {
+	case querylogical.PredicateNotOp:
+		if predicate.Leaf != nil || len(predicate.Terms) != 1 {
+			return false, executionInvalid("evaluate predicate", "not predicate must contain exactly one term")
+		}
+		matched, err := e.predicate(row, &predicate.Terms[0])
+		return err == nil && !matched, err
 	case querylogical.PredicateAndOp:
 		for i := range predicate.Terms {
 			matched, err := e.predicate(row, &predicate.Terms[i])

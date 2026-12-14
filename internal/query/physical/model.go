@@ -13,6 +13,7 @@ type Family string
 const (
 	FamilyMutation         Family = "mutation"
 	FamilyNodeIDLookup     Family = "node_id_lookup"
+	FamilyBoundedNegation  Family = "bounded_predicate_negation"
 	FamilyLabelIndex       Family = "label_index"
 	FamilyTagIndex         Family = "tag_index"
 	FamilyIndexedPath      Family = "indexed_path"
@@ -30,6 +31,7 @@ type OperatorKind string
 
 const (
 	OperatorNodeLookup         OperatorKind = "node_id_lookup"
+	OperatorBoundedComplement  OperatorKind = "bounded_predicate_complement"
 	OperatorLabelIndex         OperatorKind = "label_index_scan"
 	OperatorTagIndex           OperatorKind = "tag_index_scan"
 	OperatorIndexedPath        OperatorKind = "indexed_path_scan"
@@ -208,6 +210,7 @@ type Plan struct {
 
 // Capabilities are planning-time availability facts, not service handles.
 type Capabilities struct {
+	BoundedNegation    bool
 	EntityReads        bool
 	Traversals         bool
 	Indexes            bool

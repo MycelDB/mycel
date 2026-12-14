@@ -70,6 +70,19 @@ func (e *Engine) indexedSource(ctx context.Context, execution ExecutionContext, 
 	}
 
 	switch prepared.Physical.Family {
+	case queryphysical.FamilyBoundedNegation:
+		if e.ports.NegationNodes == nil || execution.Transaction.Mode != sessionmodel.TransactionModeReadOnly ||
+			access.Kind != queryphysical.AccessNodeIDs || len(access.NodeIDs) == 0 || len(access.NodeIDs) > queryphysical.MaxNegationNodes ||
+			!prepared.Physical.ResidualPredicate.ContainsNot() {
+			return nil, querylogical.NewError(querylogical.ErrorUnsupportedPlan, "execute query", "bounded predicate NOT requires a finite point-lookup source", nil)
+		}
+		limits := tracker.Limits()
+		count := int64(len(access.NodeIDs))
+		if count > limits.MaxIndexEntries || count > limits.MaxNodesLoaded || count > limits.MaxCandidates {
+			return nil, querylogical.NewError(querylogical.ErrorResourceExhausted, "execute query", "node ID universe exceeds the query budget", nil)
+		}
+		reader := e.negationNodePageReader(execution, access.NodeIDs)
+		return queryexecution.NewPagedNodeSource(access.StartAlias, reader, checkpoint, resumeCursor, resumeOffset, resuming, batchSize, tracker), nil
 	case queryphysical.FamilyNodeIDLookup:
 		reader := e.nodeIDPageReader(execution, access.NodeIDs)
 		return queryexecution.NewPagedNodeSource(access.StartAlias, reader, checkpoint, resumeCursor, resumeOffset, resuming, batchSize, tracker), nil
@@ -128,7 +141,7 @@ func nativeSourceCursorSupported(prepared PreparedQuery) bool {
 		return false
 	}
 	switch prepared.Physical.Family {
-	case queryphysical.FamilyNodeIDLookup, queryphysical.FamilyLabelIndex,
+	case queryphysical.FamilyNodeIDLookup, queryphysical.FamilyBoundedNegation, queryphysical.FamilyLabelIndex,
 		queryphysical.FamilyIndexedAdjacency, queryphysical.FamilyIndexedEquality,
 		queryphysical.FamilyIndexedOrder, queryphysical.FamilyIndexedSubtree,
 		queryphysical.FamilySemantic:
@@ -478,6 +491,37 @@ func (e *Engine) nodeIDPageReader(execution ExecutionContext, ids []string) quer
 			next = strconv.Itoa(end)
 		}
 		return queryexecution.NodePage{Nodes: nodes, NextCursor: next, NodesLoaded: int64(len(nodes)), NodeReadCalls: int64(len(nodes))}, nil
+	}
+}
+
+func (e *Engine) negationNodePageReader(execution ExecutionContext, ids []string) queryexecution.NodePageReader {
+	return func(ctx context.Context, limit int, cursor string) (queryexecution.NodePage, error) {
+		start, err := boundedPosition(cursor, len(ids))
+		if err != nil {
+			return queryexecution.NodePage{}, err
+		}
+		end := min(start+limit, len(ids))
+		nodes := make([]graph.Node, 0, end-start)
+		for _, id := range ids[start:end] {
+			if err := ctx.Err(); err != nil {
+				return queryexecution.NodePage{}, err
+			}
+			node, found, err := e.ports.NegationNodes.LookupNode(ctx, execution.Transaction, id)
+			if err != nil {
+				return queryexecution.NodePage{}, err
+			}
+			if found {
+				if node.ID.String() != id || node.DomainID.String() != execution.Transaction.DomainID {
+					return queryexecution.NodePage{}, querylogical.NewError(querylogical.ErrorDependencyFailure, "lookup node", "point lookup returned a node outside the requested identity or domain", nil)
+				}
+				nodes = append(nodes, node)
+			}
+		}
+		next := ""
+		if end < len(ids) {
+			next = strconv.Itoa(end)
+		}
+		return queryexecution.NodePage{Nodes: nodes, NextCursor: next, IndexEntries: int64(end - start), NodesLoaded: int64(len(nodes)), NodeReadCalls: int64(end - start)}, nil
 	}
 }
 

@@ -101,8 +101,7 @@ predicateAnd
   ;
 
 predicateFactor
-  : LPAREN predicate RPAREN
-  | predicateTerm
+  : NOT* (LPAREN predicate RPAREN | predicateTerm)
   ;
 
 predicateTerm

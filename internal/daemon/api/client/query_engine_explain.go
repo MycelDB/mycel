@@ -25,6 +25,9 @@ func (s *QueryService) explainStatement(ctx context.Context, planning queryengin
 	if !errors.As(err, &queryErr) {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
+	if queryErr.Code == querylogical.ErrorUnsupportedPlan {
+		return rejectedPhysicalExplainDiagnostics(queryErr.Message, queryErr.RequiredIndex), nil
+	}
 	if preserveGQLBindingCompatibility && queryErr.Operation == "bind query" {
 		return protoQueryDiagnostics(gqlBindingCompatibilityDiagnostics(queryErr)), nil
 	}

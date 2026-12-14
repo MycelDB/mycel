@@ -139,6 +139,26 @@ func (e executor) Execute(ctx context.Context, plan planmodel.Plan) (execmodel.R
 	if e.graph == nil {
 		return execmodel.Result{}, fmt.Errorf("graph is required")
 	}
+	// This legacy executor cannot prove a bounded universe. Check all
+	// operations before doing any graph access (including earlier writes).
+	for _, op := range plan.Operations {
+		var predicate *planmodel.PredicateExpr
+		switch op := op.(type) {
+		case planmodel.QueryNodesOperation:
+			predicate = op.Predicate
+		case planmodel.QueryPatternOperation:
+			predicate = op.Predicate
+		case planmodel.QueryPathOperation:
+			predicate = op.Predicate
+		case planmodel.MatchSetOperation:
+			predicate = op.Predicate
+		case planmodel.MatchDeleteOperation:
+			predicate = op.Predicate
+		}
+		if predicate.ContainsNot() {
+			return execmodel.Result{}, fmt.Errorf("predicate NOT requires the bounded query engine")
+		}
+	}
 	var result execmodel.Result
 	for _, op := range plan.Operations {
 		switch op := op.(type) {

@@ -132,6 +132,7 @@ const (
 	PredicateLeaf PredicateOp = "leaf"
 	PredicateAnd  PredicateOp = "and"
 	PredicateOr   PredicateOp = "or"
+	PredicateNot  PredicateOp = "not"
 )
 
 type PredicateExpr struct {

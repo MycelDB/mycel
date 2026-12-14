@@ -610,7 +610,7 @@ func buildWhereClause(ctx generated.IWhereClauseContext) (model.WhereClause, err
 		return model.WhereClause{}, err
 	}
 	where := model.WhereClause{}
-	if predicateContainsOp(expr, model.PredicateOr) {
+	if predicateContainsOp(expr, model.PredicateOr) || predicateContainsOp(expr, model.PredicateNot) {
 		where.Expr = &expr
 	} else {
 		populateLegacyPredicateSlices(&where, expr)
@@ -715,10 +715,24 @@ func buildPredicateFactor(ctx generated.IPredicateFactorContext) (model.Predicat
 	if !ok {
 		return model.PredicateExpr{}, fmt.Errorf("invalid predicate factor")
 	}
-	if factorCtx.Predicate() != nil {
-		return buildPredicate(factorCtx.Predicate())
+	count := len(factorCtx.AllNOT())
+	if count > 32 {
+		return model.PredicateExpr{}, fmt.Errorf("too many consecutive NOT operators")
 	}
-	return buildPredicateTermExpr(factorCtx.PredicateTerm())
+	var expr model.PredicateExpr
+	var err error
+	if factorCtx.Predicate() != nil {
+		expr, err = buildPredicate(factorCtx.Predicate())
+	} else {
+		expr, err = buildPredicateTermExpr(factorCtx.PredicateTerm())
+	}
+	if err != nil {
+		return model.PredicateExpr{}, err
+	}
+	for i := 0; i < count; i++ {
+		expr = model.PredicateExpr{Op: model.PredicateNot, Terms: []model.PredicateExpr{expr}}
+	}
+	return expr, nil
 }
 
 func buildPredicateTermExpr(ctx generated.IPredicateTermContext) (model.PredicateExpr, error) {

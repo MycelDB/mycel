@@ -349,12 +349,38 @@ const (
 	PredicateLeafOp PredicateOp = "leaf"
 	PredicateAndOp  PredicateOp = "and"
 	PredicateOrOp   PredicateOp = "or"
+	PredicateNotOp  PredicateOp = "not"
 )
 
 type Predicate struct {
 	Op    PredicateOp `json:"op"`
 	Terms []Predicate `json:"terms,omitempty"`
 	Leaf  *Leaf       `json:"leaf,omitempty"`
+}
+
+// ContainsNot reports whether the predicate tree requires bounded negation.
+func (p *Predicate) ContainsNot() bool {
+	if p == nil {
+		return false
+	}
+	if p.Op == PredicateNotOp {
+		return true
+	}
+	for i := range p.Terms {
+		if p.Terms[i].ContainsNot() {
+			return true
+		}
+	}
+	return false
+}
+
+// NotPredicate preserves the unary shape for binding, including a missing operand.
+func NotPredicate(term *Predicate) *Predicate {
+	p := &Predicate{Op: PredicateNotOp}
+	if term != nil {
+		p.Terms = []Predicate{*term}
+	}
+	return p
 }
 
 type LeafKind string

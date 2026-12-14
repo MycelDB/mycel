@@ -24,6 +24,14 @@ type EntityReader interface {
 	ListEdges(ctx context.Context, tx sessionmodel.GraphTransaction, pageSize int, pageToken string) ([]graph.Edge, string, error)
 }
 
+// BoundedNodeLookup reads one ID inside the supplied pinned, authorized read
+// view. Absent or invisible nodes produce found=false; operational failures
+// (including authorization or snapshot failures) must be returned as errors.
+// Implementations must not scan or fall back to a newer read view.
+type BoundedNodeLookup interface {
+	LookupNode(ctx context.Context, tx sessionmodel.GraphTransaction, nodeID string) (node graph.Node, found bool, err error)
+}
+
 // TraversalReader provides finite indexed adjacency pages used by traversal operators.
 type TraversalReader interface {
 	ScanAdjacency(ctx context.Context, tx sessionmodel.GraphTransaction, scan graphquery.AdjacencyScan) ([]graph.Edge, string, graphquery.IndexedReadStats, error)
@@ -68,6 +76,7 @@ type MutationWriter interface {
 // execution. A capability may be nil when a deployment does not provide it;
 // planners must reject plans that require unavailable access paths.
 type Ports struct {
+	NegationNodes      BoundedNodeLookup
 	Entities           EntityReader
 	Traversals         TraversalReader
 	Indexes            IndexReader
@@ -78,6 +87,7 @@ type Ports struct {
 
 // CapabilitySet reports which optional access capabilities are installed.
 type CapabilitySet struct {
+	BoundedNegation    bool
 	EntityReads        bool
 	Traversals         bool
 	Indexes            bool

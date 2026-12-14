@@ -324,6 +324,38 @@ QPC0 freezes these MVP semantics so GQL and structured API behavior can converge
 - Result shaping order is stable: project or aggregate/group, apply `DISTINCT` to encoded projected rows, apply `ORDER BY`, apply zero-based non-negative `OFFSET`, apply `limit` / `FETCH`, then apply response cursor pagination.
 - General `ORDER BY` is production-supported through an ordered index where available or through budgeted blocking sort/Top-N on an explicit bounded full-scan plan. Domains that prohibit broad search fail closed when no permitted index path exists.
 
+## Bounded predicate negation (engine only)
+
+The native engine can plan unary `NOT` over a finite primary-key universe
+when composition supplies the bounded point-lookup port. The daemon does not
+advertise or enable that port yet. GQL parses unary `NOT` before `AND` and `OR`,
+without changing `IS NOT NULL`, but a daemon without the port rejects the plan.
+Mutations and the legacy GQL executor reject unary `NOT`.
+
+`BoundedNodeIDComplement` accepts a single node pattern in a read-only
+transaction. It uses explicit canonical node UUIDs or positive `node_id`
+equalities that bound every relevant alternative. For example:
+
+```gql
+MATCH (n:Document)
+WHERE n.node_id = '00000000-0000-4000-8000-000000000001' AND NOT (n.kind = 'archived' OR n.name IS NULL)
+RETURN n
+```
+
+The operator reads at most 256 exact IDs in stable ID order, applies the bound
+predicate to visible nodes at the same transaction snapshot, then uses normal
+query shaping and plan-bound continuations. Smaller budgets can reject the
+plan's universe; a query or page limit does not make a wider universe safe.
+Explain identifies `BoundedNodeIDComplement`, the `node_id` index, and no full
+scan. Label-only complements, traversal, retrieval predicates, and a missing
+compatible port are unsupported. No broad read or index build is used to
+satisfy the plan.
+
+`NOT (n.kind = 'archived')` also matches visible nodes lacking `kind` in the
+candidate universe. `n.kind != 'archived'` does not match when an operand is
+missing. A client with a `not_equals` operator must choose its semantics
+explicitly rather than treating both expressions as interchangeable.
+
 ## Path semantics
 
 - A first-class path value contains ordered `nodes` and ordered `edges`; for a valid path, `len(nodes) == len(edges) + 1`.

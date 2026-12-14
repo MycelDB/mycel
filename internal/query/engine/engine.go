@@ -80,6 +80,7 @@ func (e *Engine) Capabilities() CapabilitySet {
 		return CapabilitySet{}
 	}
 	return CapabilitySet{
+		BoundedNegation:    e.ports.NegationNodes != nil,
 		EntityReads:        e.ports.Entities != nil,
 		Traversals:         e.ports.Traversals != nil,
 		Indexes:            e.ports.Indexes != nil,
@@ -111,7 +112,8 @@ func (e *Engine) Prepare(ctx context.Context, planning PlanningContext, statemen
 		Domain:        planning.Domain,
 		BindingLimits: planning.Limits,
 		Capabilities: queryphysical.Capabilities{
-			EntityReads: capabilities.EntityReads, Traversals: capabilities.Traversals,
+			BoundedNegation: capabilities.BoundedNegation,
+			EntityReads:     capabilities.EntityReads, Traversals: capabilities.Traversals,
 			Indexes: capabilities.Indexes, SemanticCandidates: capabilities.SemanticCandidates,
 			Mutations: capabilities.Mutations,
 		},
@@ -164,6 +166,9 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 	}
 
 	query := *prepared.Statement.Read
+	if query.Predicate.ContainsNot() != (prepared.Physical.Family == queryphysical.FamilyBoundedNegation) {
+		return querylogical.Result{}, querylogical.NewError(querylogical.ErrorUnsupportedPlan, "execute query", "predicate NOT requires a bounded complement plan", nil)
+	}
 	readViewIdentity, err := e.readViewIdentity(ctx, execution.Transaction)
 	if err != nil {
 		return querylogical.Result{}, err
@@ -187,6 +192,9 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 		}
 		if !nativeTraversalFamily(prepared.Physical.Family) {
 			source = queryexecution.NewNodePatternFilter(source, query.Start, prepared.Planning.Parameters, execution.Now, tracker)
+		}
+		if prepared.Physical.Family == queryphysical.FamilyBoundedNegation {
+			source = queryexecution.NewFilter(source, prepared.Physical.ResidualPredicate, prepared.Planning.Parameters, execution.Now, tracker)
 		}
 	}
 	originalQuery := query
@@ -274,6 +282,10 @@ func indexedPageRows(query querylogical.Query, cursor indexedCursor) int {
 
 func executionQuery(query querylogical.Query, plan queryphysical.Plan, cursor indexedCursor) querylogical.Query {
 	query.Predicate = plan.ResidualPredicate
+	if plan.Family == queryphysical.FamilyBoundedNegation {
+		// Already evaluated by the complement operator, before result shaping.
+		query.Predicate = nil
+	}
 	if plan.Family == queryphysical.FamilyIndexedSubtree {
 		pageSize := query.Page.Size
 		if pageSize <= 0 || pageSize > 500 {

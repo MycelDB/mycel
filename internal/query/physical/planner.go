@@ -67,6 +67,13 @@ func Build(bound querybinding.BoundStatement, environment Environment) (Plan, er
 	}
 
 	query := *statement.Read
+	if query.Predicate.ContainsNot() {
+		plan, err := p.planBoundedNegation(query)
+		if err != nil {
+			return Plan{}, err
+		}
+		return p.finish(plan, bound, query), nil
+	}
 	rules := []func(querylogical.Query) (Plan, bool, error){
 		p.planIndexedPath,
 		p.planIndexedAdjacency,
@@ -558,7 +565,7 @@ func mutationOperator(kind querylogical.MutationKind) (string, OperatorKind, err
 
 func nativeReadFamily(family Family) bool {
 	switch family {
-	case FamilyNodeIDLookup, FamilyLabelIndex, FamilyTagIndex, FamilyIndexedPath, FamilyIndexedAdjacency, FamilyIndexedEquality, FamilySemantic, FamilyIndexedPredicate, FamilyIndexedOrder, FamilyIndexedSubtree, FamilyBoundedFullScan:
+	case FamilyNodeIDLookup, FamilyBoundedNegation, FamilyLabelIndex, FamilyTagIndex, FamilyIndexedPath, FamilyIndexedAdjacency, FamilyIndexedEquality, FamilySemantic, FamilyIndexedPredicate, FamilyIndexedOrder, FamilyIndexedSubtree, FamilyBoundedFullScan:
 		return true
 	default:
 		return false
@@ -568,6 +575,8 @@ func nativeReadFamily(family Family) bool {
 func operatorPipeline(plan Plan, query querylogical.Query) Operator {
 	accessKind := OperatorFullGraph
 	switch plan.Family {
+	case FamilyBoundedNegation:
+		return shapingPipeline(Operator{Kind: OperatorNodeLookup, Name: "BoundedNodeIDLookup"}, plan, query)
 	case FamilyNodeIDLookup:
 		accessKind = OperatorNodeLookup
 	case FamilyLabelIndex:
@@ -627,7 +636,9 @@ func shapingPipeline(input Operator, plan Plan, query querylogical.Query) Operat
 	if nativeReadFamily(plan.Family) && plan.Family != FamilyBoundedFullScan {
 		current = Operator{Kind: OperatorFilter, Name: "StartNodePattern", Inputs: []Operator{current}}
 	}
-	if plan.ResidualPredicate != nil {
+	if plan.Family == FamilyBoundedNegation {
+		current = Operator{Kind: OperatorBoundedComplement, Name: plan.Name, Inputs: []Operator{current}}
+	} else if plan.ResidualPredicate != nil {
 		current = Operator{Kind: OperatorFilter, Inputs: []Operator{current}}
 	}
 	if len(query.Aggregates) > 0 {

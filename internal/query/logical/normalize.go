@@ -364,6 +364,11 @@ func fromGQLPredicate(predicate *planmodel.PredicateExpr) *Predicate {
 			}
 		}
 		return CombinePredicate(PredicateOrOp, terms)
+	case planmodel.PredicateNot:
+		if len(predicate.Terms) != 1 || predicate.Leaf != nil {
+			return NotPredicate(nil)
+		}
+		return NotPredicate(fromGQLPredicate(&predicate.Terms[0]))
 	default:
 		if predicate.Leaf == nil {
 			return nil
@@ -438,13 +443,17 @@ func namespaceOrDefault(namespace string) FieldNamespace {
 // concrete index. Physical planning remains a later phase.
 func ClassifyPredicates(predicate *Predicate) PredicatePlan {
 	plan := PredicatePlan{}
-	var walk func(*Predicate)
-	walk = func(current *Predicate) {
+	var walk func(*Predicate, bool)
+	walk = func(current *Predicate, underNot bool) {
 		if current == nil {
 			return
 		}
 		if current.Leaf != nil {
 			leaf := classifyLeaf(*current.Leaf)
+			if underNot {
+				leaf.Pushdown = string(PredicateResidual)
+				leaf.PushReason = "inside-negated-predicate"
+			}
 			if leaf.Pushdown == string(PredicatePushdownEligible) {
 				plan.PushdownEligible = append(plan.PushdownEligible, leaf)
 			} else {
@@ -453,10 +462,10 @@ func ClassifyPredicates(predicate *Predicate) PredicatePlan {
 			return
 		}
 		for i := range current.Terms {
-			walk(&current.Terms[i])
+			walk(&current.Terms[i], underNot || current.Op == PredicateNotOp)
 		}
 	}
-	walk(predicate)
+	walk(predicate, false)
 	sortLeaves(plan.PushdownEligible)
 	sortLeaves(plan.Residual)
 	return plan
