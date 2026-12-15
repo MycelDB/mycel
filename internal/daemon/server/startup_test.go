@@ -26,14 +26,19 @@ func TestStartupUnaryInterceptorAllowsOnlyPeerTransportUntilRelease(t *testing.T
 		return "ok", nil
 	}
 
-	if _, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: "/mycel.client.v1.SpaceService/GetSpace"}, handler); status.Code(err) != codes.Unavailable {
-		t.Fatalf("public method error = %v, want unavailable", err)
-	}
-	if called {
-		t.Fatal("public handler ran while startup gate was closed")
+	for _, blockedMethod := range []string{
+		"/mycel.client.v1.SpaceService/GetSpace",
+		clusterpb.ClusterBackendService_ForwardClientRequest_FullMethodName,
+	} {
+		if _, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: blockedMethod}, handler); status.Code(err) != codes.Unavailable {
+			t.Fatalf("blocked method %q error = %v, want unavailable", blockedMethod, err)
+		}
+		if called {
+			t.Fatalf("blocked method %q handler ran while startup gate was closed", blockedMethod)
+		}
 	}
 
-	peerMethod := "/" + clusterpb.ClusterBackendService_ServiceDesc.ServiceName + "/DeliverRaftMessages"
+	peerMethod := clusterpb.ClusterBackendService_DeliverRaftMessages_FullMethodName
 	response, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: peerMethod}, handler)
 	if err != nil || response != "ok" || !called {
 		t.Fatalf("peer method response=%v called=%v err=%v", response, called, err)
@@ -49,7 +54,7 @@ func TestStartupUnaryInterceptorAllowsOnlyPeerTransportUntilRelease(t *testing.T
 	}
 }
 
-func TestStartupStreamInterceptorBlocksNonRaftPeerStreams(t *testing.T) {
+func TestStartupStreamInterceptorAllowsSafePeerStreamsOnly(t *testing.T) {
 	t.Parallel()
 	gate := quiesce.NewGate("startup-stream-test")
 	if _, err := gate.Quiesce(context.Background(), quiesce.Request{Mode: quiesce.ModeStartup, Source: "test"}); err != nil {
@@ -70,12 +75,18 @@ func TestStartupStreamInterceptorBlocksNonRaftPeerStreams(t *testing.T) {
 		t.Fatal("public stream handler ran while startup gate was closed")
 	}
 
-	peerMethod := "/" + clusterpb.ClusterBackendService_ServiceDesc.ServiceName + "/WatchClusterUpdates"
-	if err := interceptor(nil, stream, &grpc.StreamServerInfo{FullMethod: peerMethod}, handler); status.Code(err) != codes.Unavailable {
-		t.Fatalf("non-Raft peer stream error = %v, want unavailable", err)
+	peerMethod := clusterpb.ClusterBackendService_WatchClusterUpdates_FullMethodName
+	if err := interceptor(nil, stream, &grpc.StreamServerInfo{FullMethod: peerMethod}, handler); err != nil || !called {
+		t.Fatalf("safe peer stream called=%v err=%v", called, err)
+	}
+
+	called = false
+	unsafeMethod := clusterpb.ClusterBackendService_ForwardCreateBlobNode_FullMethodName
+	if err := interceptor(nil, stream, &grpc.StreamServerInfo{FullMethod: unsafeMethod}, handler); status.Code(err) != codes.Unavailable {
+		t.Fatalf("unsafe peer stream error = %v, want unavailable", err)
 	}
 	if called {
-		t.Fatal("non-Raft peer stream handler ran while startup gate was closed")
+		t.Fatal("unsafe peer stream handler ran while startup gate was closed")
 	}
 }
 

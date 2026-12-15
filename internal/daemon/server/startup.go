@@ -37,5 +37,24 @@ func startupStreamInterceptor(gate *quiesce.Gate) grpc.StreamServerInterceptor {
 }
 
 func isStartupPeerMethod(method string) bool {
-	return method == clusterpb.ClusterBackendService_DeliverRaftMessages_FullMethodName
+	switch method {
+	case clusterpb.ClusterBackendService_RegisterNode_FullMethodName,
+		clusterpb.ClusterBackendService_GetClusterView_FullMethodName,
+		clusterpb.ClusterBackendService_UpdateNodeStatus_FullMethodName,
+		clusterpb.ClusterBackendService_WatchClusterUpdates_FullMethodName,
+		clusterpb.ClusterBackendService_ListClusterMembers_FullMethodName,
+		clusterpb.ClusterBackendService_GetBlobPayload_FullMethodName,
+		clusterpb.ClusterBackendService_DeliverRaftMessages_FullMethodName,
+		clusterpb.ClusterBackendService_GetRaftSpace_FullMethodName,
+		clusterpb.ClusterBackendService_ListRaftSpaces_FullMethodName,
+		clusterpb.ClusterBackendService_ExecuteRaftGraphRead_FullMethodName,
+		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName,
+		clusterpb.ClusterBackendService_ExecuteRaftSemanticRead_FullMethodName,
+		clusterpb.ClusterBackendService_ExecuteRaftAutomationRuntimeRead_FullMethodName,
+		clusterpb.ClusterBackendService_GetLocalGraphConsistency_FullMethodName,
+		clusterpb.ClusterBackendService_CheckLocalBackupReadiness_FullMethodName:
+		return true
+	default:
+		return false
+	}
 }
