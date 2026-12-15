@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"strings"
 
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
@@ -38,5 +37,5 @@ func startupStreamInterceptor(gate *quiesce.Gate) grpc.StreamServerInterceptor {
 }
 
 func isStartupPeerMethod(method string) bool {
-	return strings.HasPrefix(strings.TrimSpace(method), "/"+clusterpb.ClusterBackendService_ServiceDesc.ServiceName+"/")
+	return method == clusterpb.ClusterBackendService_DeliverRaftMessages_FullMethodName
 }

@@ -49,7 +49,7 @@ func TestStartupUnaryInterceptorAllowsOnlyPeerTransportUntilRelease(t *testing.T
 	}
 }
 
-func TestStartupStreamInterceptorAllowsPeerTransport(t *testing.T) {
+func TestStartupStreamInterceptorBlocksNonRaftPeerStreams(t *testing.T) {
 	t.Parallel()
 	gate := quiesce.NewGate("startup-stream-test")
 	if _, err := gate.Quiesce(context.Background(), quiesce.Request{Mode: quiesce.ModeStartup, Source: "test"}); err != nil {
@@ -71,8 +71,11 @@ func TestStartupStreamInterceptorAllowsPeerTransport(t *testing.T) {
 	}
 
 	peerMethod := "/" + clusterpb.ClusterBackendService_ServiceDesc.ServiceName + "/WatchClusterUpdates"
-	if err := interceptor(nil, stream, &grpc.StreamServerInfo{FullMethod: peerMethod}, handler); err != nil || !called {
-		t.Fatalf("peer stream called=%v err=%v", called, err)
+	if err := interceptor(nil, stream, &grpc.StreamServerInfo{FullMethod: peerMethod}, handler); status.Code(err) != codes.Unavailable {
+		t.Fatalf("non-Raft peer stream error = %v, want unavailable", err)
+	}
+	if called {
+		t.Fatal("non-Raft peer stream handler ran while startup gate was closed")
 	}
 }
 
