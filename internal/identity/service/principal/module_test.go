@@ -80,8 +80,8 @@ func TestStandaloneBootstrapCreatesSystemAdminPrincipal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPrincipals() error = %v", err)
 	}
-	if len(principals) != 2 {
-		t.Fatalf("expected admin and automation bootstrap principals, got %#v", principals)
+	if len(principals) != 3 {
+		t.Fatalf("expected admin, automation and managed-generation bootstrap principals, got %#v", principals)
 	}
 	admin, err := m.FindPrincipal(ctx, "admin", "")
 	if err != nil {
@@ -97,6 +97,17 @@ func TestStandaloneBootstrapCreatesSystemAdminPrincipal(t *testing.T) {
 	ok, err := m.HasCapability(ctx, automationPrincipal.ID, "automation.worker")
 	if err != nil || !ok {
 		t.Fatalf("automation service principal should have worker capability, ok=%v err=%v", ok, err)
+	}
+	managedGeneration, err := m.GetPrincipal(ctx, ServicePrincipalManagedGeneration)
+	if err != nil {
+		t.Fatalf("GetPrincipal(managed generation) error = %v", err)
+	}
+	if managedGeneration.Kind != PrincipalKindService || managedGeneration.State != PrincipalStateActive || managedGeneration.LoginEnabled {
+		t.Fatalf("unexpected managed-generation service principal: %#v", managedGeneration)
+	}
+	ok, err = m.HasCapability(ctx, managedGeneration.ID, "managed-generation.worker")
+	if err != nil || !ok {
+		t.Fatalf("managed-generation service principal should have worker capability, ok=%v err=%v", ok, err)
 	}
 	if admin.Username != "admin" || admin.Kind != PrincipalKindHuman || admin.State != PrincipalStateActive || !admin.LoginEnabled {
 		t.Fatalf("unexpected bootstrap principal: %#v", admin)

@@ -37,6 +37,8 @@ func canonicalRole(role string) string {
 		return RoleAutomationAdmin
 	case "automation_worker", "automation.worker":
 		return RoleAutomationWorker
+	case "managed_generation_worker", "managed-generation.worker":
+		return RoleManagedGeneration
 	case "storage_admin", "backup.operator":
 		return RoleBackupOperator
 	case "mesh_admin", "cluster.operator":
@@ -249,6 +251,8 @@ func roleCapabilities(role string) []string {
 		return []string{"space.read", "domain.read", "graph.read", "query.run", "blob.read", "metadata.read", "semantic.search", "index.read", "retrieval.execute", "retrieval.explain", "embedding.set.read", "derived.data.read", "derived.data.subscribe"}
 	case RoleAutomationWorker:
 		return []string{"automation.worker"}
+	case RoleManagedGeneration:
+		return []string{"managed-generation.worker", "embedding.set.read", "embedding.set.write", "derived.data.read", "derived.data.publish", "inference.profile.read"}
 	case RoleSemanticMaintenance:
 		return []string{"semantic.manage", "index.read", "retrieval.maintenance.read", "retrieval.maintenance.manage", "retrieval.storage.inspect", "retrieval.storage.apply", "graph.read", "query.run", "embedding.set.read", "embedding.set.write", "embedding.set.delete", "derived.data.read", "derived.data.publish", "derived.data.subscribe"}
 	case RoleImportWorker:

@@ -43,6 +43,7 @@ import (
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
+	retrievalstorage "github.com/myceldb/mycel/internal/retrieval/storage"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	lexicalcutover "github.com/myceldb/mycel/internal/search/lexical/cutover"
@@ -98,6 +99,7 @@ type Config struct {
 	DerivedDataManager       *derivedservice.Module
 	IndexManager             *indexservice.Module
 	SearchProfileManager     *profileservice.Module
+	RetrievalStorageManager  *retrievalstorage.Service
 	IndexStorage             *indexstorage.Store
 	IndexWorker              *indexservice.BuildWorker
 	SchemaBackfillWorker     *schemaservice.SchemaBackfillWorker
@@ -302,6 +304,20 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			return nil, fmt.Errorf("construct admin search profile service: %w", constructErr)
 		}
 		adminv1.RegisterAdminSearchProfileServiceServer(grpcServer, profileAPI)
+	}
+	if cfg.RetrievalStorageManager != nil {
+		if !phase5DomainAuthorizationOK {
+			return nil, fmt.Errorf("retrieval storage API authorization dependency is incomplete")
+		}
+		storageKey, deriveErr := cfg.TokenManager.DeriveKey("retrieval-storage-v1")
+		if deriveErr != nil {
+			return nil, fmt.Errorf("derive retrieval storage token key: %w", deriveErr)
+		}
+		storageAPI, constructErr := adminapi.NewAdminRetrievalStorageService(cfg.RetrievalStorageManager, phase5DomainAuthorizer, storageKey)
+		if constructErr != nil {
+			return nil, fmt.Errorf("construct retrieval storage service: %w", constructErr)
+		}
+		adminv1.RegisterAdminRetrievalStorageServiceServer(grpcServer, storageAPI)
 	}
 	if cfg.IndexWorker != nil || cfg.SchemaBackfillWorker != nil || cfg.MaintenanceScheduler != nil {
 		maintenanceGraph, revisionOK := cfg.GraphManager.(retrievalMaintenanceGraph)
@@ -532,6 +548,11 @@ func defaultQuiesceReadOnlyMethods() map[string]bool {
 		adminv1.AdminRetrievalMaintenanceService_GetRetrievalMaintenanceOperation_FullMethodName:   true,
 		adminv1.AdminRetrievalMaintenanceService_ListRetrievalMaintenanceOperations_FullMethodName: true,
 		adminv1.AdminRetrievalMaintenanceService_WatchRetrievalMaintenanceOperation_FullMethodName: true,
+		adminv1.AdminRetrievalStorageService_InspectRetrievalStorage_FullMethodName:                true,
+		adminv1.AdminRetrievalStorageService_PlanRetrievalStorageAction_FullMethodName:             true,
+		adminv1.AdminRetrievalStorageService_GetRetrievalStorageOperation_FullMethodName:           true,
+		adminv1.AdminRetrievalStorageService_ListRetrievalStorageOperations_FullMethodName:         true,
+		adminv1.AdminRetrievalStorageService_WatchRetrievalStorageOperation_FullMethodName:         true,
 		adminv1.AdminUsageAccountingService_GetUsage_FullMethodName:                                true,
 		adminv1.AdminUsageAccountingService_BatchGetUsage_FullMethodName:                           true,
 		adminv1.AdminUsageAccountingService_ListUsage_FullMethodName:                               true,

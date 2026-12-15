@@ -431,25 +431,30 @@ func (m *Module) PublishEmbeddingSet(ctx context.Context, input PublishSetInput)
 		return PublicationResult{}, status.Error(codes.Aborted, "embedding domain revision changed while publishing")
 	}
 	var current *embeddingmodel.Set
-	var highestGeneration uint64
+	var highestPublishedGeneration uint64
 	for index := range sets {
 		candidate := sets[index]
 		if !samePublicationIdentity(candidate, set.Owner, set.DefinitionVersionID) || candidate.ID == set.ID {
 			continue
 		}
-		if candidate.Generation > highestGeneration {
-			highestGeneration = candidate.Generation
+		validPublication := candidate.State == embeddingmodel.SetStatePublished || candidate.State == embeddingmodel.SetStateSuperseded
+		if validPublication && candidate.Generation > highestPublishedGeneration {
+			highestPublishedGeneration = candidate.Generation
 		}
 		if candidate.State == embeddingmodel.SetStatePublished {
 			copy := candidate
 			current = &copy
 		}
-		if set.WorkEpochID != "" && candidate.WorkEpochID == set.WorkEpochID && (candidate.State == embeddingmodel.SetStatePublished || candidate.State == embeddingmodel.SetStateSuperseded) {
+		if set.WorkEpochID != "" && candidate.WorkEpochID == set.WorkEpochID && validPublication {
 			return PublicationResult{}, reasonError(codes.FailedPrecondition, ReasonObsoletePublication, "derived work epoch already has a valid publication", "NEW_IDENTITY", nil)
 		}
 	}
-	if set.Generation <= highestGeneration {
-		return PublicationResult{}, reasonError(codes.FailedPrecondition, ReasonObsoletePublication, "older embedding generation cannot replace a newer generation", "NEW_IDENTITY", nil)
+	// BUILDING and READY generations are competing work, not valid publication
+	// authority. Publication is first-valid-wins under the domain revision and
+	// publication-base transaction; failed or merely prepared newer work must
+	// not prevent another valid candidate from publishing.
+	if set.Generation <= highestPublishedGeneration {
+		return PublicationResult{}, reasonError(codes.FailedPrecondition, ReasonObsoletePublication, "older embedding generation cannot replace a newer valid publication", "NEW_IDENTITY", nil)
 	}
 	if set.PublicationBaseSetID == "" {
 		if current != nil {

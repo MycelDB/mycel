@@ -39,6 +39,7 @@ existing authority, security and resource invariant.
 | Phase 8 snapshot-complete lexical serving and cutover | Approved | [`phase-8-lexical-serving-cutover-implementation-plan.md`](phase-8-lexical-serving-cutover-implementation-plan.md) records typed lexical Execute/Explain, exact DAAT, coherent read views and retained revisions, authorization-first fallback, production native runtime registration, persistent standalone cutover, system-Raft all-member promotion/rollback authority, restart and leader-change recovery, SDK/Console delivery, and expanded Lab source qualification; [`phase-8-exit-review.md`](phase-8-exit-review.md) records clean synchronized approval and authorizes Phase 9. |
 | Phase 9 shared retrieval planning and execution | Approved | [`phase-9-shared-retrieval-planning-execution-implementation-plan.md`](phase-9-shared-retrieval-planning-execution-implementation-plan.md) records the typed QueryService contract, structural direct GQL `SEARCH`, neutral logical/physical operators, execution-wide limits, plan-template cache, unified cursors, SDK/Console delivery and Lab exit gates; [`phase-9-exit-review.md`](phase-9-exit-review.md) records clean synchronized qualification and approval. |
 | Phase 10 Search Profiles, graph-assisted retrieval and hybrid fusion | Approved | [`phase-10-search-profiles-hybrid-retrieval-implementation-plan.md`](phase-10-search-profiles-hybrid-retrieval-implementation-plan.md) records the coordinated public contract, authoritative profile catalog, neutral compilation, projection, graph roles, weighted RRF, clients, Console and Lab gates; [`phase-10-exit-review.md`](phase-10-exit-review.md) records synchronized clean-source qualification and approval. |
+| Phase 11 managed inference, generation cutover and replacement qualification | Active | [`phase-11-managed-inference-generation-cutover-implementation-plan.md`](phase-11-managed-inference-generation-cutover-implementation-plan.md) records authoritative managed/external generation, replacement maintenance, guarded retrieval-storage inspection/planning/apply, clients, Console and Lab gates. |
 
 ## Baseline rules
 
@@ -78,7 +79,8 @@ with exit approval recorded in
 [`phase-9-exit-review.md`](phase-9-exit-review.md), with its tranche record in
 [`phase-9-shared-retrieval-planning-execution-implementation-plan.md`](phase-9-shared-retrieval-planning-execution-implementation-plan.md). Phase 10 is approved under
 [`phase-10-exit-review.md`](phase-10-exit-review.md), with its tranche record in
-[`phase-10-search-profiles-hybrid-retrieval-implementation-plan.md`](phase-10-search-profiles-hybrid-retrieval-implementation-plan.md).
+[`phase-10-search-profiles-hybrid-retrieval-implementation-plan.md`](phase-10-search-profiles-hybrid-retrieval-implementation-plan.md). Phase 11 is active under
+[`phase-11-managed-inference-generation-cutover-implementation-plan.md`](phase-11-managed-inference-generation-cutover-implementation-plan.md).
 The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting

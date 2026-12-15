@@ -10,6 +10,7 @@ import (
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	retrievalstorage "github.com/myceldb/mycel/internal/retrieval/storage"
 	profilemodel "github.com/myceldb/mycel/internal/search/profile/model"
 	profileservice "github.com/myceldb/mycel/internal/search/profile/service"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -47,6 +48,73 @@ func Error(code codes.Code, reason, message string, retry commonv1.RetryDisposit
 		return st.Err()
 	}
 	return withDetails.Err()
+}
+
+func Storage(err error) error {
+	if err == nil {
+		return nil
+	}
+	if hasMycelErrorInfo(err) {
+		return err
+	}
+	var typed *retrievalstorage.ServiceError
+	if !errors.As(err, &typed) {
+		switch {
+		case errors.Is(err, retrievalstorage.ErrInvalidScope):
+			return Error(codes.InvalidArgument, "INVALID_ARGUMENT", "retrieval storage scope is invalid", commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, nil)
+		case errors.Is(err, context.Canceled):
+			return status.Error(codes.Canceled, "retrieval storage request was cancelled")
+		case errors.Is(err, context.DeadlineExceeded):
+			return status.Error(codes.DeadlineExceeded, "retrieval storage request deadline was reached")
+		default:
+			return Error(codes.Internal, "INTERNAL", "retrieval storage request failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+		}
+	}
+	detail := &commonv1.MycelErrorDetail{StorageCompatibility: &commonv1.StorageCompatibilityErrorDetail{PlanId: typed.PlanID, ExpectedInventoryDigest: digestBytes(typed.ExpectedInventoryDigest), ObservedInventoryDigest: digestBytes(typed.ObservedInventoryDigest), ExpectedPlanDigest: digestBytes(typed.ExpectedPlanDigest), Action: storageActionName(typed.Action), RequiresDomainQuiescence: typed.Requirements.DomainQuiescence, RequiresVerifiedBackup: typed.Requirements.VerifiedBackup, RequiresExternalDataAcknowledgement: typed.Requirements.ExternalDataAcknowledgment}}
+	switch typed.Reason {
+	case retrievalstorage.ReasonInvalidArgument:
+		return Error(codes.InvalidArgument, "INVALID_ARGUMENT", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, detail)
+	case retrievalstorage.ReasonStoragePlanStale:
+		return Error(codes.Aborted, "STORAGE_PLAN_STALE", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, detail)
+	case retrievalstorage.ReasonStorageConfirmationRequired:
+		return Error(codes.FailedPrecondition, "STORAGE_CONFIRMATION_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	case retrievalstorage.ReasonStorageBackupRequired:
+		return Error(codes.FailedPrecondition, "STORAGE_BACKUP_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	case retrievalstorage.ReasonStorageQuiescenceRequired:
+		return Error(codes.FailedPrecondition, "STORAGE_QUIESCENCE_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, detail)
+	case retrievalstorage.ReasonStorageActionUnsupported:
+		return Error(codes.FailedPrecondition, "MIGRATION_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	case retrievalstorage.ReasonIdempotencyConflict:
+		return Error(codes.Aborted, "IDEMPOTENCY_CONFLICT", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, detail)
+	case retrievalstorage.ReasonOperationNotFound:
+		return status.Error(codes.NotFound, "retrieval storage operation was not found")
+	case retrievalstorage.ReasonOperationNotCancellable:
+		return Error(codes.FailedPrecondition, "OPERATION_NOT_CANCELLABLE", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, detail)
+	default:
+		return Error(codes.Internal, "INTERNAL", "retrieval storage request failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	}
+}
+
+func digestBytes(value [32]byte) []byte {
+	if value == ([32]byte{}) {
+		return nil
+	}
+	return append([]byte(nil), value[:]...)
+}
+
+func storageActionName(action retrievalstorage.Action) string {
+	switch action {
+	case retrievalstorage.ActionValidate:
+		return "VALIDATE"
+	case retrievalstorage.ActionRebuildDerived:
+		return "REBUILD_DERIVED"
+	case retrievalstorage.ActionArchiveAmbiguousLegacy:
+		return "ARCHIVE_AMBIGUOUS_LEGACY"
+	case retrievalstorage.ActionResetAuthoritativeEmbeddings:
+		return "RESET_AUTHORITATIVE_EMBEDDINGS"
+	default:
+		return "UNSPECIFIED"
+	}
 }
 
 func Retrieval(err error, evidence *commonv1.RetrievalErrorDetail) error {

@@ -15,6 +15,7 @@ import (
 	"github.com/myceldb/mycel/internal/encryption"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	identityservice "github.com/myceldb/mycel/internal/identity/service"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	"github.com/myceldb/mycel/internal/wal"
 	"gopkg.in/yaml.v3"
 )
@@ -173,7 +174,13 @@ func TestPhase8OfflineRestoreArchiveBootsDaemonAndListsResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPrincipals(restored) error = %v", err)
 	}
-	if len(principals) == 0 || principals[0].Username != "admin" {
+	foundAdmin := false
+	foundManagedGeneration := false
+	for _, principal := range principals {
+		foundAdmin = foundAdmin || principal.Username == "admin"
+		foundManagedGeneration = foundManagedGeneration || principal.ID == principalservice.ServicePrincipalManagedGeneration
+	}
+	if !foundAdmin || !foundManagedGeneration {
 		t.Fatalf("unexpected restored principals: %#v", principals)
 	}
 }
