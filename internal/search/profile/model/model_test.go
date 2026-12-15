@@ -75,6 +75,19 @@ func TestVersionRejectsUnsafeProfileShapes(t *testing.T) {
 	}
 }
 
+func TestProfileVersionRejectsApproximateAndAcceptsAutoAsExact(t *testing.T) {
+	approximate := validVersion()
+	approximate.Policy.Accuracy = retrievalmodel.AccuracyApproximate
+	if err := approximate.Validate(); err == nil {
+		t.Fatal("approximate production profile was accepted")
+	}
+	auto := validVersion()
+	auto.Policy.Accuracy = retrievalmodel.AccuracyAuto
+	if err := auto.Validate(); err != nil {
+		t.Fatalf("AUTO profile did not resolve through the exact production policy: %v", err)
+	}
+}
+
 func TestLifecycleTransitionsFailClosed(t *testing.T) {
 	if err := ValidateLifecycleTransition(VersionLifecyclePreparing, VersionLifecycleActive); err != nil {
 		t.Fatal(err)

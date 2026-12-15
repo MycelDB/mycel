@@ -172,6 +172,39 @@ func TestProfileLifecycleValidationAndStaleActivation(t *testing.T) {
 	}
 }
 
+func TestProfileDependencyChangeInvalidatesValidation(t *testing.T) {
+	ctx := context.Background()
+	domainID := uuid.New()
+	scope := Scope{SpaceID: "space-a", DomainID: domainID.String()}
+	authority := newFakeAuthority(domainID)
+	index, indexVersion := provisionLexicalIndex(t, authority, scope)
+	module, err := New(authority, nil, fixedClock{time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := module.CreateProfile(ctx, CreateProfileInput{Scope: scope, PrincipalID: "principal", Key: "knowledge", DisplayName: "Knowledge", IdempotencyKey: "profile-create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, _, err := module.CreateVersion(ctx, CreateVersionRequest{Scope: scope, PrincipalID: "principal", ProfileID: root.ID, Version: profileVersion(index, indexVersion), ProfileETag: root.ETag, IdempotencyKey: "profile-version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, _ := indexmodel.RequestDigest("changed-dependency")
+	authority.mu.Lock()
+	stored := authority.current.Catalog.IndexVersions[indexVersion.ID]
+	stored.StructuralFingerprint = changed
+	authority.current.Catalog.IndexVersions[indexVersion.ID] = stored
+	authority.mu.Unlock()
+	plan, err := module.ValidateVersion(ctx, scope, version.ID, version.ETag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Valid || len(plan.Diagnostics) == 0 || plan.Diagnostics[0].Code != "DEPENDENCY_CHANGED" {
+		t.Fatalf("dependency-changed plan=%+v", plan)
+	}
+}
+
 func TestProfileIdempotencyAndJournalEvidence(t *testing.T) {
 	ctx := context.Background()
 	domainID := uuid.New()

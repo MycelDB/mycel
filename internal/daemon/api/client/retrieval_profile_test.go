@@ -498,6 +498,12 @@ func TestSearchProfileOptionalDegradationRequiresBothProfileAndPolicyAuthorizati
 	if _, err := service.ExecuteSearchProfile(ctx, request); err == nil {
 		t.Fatal("optional path degraded without partial-result authorization")
 	}
+	version.Policy.PartialResults = retrievalmodel.PartialResultsAllow
+	version.RetrievalPaths[1].FailurePolicy = profilemodel.PathFailureRequired
+	resolver.version = version.Normalized()
+	if _, err := service.ExecuteSearchProfile(ctx, request); err == nil {
+		t.Fatal("required path failure did not fail the profile execution")
+	}
 }
 
 func TestSearchProfileFinalSecurityChangeFailsBeforeContinuationRetention(t *testing.T) {
