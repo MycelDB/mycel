@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	activityservice "github.com/myceldb/mycel/internal/activity/service"
@@ -117,6 +118,7 @@ type Config struct {
 	LexicalCutover           *lexicalcutover.Controller
 	TokenManager             *daemonauth.TokenManager
 	Quiesce                  *quiesce.Coordinator
+	StartupGate              *quiesce.Gate
 	IngressGate              *quiesce.Gate
 	QuiesceExempt            map[string]bool
 	Logger                   *slog.Logger
@@ -149,6 +151,8 @@ type Server struct {
 	healthHTTP            *http.Server
 	healthListener        net.Listener
 	metrics               *observabilitymetrics.Phase13
+	serving               chan struct{}
+	servingOnce           sync.Once
 }
 
 func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
@@ -245,8 +249,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			setter.SetObservabilityObserver(diagnostics)
 		}
 	}
-	unaryInterceptors = append(unaryInterceptors, clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
-	streamInterceptors = append(streamInterceptors, clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
+	unaryInterceptors = append(unaryInterceptors, startupUnaryInterceptor(cfg.StartupGate), clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
+	streamInterceptors = append(streamInterceptors, startupStreamInterceptor(cfg.StartupGate), clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
 	baseOptions := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(16 * 1024 * 1024),
 		grpc.MaxSendMsgSize(16 * 1024 * 1024),
@@ -258,7 +262,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	serverOptions := append(baseOptions, opts...)
 	grpcServer := grpc.NewServer(serverOptions...)
-	acceptingWrites := func() bool { return cfg.IngressGate.Status().AcceptingWrites }
+	acceptingWrites := func() bool {
+		return (cfg.StartupGate == nil || cfg.StartupGate.Status().AcceptingWrites) && cfg.IngressGate.Status().AcceptingWrites
+	}
 	backendClient := cfg.BackendClient.WithForwardingConnPool(cfg.ForwardingConnPool)
 	monitor := readiness.New(cfg.ClusteringManager, cfg.RaftGroups, cfg.ClusterConfig.RaftNodeAddrs, acceptingWrites, backendClient.VerifyRaftReadiness)
 	if svc, ok := cfg.ClusteringServer.(*backend.Service); ok && cfg.RaftGroups != nil {
@@ -486,7 +492,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
-	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor, metrics: diagnostics}
+	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor, metrics: diagnostics, serving: make(chan struct{})}
 	if semantic, ok := cfg.SemanticManager.(interface{ StopDirtyWork() }); ok {
 		srv.stopSemanticDirtyWork = semantic.StopDirtyWork
 	}
@@ -620,6 +626,7 @@ func (s *Server) Serve() error {
 	if s == nil {
 		return fmt.Errorf("server is nil")
 	}
+	s.servingOnce.Do(func() { close(s.serving) })
 	if s.logger != nil {
 		s.logger.Info("grpc server listening", "addr", s.Addr())
 	}
@@ -741,6 +748,17 @@ func Start(ctx context.Context, cfg Config, opts ...grpc.ServerOption) (*Server,
 		errCh <- srv.Serve()
 		close(errCh)
 	}()
+	select {
+	case <-srv.serving:
+	case err := <-errCh:
+		if err == nil {
+			err = fmt.Errorf("grpc server stopped before serving")
+		}
+		return nil, nil, err
+	case <-ctx.Done():
+		srv.Stop()
+		return nil, nil, ctx.Err()
+	}
 	go func() {
 		<-ctx.Done()
 		srv.GracefulStop()

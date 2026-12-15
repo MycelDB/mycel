@@ -37,6 +37,7 @@ import (
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
 	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
+	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	lexicalruntime "github.com/myceldb/mycel/internal/search/lexical/runtime"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
@@ -288,12 +289,38 @@ func Run(ctx context.Context) int {
 		return 1
 	}
 	defer cutoverOperator.Close()
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, SearchProfileManager: searchProfiles, RetrievalStorageManager: retrievalStorage, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, LexicalCutover: lexicalCutover, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	var startupGate *quiesce.Gate
+	var startupLease quiesce.Lease
+	if cfg.Cluster.RaftRuntimeConfigured() {
+		startupGate = quiesce.NewGate("daemon-startup")
+		startupLease, err = startupGate.Quiesce(serverCtx, quiesce.Request{Reason: "consensus-backed startup bootstrap", Mode: quiesce.ModeStartup, Source: "daemon-startup"})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "myceld startup gate failed: %v\n", err)
+			return 1
+		}
+		defer func() {
+			if startupLease != nil {
+				_ = startupLease.Release(context.Background())
+			}
+		}()
+	}
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, SearchProfileManager: searchProfiles, RetrievalStorageManager: retrievalStorage, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, LexicalCutover: lexicalCutover, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, StartupGate: startupGate, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
 		return 1
 	}
 	defer stopServer()
+	if startupLease != nil {
+		if err := completeAuthoritativeBootstrap(serverCtx, cfg, inferenceService, schemaService, principalService, rt.Logger); err != nil {
+			fmt.Fprintf(os.Stderr, "myceld authoritative bootstrap failed: %v\n", err)
+			return 1
+		}
+		if err := startupLease.Release(serverCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "myceld startup gate release failed: %v\n", err)
+			return 1
+		}
+		startupLease = nil
+	}
 
 	rt.Logger.Info("daemon ready", "grpc_addr", grpcServer.Addr())
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.started", "Daemon started", nil)
@@ -310,6 +337,34 @@ func Run(ctx context.Context) int {
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.stopped", "Daemon stopped", nil)
 	rt.Logger.Info("daemon shutdown complete")
 	return 0
+}
+
+func completeAuthoritativeBootstrap(ctx context.Context, cfg config.Config, inferenceService *inferenceservice.Module, schemaService *schemaservice.Module, principalService *identityservice.PrincipalModule, logger *slog.Logger) error {
+	inferenceMigrationDeadline := time.Now().Add(30 * time.Second)
+	for {
+		_, err := inferenceService.MigrateLegacyInferenceResources(ctx, nil)
+		if err == nil {
+			break
+		}
+		if !cfg.Cluster.RaftRuntimeConfigured() || status.Code(err) != codes.Unavailable {
+			return fmt.Errorf("migrate authoritative inference resources: %w", err)
+		}
+		if time.Now().After(inferenceMigrationDeadline) {
+			return fmt.Errorf("migrate authoritative inference resources: timed out waiting for the system-Raft leader")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("migrate authoritative inference resources: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
+		return fmt.Errorf("migrate authoritative domain schemas: %w", err)
+	}
+	if err := principalService.EnsureBootstrapPrincipals(ctx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger); err != nil {
+		return fmt.Errorf("ensure bootstrap principals: %w", err)
+	}
+	return nil
 }
 
 func automationGraphConsumerSpec() graphnotification.ConsumerSpec {
@@ -678,34 +733,11 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		}
 		logger.Info("wal recovery complete", "applied_lsn", applied, "last_committed_lsn", rt.WAL.LastCommittedLSN(), "duration", time.Since(started))
 	}
-	inferenceMigrationDeadline := time.Now().Add(30 * time.Second)
-	for {
-		_, err := inferenceService.MigrateLegacyInferenceResources(ctx, nil)
-		if err == nil {
-			break
-		}
-		if !cfg.Cluster.RaftRuntimeConfigured() || status.Code(err) != codes.Unavailable {
+	if !cfg.Cluster.RaftRuntimeConfigured() {
+		if err := completeAuthoritativeBootstrap(ctx, cfg, inferenceService, schemaService, principalService, logger); err != nil {
 			_ = rt.Close()
-			return nil, fmt.Errorf("migrate authoritative inference resources: %w", err)
+			return nil, err
 		}
-		if time.Now().After(inferenceMigrationDeadline) {
-			_ = rt.Close()
-			return nil, fmt.Errorf("migrate authoritative inference resources: timed out waiting for the system-Raft leader")
-		}
-		select {
-		case <-ctx.Done():
-			_ = rt.Close()
-			return nil, fmt.Errorf("migrate authoritative inference resources: %w", ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("migrate authoritative domain schemas: %w", err)
-	}
-	if err := principalService.EnsureBootstrapPrincipals(ctx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger); err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("ensure bootstrap principals: %w", err)
 	}
 	// Local WAL durability and recovery remain active above; clustered operation is Raft-only.
 	writeTrace := writetrace.FromEnv()

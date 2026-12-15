@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	backupcore "github.com/myceldb/mycel/internal/backup"
 	"github.com/myceldb/mycel/internal/daemon/config"
@@ -137,6 +138,47 @@ func TestInitializeCreatesDataAndLogDirs(t *testing.T) {
 	for _, want := range []string{"daemon startup begins", "data directory ready", "log directory ready", "initializing service", "daemon initialization complete"} {
 		if !strings.Contains(logContent, want) {
 			t.Fatalf("expected log %q, got:\n%s", want, logContent)
+		}
+	}
+}
+
+func TestInitializeClusteredDefersConsensusBootstrapUntilPeerServerStarts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := config.Config{
+		DataDir:   t.TempDir(),
+		Mode:      "mesh",
+		LogLevel:  "debug",
+		LogFormat: "text",
+		NodeName:  "myceld-0",
+		GRPCAddr:  "127.0.0.1:0",
+		Cluster: config.ClusterConfig{
+			Name:                 "startup-order-test",
+			BackendAdvertiseAddr: "127.0.0.1:39091",
+			BackendAuthToken:     "startup-order-token",
+			RaftNodeCount:        3,
+			RaftPartitionCount:   1,
+			RaftReplicaFactor:    3,
+			RaftLocalNodeID:      1,
+			RaftNodeAddrs:        []string{"127.0.0.1:39091", "127.0.0.1:39092", "127.0.0.1:39093"},
+		},
+	}
+	rt, err := Initialize(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Initialize() should not wait for consensus-backed bootstrap before peer serving: %v", err)
+	}
+	defer rt.Close()
+	principals, ok := daemonruntime.ServiceAs[*identityservice.PrincipalModule](rt, identityservice.PrincipalModuleName)
+	if !ok {
+		t.Fatal("principal service is not registered")
+	}
+	rows, err := principals.ListPrincipals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Username == "admin" {
+			t.Fatalf("bootstrap principal was created before peer serving: %+v", row)
 		}
 	}
 }

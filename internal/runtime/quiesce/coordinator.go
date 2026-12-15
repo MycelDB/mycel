@@ -13,6 +13,9 @@ import (
 type Mode string
 
 const (
+	// ModeStartup keeps public ingress closed while peer transport is available
+	// for consensus-backed bootstrap and retained-state migration.
+	ModeStartup Mode = "startup"
 	// ModeBackup is used when services are quiesced for data-directory backup.
 	ModeBackup Mode = "backup"
 	// ModeLexicalCutover drains cluster work while the replicated lexical
