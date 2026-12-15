@@ -222,6 +222,8 @@ func logicalStructuredPredicate(expression *clientv1.Expr) *querylogical.Predica
 		return logicalStructuredBooleanPredicate(querylogical.PredicateAndOp, value.And.GetExprs())
 	case *clientv1.Expr_Or:
 		return logicalStructuredBooleanPredicate(querylogical.PredicateOrOp, value.Or.GetExprs())
+	case *clientv1.Expr_Not:
+		return querylogical.NotPredicate(logicalStructuredPredicate(value.Not.GetExpr()))
 	case *clientv1.Expr_PropertyEquals:
 		left := querylogical.FieldValue(value.PropertyEquals.GetAlias(), value.PropertyEquals.GetName())
 		right := logicalProtoLiteral(value.PropertyEquals.GetValue())

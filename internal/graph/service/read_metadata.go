@@ -154,6 +154,26 @@ func (r *ReadMetadataRecorder) Snapshot() []ReadMetadata {
 	return out
 }
 
+// DependencyView identifies the dependencies captured so far without exposing
+// their IDs in a continuation. Call before recording per-node read dependencies.
+func (r *ReadMetadataRecorder) DependencyView() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	dependencies := make([]RevisionDependency, 0, len(r.dependencies))
+	for _, dependency := range r.dependencies {
+		dependencies = append(dependencies, dependency)
+	}
+	sort.Slice(dependencies, func(i, j int) bool {
+		if dependencies[i].Kind != dependencies[j].Kind {
+			return dependencies[i].Kind < dependencies[j].Kind
+		}
+		return dependencies[i].ID < dependencies[j].ID
+	})
+	payload, _ := json.Marshal(dependencies) // scalar-only struct, always encodable
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:])
+}
+
 func (r *ReadMetadataRecorder) Summary() *ReadMetadata {
 	entries := r.Snapshot()
 	if len(entries) == 0 {

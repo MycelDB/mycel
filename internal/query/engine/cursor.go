@@ -181,6 +181,9 @@ func validateIndexedCursorSnapshot(prepared PreparedQuery, cursor indexedCursor)
 		return staleCursor("cursor graph scope does not match the prepared query", nil)
 	}
 	if cursor.TransactionID == tx.ID && cursor.BaseRevision == tx.BaseRevision {
+		if prepared.Physical.Family == queryphysical.FamilyBoundedNegation && cursor.ReadViewIdentity != prepared.readViewIdentity {
+			return staleCursor("bounded predicate NOT cursor security view changed", nil)
+		}
 		// Version-1 cursors issued before read-view binding omitted this field. They
 		// remain compatible only with an unchanged/empty read-only view.
 		if cursor.ReadViewIdentity != prepared.readViewIdentity && !(cursor.Version == 1 && cursor.ReadViewIdentity == "" && prepared.readViewIdentity == "0") {

@@ -38,6 +38,12 @@ func MutationStatement(source Source, mutation Mutation) Statement {
 	}
 }
 
+// ContainsNot reports unary predicate negation, including in a mutation match.
+func (s Statement) ContainsNot() bool {
+	return (s.Read != nil && s.Read.Predicate.ContainsNot()) ||
+		(s.Mutation != nil && s.Mutation.Match != nil && s.Mutation.Match.Predicate.ContainsNot())
+}
+
 // Comparable removes adapter provenance and opaque continuation state while
 // retaining statement semantics.
 func (s Statement) Comparable() Statement {

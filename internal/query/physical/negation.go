@@ -45,6 +45,9 @@ func (p planner) planBoundedNegation(q querylogical.Query) (Plan, error) {
 	if q.Safety.MaxNodes > 0 {
 		maxNodes = min(maxNodes, int64(q.Safety.MaxNodes))
 	}
+	if int64(len(ids)) > maxNodes {
+		return Plan{}, querylogical.NewError(querylogical.ErrorResourceExhausted, "plan query", "node ID universe exceeds the query budget", nil)
+	}
 	limits := p.resourceLimits(q, FamilyBoundedNegation)
 	limits.MaxCandidates, limits.MaxNodesLoaded, limits.MaxIndexEntries = maxNodes, maxNodes, maxNodes
 	return Plan{

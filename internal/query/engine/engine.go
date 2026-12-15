@@ -49,6 +49,10 @@ type ExecutionContext struct {
 	Transaction sessionmodel.GraphTransaction
 	Budget      WorkBudget
 	Now         time.Time
+	// NegationSecurityView binds bounded-read continuations to the caller's
+	// verified authorization and graph visibility epochs. The caller rechecks
+	// those epochs before returning the result.
+	NegationSecurityView string
 }
 
 // WorkBudget is the shared bounded-runtime resource vocabulary.
@@ -174,6 +178,9 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 		return querylogical.Result{}, err
 	}
 	prepared.readViewIdentity = readViewIdentity
+	if prepared.Physical.Family == queryphysical.FamilyBoundedNegation && execution.NegationSecurityView != "" {
+		prepared.readViewIdentity += ":security:" + execution.NegationSecurityView
+	}
 	cursor, err := decodeIndexedCursor(prepared)
 	if err != nil {
 		return querylogical.Result{}, err

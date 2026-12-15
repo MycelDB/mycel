@@ -352,7 +352,12 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		WithClientRequestRouter(clientRouter).
 		WithCommitOutcomeCallerValidator(commitOutcomeCallerValidator(cfg))
 	graphAPI := clientapi.NewGraphService(cfg.SessionManager, cfg.GraphManager, cfg.BlobManager).WithSpaceManager(cfg.SpaceManager).WithLogger(cfg.Logger).WithClientRequestRouter(clientRouter)
+	var negationNodes queryengine.BoundedNodeLookup
+	if !cfg.ClusterConfig.RaftRuntimeConfigured() && cfg.RaftGroups == nil {
+		negationNodes, _ = cfg.GraphManager.(queryengine.BoundedNodeLookup)
+	}
 	queryEngine := queryengine.New(queryengine.Ports{
+		NegationNodes:      negationNodes,
 		Entities:           cfg.GraphManager,
 		Traversals:         cfg.GraphManager,
 		Indexes:            cfg.GraphManager,
@@ -360,7 +365,12 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		SemanticCandidates: clientapi.NewQuerySemanticCandidateReader(cfg.SemanticManager),
 		Mutations:          cfg.GraphManager,
 	})
-	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithClientRequestRouter(clientRouter)
+	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).
+		WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).
+		WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithClientRequestRouter(clientRouter).
+		WithBoundedQueryCallerValidator(func(ctx context.Context, principal daemonauth.Principal) error {
+			return validateAuthSession(ctx, cfg.PrincipalManager, principal)
+		})
 	searchAPI := clientapi.NewSearchService(cfg.LexicalManager, cfg.SpaceManager, cfg.GraphManager).WithHybridRRFRankConstant(cfg.SearchConfig.HybridRRFK).WithSemanticManager(cfg.SemanticManager).WithClientRequestRouter(clientRouter)
 	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
 		searchAPI.WithGraphWriteRouteProvider(provider)
@@ -479,6 +489,9 @@ func defaultQuiesceReadOnlyMethods() map[string]bool {
 	return map[string]bool{
 		commonv1.AuthService_GetServerCompatibility_FullMethodName:                                 true,
 		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName:                         true,
+		clientv1.QueryService_GetQueryCapabilities_FullMethodName:                                  true,
+		clientv1.QueryService_ExplainBoundedQuery_FullMethodName:                                   true,
+		clientv1.QueryService_ExecuteBoundedQuery_FullMethodName:                                   true,
 		clientv1.QueryService_ExecuteQuery_FullMethodName:                                          true,
 		clientv1.QueryService_ExecuteGQL_FullMethodName:                                            true,
 		clientv1.SearchService_Search_FullMethodName:                                               true,

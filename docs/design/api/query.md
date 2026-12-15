@@ -315,7 +315,7 @@ Implementations may cap page size. Query plans use checksum-protected opaque cur
 
 QPC0 freezes these MVP semantics so GQL and structured API behavior can converge:
 
-- Boolean precedence is `AND` before `OR`; parentheses explicitly group predicates.
+- Boolean precedence is unary `NOT`, then `AND`, then `OR`; parentheses explicitly group predicates. Unary `NOT` requires a supported bounded plan.
 - Missing fields and explicit null values are treated as null for `IS NULL` / structured `NullExpr(is_null=true)`. `IS NOT NULL` / `is_null=false` requires a present non-null field value.
 - Property equality compares normalized property values using the daemon query value comparison rules. Missing values do not match equality predicates.
 - String predicates (`CONTAINS`, `STARTS WITH`, `ENDS WITH`) are case-insensitive and evaluate against the string rendering of the target value.
@@ -324,13 +324,23 @@ QPC0 freezes these MVP semantics so GQL and structured API behavior can converge
 - Result shaping order is stable: project or aggregate/group, apply `DISTINCT` to encoded projected rows, apply `ORDER BY`, apply zero-based non-negative `OFFSET`, apply `limit` / `FETCH`, then apply response cursor pagination.
 - General `ORDER BY` is production-supported through an ordered index where available or through budgeted blocking sort/Top-N on an explicit bounded full-scan plan. Domains that prohibit broad search fail closed when no permitted index path exists.
 
-## Bounded predicate negation (engine only)
+## Bounded predicate negation
 
-The native engine can plan unary `NOT` over a finite primary-key universe
-when composition supplies the bounded point-lookup port. The daemon does not
-advertise or enable that port yet. GQL parses unary `NOT` before `AND` and `OR`,
-without changing `IS NOT NULL`, but a daemon without the port rejects the plan.
-Mutations and the legacy GQL executor reject unary `NOT`.
+An authorized standalone read-only transaction in a domain that permits
+explicit search can use unary `NOT` if `GetQueryCapabilities` returns
+`bounded_predicate_negation`. The caller must use the transaction's auth
+session and have `graph.read` and `query.run`. The graph subsystem must
+already have the transaction's store open; the bounded lookup cannot
+open/replay a store. Raft
+mode does not advertise the capability. Discovery is not a promise that any
+particular predicate or snapshot is usable.
+
+For structured requests, use `ExplainBoundedQuery` and `ExecuteBoundedQuery`.
+Do not send `NotExpr` to older `ExplainQuery` or `ExecuteQuery` methods or
+retry through those methods: older daemons may ignore an unknown predicate
+arm. Unary GQL `NOT` is available through single-statement `ExecuteGQL` and
+`ExplainGQL`, without changing `IS NOT NULL`. Scripts, mutations, and
+read-write transactions do not support unary `NOT`.
 
 `BoundedNodeIDComplement` accepts a single node pattern in a read-only
 transaction. It uses explicit canonical node UUIDs or positive `node_id`
@@ -344,11 +354,13 @@ RETURN n
 
 The operator reads at most 256 exact IDs in stable ID order, applies the bound
 predicate to visible nodes at the same transaction snapshot, then uses normal
-query shaping and plan-bound continuations. Smaller budgets can reject the
+query shaping. Continuations bind the plan, transaction and authorization
+view. Start a fresh query when the view changes. Smaller budgets can reject the
 plan's universe; a query or page limit does not make a wider universe safe.
 Explain identifies `BoundedNodeIDComplement`, the `node_id` index, and no full
-scan. Label-only complements, traversal, retrieval predicates, and a missing
-compatible port are unsupported. No broad read or index build is used to
+scan. A label, positive tag filter, or result limit is not an explicit ID
+anchor. Traversal, retrieval predicates, and a missing compatible port are
+unsupported. No broad read or index build is used to
 satisfy the plan.
 
 `NOT (n.kind = 'archived')` also matches visible nodes lacking `kind` in the

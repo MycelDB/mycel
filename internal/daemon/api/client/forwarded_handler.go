@@ -78,6 +78,10 @@ func (h ForwardedClientHandler) HandleForwardedClientRequest(ctx context.Context
 		return h.handleGraphReorderChildren(ctx, req)
 	case clientv1.GraphService_ApplyGraphOperations_FullMethodName:
 		return h.handleGraphApplyOperations(ctx, req)
+	case clientv1.QueryService_GetQueryCapabilities_FullMethodName,
+		clientv1.QueryService_ExecuteBoundedQuery_FullMethodName,
+		clientv1.QueryService_ExplainBoundedQuery_FullMethodName:
+		return h.handleBoundedQuery(ctx, req)
 	case clientv1.QueryService_ExecuteQuery_FullMethodName:
 		return h.handleQueryExecute(ctx, req)
 	case clientv1.QueryService_ExecuteGQL_FullMethodName:
@@ -468,6 +472,41 @@ func (h ForwardedClientHandler) handleGraphApplyOperations(ctx context.Context, 
 	}
 	return encodeForwarded(res)
 }
+
+func (h ForwardedClientHandler) handleBoundedQuery(ctx context.Context, in clusterbackend.ForwardedClientRequest) (clusterbackend.ForwardedClientResponse, error) {
+	if h.Queries == nil {
+		return clusterbackend.ForwardedClientResponse{}, status.Error(codes.FailedPrecondition, "query service is not configured")
+	}
+	var res proto.Message
+	var err error
+	switch in.Operation {
+	case clientv1.QueryService_GetQueryCapabilities_FullMethodName:
+		req := &clientv1.GetQueryCapabilitiesRequest{}
+		if err := decodeForwarded(in.Payload, req); err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		res, err = h.Queries.GetQueryCapabilities(ctx, req)
+	case clientv1.QueryService_ExecuteBoundedQuery_FullMethodName:
+		req := &clientv1.ExecuteBoundedQueryRequest{}
+		if err := decodeForwarded(in.Payload, req); err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		res, err = h.Queries.ExecuteBoundedQuery(ctx, req)
+	case clientv1.QueryService_ExplainBoundedQuery_FullMethodName:
+		req := &clientv1.ExplainBoundedQueryRequest{}
+		if err := decodeForwarded(in.Payload, req); err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		res, err = h.Queries.ExplainBoundedQuery(ctx, req)
+	default:
+		return clusterbackend.ForwardedClientResponse{}, status.Error(codes.Unimplemented, "unknown bounded query operation")
+	}
+	if err != nil {
+		return clusterbackend.ForwardedClientResponse{}, err
+	}
+	return encodeForwarded(res)
+}
+
 func (h ForwardedClientHandler) handleQueryExecute(ctx context.Context, in clusterbackend.ForwardedClientRequest) (clusterbackend.ForwardedClientResponse, error) {
 	if h.Queries == nil {
 		return clusterbackend.ForwardedClientResponse{}, status.Error(codes.FailedPrecondition, "query service is not configured")
