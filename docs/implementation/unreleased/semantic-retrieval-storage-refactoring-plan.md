@@ -2,15 +2,18 @@
 
 ## Status
 
-Phases 0 through 5 are complete and approved on `develop`. Phase 6 implemented
-and qualified multiple approximate-vector families, but no family met the fixed
-production gates. The Phase 6 ANN objective is therefore closed and deferred:
-Flat/exact remains the only production-vetted vector path, HNSW remains explicit
-experimental opt-in, and Vamana plus IVF variants remain qualification-only.
-Further ANN work requires a new architecture review.
+Phases 0 through 5 and 7 through 11 are complete and approved within their
+recorded boundaries. Phase 6 implemented and qualified multiple
+approximate-vector families, but no family met the fixed production gates. The
+Phase 6 ANN objective is therefore closed and deferred: Flat/exact remains the
+only production-vetted vector path, HNSW remains explicit experimental opt-in,
+and Vamana plus IVF variants remain qualification-only. Further ANN work
+requires a new architecture review.
 
-Phase 7 is the active implementation phase on the coordinated
-`refactor_retrieval_phase7` branches. Phases 8 through 13 remain planned.
+Phase 12 is the active implementation phase on the coordinated
+`refactor_retrieval_phase12` branches. Phase 13 remains planned. Phase 11's
+ambiguous archive, authoritative reset and destructive operational-cutover
+boundaries remain closed during Phase 12 unless separately approved.
 
 Repositories:
 

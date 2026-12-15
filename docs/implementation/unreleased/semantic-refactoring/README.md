@@ -40,6 +40,7 @@ existing authority, security and resource invariant.
 | Phase 9 shared retrieval planning and execution | Approved | [`phase-9-shared-retrieval-planning-execution-implementation-plan.md`](phase-9-shared-retrieval-planning-execution-implementation-plan.md) records the typed QueryService contract, structural direct GQL `SEARCH`, neutral logical/physical operators, execution-wide limits, plan-template cache, unified cursors, SDK/Console delivery and Lab exit gates; [`phase-9-exit-review.md`](phase-9-exit-review.md) records clean synchronized qualification and approval. |
 | Phase 10 Search Profiles, graph-assisted retrieval and hybrid fusion | Approved | [`phase-10-search-profiles-hybrid-retrieval-implementation-plan.md`](phase-10-search-profiles-hybrid-retrieval-implementation-plan.md) records the coordinated public contract, authoritative profile catalog, neutral compilation, projection, graph roles, weighted RRF, clients, Console and Lab gates; [`phase-10-exit-review.md`](phase-10-exit-review.md) records synchronized clean-source qualification and approval. |
 | Phase 11 managed inference, generation cutover and replacement qualification | Approved for the non-destructive replacement scope; destructive storage mutation and operational cutover remain deferred | [`phase-11-managed-inference-generation-cutover-implementation-plan.md`](phase-11-managed-inference-generation-cutover-implementation-plan.md) records authoritative managed/external generation, replacement maintenance, guarded retrieval-storage inspection/planning/apply, clients, Console and Lab gates; [`phase-11-exit-review.md`](phase-11-exit-review.md) records synchronized clean-source qualification, the final fail-closed storage action disposition and retained approval boundaries. |
+| Phase 12 obsolete semantic surface removal | Active | [`phase-12-obsolete-semantic-surface-removal-implementation-plan.md`](phase-12-obsolete-semantic-surface-removal-implementation-plan.md) removes only qualified public/client compatibility surfaces while preserving deferred persisted-format, archive, reset and destructive-cutover boundaries. |
 
 ## Baseline rules
 
@@ -81,7 +82,8 @@ with exit approval recorded in
 [`phase-10-exit-review.md`](phase-10-exit-review.md), with its tranche record in
 [`phase-10-search-profiles-hybrid-retrieval-implementation-plan.md`](phase-10-search-profiles-hybrid-retrieval-implementation-plan.md). Phase 11 is approved for its non-destructive replacement scope under
 [`phase-11-exit-review.md`](phase-11-exit-review.md), with its tranche record in
-[`phase-11-managed-inference-generation-cutover-implementation-plan.md`](phase-11-managed-inference-generation-cutover-implementation-plan.md); ambiguous archive, authoritative reset and destructive operational cutover remain deferred.
+[`phase-11-managed-inference-generation-cutover-implementation-plan.md`](phase-11-managed-inference-generation-cutover-implementation-plan.md); ambiguous archive, authoritative reset and destructive operational cutover remain deferred. Phase 12 is active under
+[`phase-12-obsolete-semantic-surface-removal-implementation-plan.md`](phase-12-obsolete-semantic-surface-removal-implementation-plan.md).
 The global embedding-type authority now includes linearizable system-Raft reads,
 immutable structural contracts, deterministic seeds, durable claims and fences,
 permanent tombstones, and persisted retirement operations that remain waiting
