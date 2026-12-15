@@ -6,24 +6,92 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [v0.27.0] - 2026-12-15
+
 ### Added
 
-- Added `graph.logical_bytes` usage accounting for committed node payload content bytes. It sums UTF-8 bytes of scalar values in node payloads, excluding keys, labels, properties, metadata, edge payloads, and physical storage overhead. It is quota-safe but not hard-limit eligible (#394).
-- Added operator-triggered backfill through `mycel admin usage health --include-reconciliation`. For upgraded data, the new metric remains unavailable rather than reporting a partial total if writes resume before backfill. Existing counters keep tracking writes; backfill reports scan evidence and does not repair ordinary drift (#410).
-- Added opt-in `semantic.live_vector_record_count` snapshots and scoped health checks. Counts are quota-safe only after the complete retained semantic projection is verified; the metric is not hard-limit eligible (#443).
+- Added authoritative revision-aware schema, catalog, embedding, index, Search Profile, managed inference, authorization, budget, attempt, and generation foundations for coordinated semantic retrieval.
+- Added durable authoritative Float32 embedding storage with transaction, snapshot, compaction, integrity, backup, restore-fencing, and graph-revision evidence.
+- Added shared exact `RetrievalService` execution for lexical, vector, composed, Search Profile, graph-expansion, GQL, and typed QueryService paths, including opaque continuation and explain evidence.
+- Added native lexical analyzers, immutable target segments, coherent read views, deterministic ranking, replay/recovery, and operator-controlled cutover.
+- Added durable retrieval maintenance operations plus read-only classified retrieval-storage inventory, digest-bound plans, opaque confirmation, validation, and qualified lexical derived rebuild execution.
+- Added bounded retrieval, generation, provider, maintenance, and gRPC metrics on the optional numeric-loopback health listener.
 
 ### Changed
 
-- Forwarded graph reads and client RPCs now reuse gRPC channels per configured peer, separately from Raft message delivery (#418).
-- Unbudgeted semantic query embeddings reuse an unchanged policy-decision record within the same inference invocation while still re-evaluating authorization before provider access (#420).
+- Query embeddings are synchronous and ephemeral; stored managed generation is asynchronous, durable, authorization-bound, and published once per work epoch.
+- Cluster peer hostname channels use `dns:///` resolution, and authenticated peer transport starts before consensus-backed bootstrap while public ingress remains startup-gated.
+- Repository backup evidence, restore source fencing, authoritative vector validation, quiescence ownership, and post-gate storage-plan reinspection now fail closed on stale, malformed, ambiguous, or mismatched evidence.
+- Generated daemon protobuf bindings are pinned to the exact `mycel-api` v0.27.0 release source recorded in `.release/mycel-api-ref`.
+
+### Removed
+
+- Removed obsolete public Search, Semantic, semantic-maintenance, semantic-migration, lexical-maintenance, and intelligence-access handlers in favor of `RetrievalService` and the replacement managed admin services.
+- Removed legacy query semantic expressions and legacy CLI/public compatibility surfaces. Persisted-state readers required for inspection, migration, restore, snapshots, and startup fencing remain supported.
+
+### Fixed
+
+- Fixed rolling Kubernetes peer replacement by re-resolving hostname destinations.
+- Fixed clustered startup across transient leader gaps with bounded retries for authoritative bootstrap while preserving standalone fail-fast behavior.
+- Fixed retrieval maintenance restart handling, storage safety-gate binding, lease release failure reporting, backup-set validation, vector corruption fencing, and stale post-plan mutation rejection.
+
+### Compatibility
+
+- This coordinated pre-v1 minor release requires v0.27 API bindings and migration from removed Search/Semantic surfaces to `RetrievalService` and Search Profiles.
+- Retained-volume migration from the official v0.25 image and repository backup/restore were qualified on disposable infrastructure. Existing data must still be backed up and upgraded through the documented release gate; no automatic archive, reset, repair, or authoritative embedding deletion is introduced.
+- HNSW, Vamana, IVF-Flat, and IVF-PQ remain closed for production advancement. v0.27 correctness qualification does not establish latency, throughput, capacity, availability, RTO, or production-operability claims.
+
+### Validation
+
+- The final coordinated candidate must pass the hermetic Mycel Lab release bundle and protected acceptance workflow before tagging or image promotion. Historical Phase 13 evidence is correctness-only and is not itself release-candidate acceptance.
+
+## [v0.26.3] - 2026-12-07
+
+### Added
+
+- Added opt-in `semantic.live_vector_record_count` snapshots and scoped health checks. Counts are quota-safe only after the complete retained semantic projection is verified; the metric is not hard-limit eligible (#443).
+
+## [v0.26.2] - 2026-12-05
+
+### Added
+
+- Added authenticated streaming forwarding for `CreateBlobNode` uploads to the transaction home without buffering the complete upload at ingress (#424).
 
 ### Fixed
 
 - Multi-voter TLS deployments now verify outbound cluster peer certificates instead of dialing the shared gRPC/Raft listener in plaintext. Set `MYCELD_CLUSTER_PEER_TLS_CA_FILE` on each TLS-enabled voter; see [cluster TLS configuration](docs/operations/procedures/raft-cluster-operations.md#tls-for-cluster-peers) (#437).
-- Repository backup prechecks now wait within the configured convergence deadline for missing Raft quorum-read evidence and report the affected groups. Capture still requires fresh post-quiesce barriers and fails closed if any are unverified (#415).
+
+## [v0.26.1] - 2026-12-03
+
+### Added
+
+- Added quorum-backed application readiness and an optional HTTP liveness/readiness listener.
+- Added retained idempotent graph commit-outcome lookup for ambiguous commit recovery.
+
+### Changed
+
+- Forwarded graph reads and client RPCs reuse gRPC channels per configured peer, separately from Raft message delivery (#418).
+- Unbudgeted semantic query embeddings reuse an unchanged policy-decision record within the same inference invocation while still re-evaluating authorization before provider access (#420).
+
+### Fixed
+
 - Clustered client forwarding activates after authoritative system Raft metadata and partition startup are ready, without restarting the daemon. Lexical and hybrid search and lexical index status return `Unavailable` if they require a remote leader but cannot be routed, rather than reading the follower's local projection (#422).
-- Graceful daemon shutdown keeps Raft RPCs available briefly for in-flight graph commits and releases pending proposal waiters when their Raft group stops (#429).
-- After draining graph commits, the daemon closes Raft quorum read barriers before gRPC transport shutdown so incomplete reads fail closed instead of waiting for peer messages that can no longer arrive (#431).
+- Graceful daemon shutdown drains admitted graph commits, keeps Raft RPCs available briefly for in-flight commits, releases pending proposal waiters, and closes quorum-read barriers before transport shutdown (#429, #431).
+
+### Compatibility
+
+- Pinned to `mycel-api v0.26.1`; no persisted-format change was introduced.
+
+## [v0.26.0] - 2026-11-26
+
+### Added
+
+- Added `graph.logical_bytes` usage accounting for committed node payload content bytes. It sums UTF-8 bytes of scalar values in node payloads, excluding keys, labels, properties, metadata, edge payloads, and physical storage overhead. It is quota-safe but not hard-limit eligible (#394).
+- Added operator-triggered backfill through `mycel admin usage health --include-reconciliation`. For upgraded data, the new metric remains unavailable rather than reporting a partial total if writes resume before backfill. Existing counters keep tracking writes; backfill reports scan evidence and does not repair ordinary drift (#410).
+
+### Fixed
+
+- Repository backup prechecks now wait within the configured convergence deadline for missing Raft quorum-read evidence and report the affected groups. Capture still requires fresh post-quiesce barriers and fails closed if any are unverified (#415).
 
 ### Compatibility
 
