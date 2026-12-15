@@ -1,12 +1,13 @@
 # Phase 12 obsolete semantic surface removal implementation plan
 
-Status: Active
+Status: Complete and approved for qualified public/client surface removal; persisted-format destruction, operational cutover and release metadata advancement remain deferred
 
 Branch: `refactor_retrieval_phase12`
 
 Authority: [semantic retrieval/storage refactoring plan](../semantic-retrieval-storage-refactoring-plan.md),
 [Phase 11 exit review](phase-11-exit-review.md), Technical Design Baseline 2.1,
-and ADR-SR-012/013.
+and ADR-SR-012/013. Exit approval is recorded in
+[Phase 12 exit review](phase-12-exit-review.md).
 
 ## Objective
 
@@ -150,7 +151,8 @@ in-place data conversion.
   capabilities;
 - keep replacement behavior feature-owned and shrink rather than expand
   `src/services/adminService.ts`;
-- update exact compatibility metadata and reject the old v0.26 line.
+- prepare exact compatibility metadata advancement after coordinated Phase 12
+  exit approval; implementation branches retain the last qualified v0.26 line.
 
 ### Gate
 
