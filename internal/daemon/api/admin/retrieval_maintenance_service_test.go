@@ -96,6 +96,23 @@ func (f *maintenanceTestWorker) count() int {
 	return f.calls
 }
 
+type maintenanceTestObserver struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (o *maintenanceTestObserver) ObserveMaintenanceOperation(operation, outcome string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.events = append(o.events, operation+":"+outcome)
+}
+
+func (o *maintenanceTestObserver) snapshot() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.events...)
+}
+
 type maintenanceTestSpaces struct {
 	spaceservice.Manager
 	mu           sync.Mutex
@@ -136,7 +153,8 @@ func maintenanceTestScope() *commonv1.ResourceScope {
 func TestRetrievalMaintenanceReconciliationIsIdempotentAndUsesExactCapability(t *testing.T) {
 	indexWorker, schemaWorker := &maintenanceTestWorker{}, &maintenanceTestWorker{}
 	spaces := &maintenanceTestSpaces{}
-	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, indexWorker, schemaWorker, spaces)
+	observer := &maintenanceTestObserver{}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, indexWorker, schemaWorker, spaces, WithRetrievalMaintenanceObserver(observer))
 	req := &adminv1.StartRetrievalReconciliationRequest{Scope: maintenanceTestScope(), IdempotencyKey: "retry-safe-1"}
 	first, err := service.StartRetrievalReconciliation(maintenanceTestContext(), req)
 	if err != nil {
@@ -155,6 +173,12 @@ func TestRetrievalMaintenanceReconciliationIsIdempotentAndUsesExactCapability(t 
 	}
 	if indexWorker.count() != 1 || schemaWorker.count() != 1 {
 		t.Fatalf("worker calls index=%d schema=%d", indexWorker.count(), schemaWorker.count())
+	}
+	for time.Now().Before(deadline) && len(observer.snapshot()) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if events := observer.snapshot(); len(events) != 1 || events[0] != "reconcile:succeeded" {
+		t.Fatalf("observer events=%v", events)
 	}
 	spaces.mu.Lock()
 	defer spaces.mu.Unlock()
@@ -255,7 +279,8 @@ func TestRetrievalMaintenanceRestartRetainsFailureAndRetryOwner(t *testing.T) {
 
 func TestRetrievalMaintenanceCancelStopsNodeLocalWork(t *testing.T) {
 	block := make(chan struct{})
-	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{wait: block}, &maintenanceTestWorker{wait: block}, &maintenanceTestSpaces{})
+	observer := &maintenanceTestObserver{}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{wait: block}, &maintenanceTestWorker{wait: block}, &maintenanceTestSpaces{}, WithRetrievalMaintenanceObserver(observer))
 	started, err := service.StartRetrievalReconciliation(maintenanceTestContext(), &adminv1.StartRetrievalReconciliationRequest{Scope: maintenanceTestScope(), IdempotencyKey: "cancel-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -266,5 +291,8 @@ func TestRetrievalMaintenanceCancelStopsNodeLocalWork(t *testing.T) {
 	}
 	if cancelled.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_CANCELLED {
 		t.Fatalf("state=%s", cancelled.GetOperation().GetState())
+	}
+	if events := observer.snapshot(); len(events) != 1 || events[0] != "reconcile:cancelled" {
+		t.Fatalf("observer events=%v", events)
 	}
 }

@@ -29,6 +29,22 @@ func (m *Phase13) SetDaemonReadiness(ready bool) {
 	_ = m.registry.Set(DaemonReadinessMetric, nil, value)
 }
 
+func (m *Phase13) ObserveMaintenanceOperation(operation, outcome string) {
+	_ = m.registry.Add(MaintenanceOperationsMetric, map[string]string{"operation": operation, "outcome": outcome}, 1)
+}
+
+func (m *Phase13) ObserveInferenceAttempt(mode, outcome string) {
+	_ = m.registry.Add(InferenceAttemptsMetric, map[string]string{"mode": mode, "outcome": outcome}, 1)
+}
+
+func (m *Phase13) ObserveProviderRequest(operation, outcome string) {
+	_ = m.registry.Add(ProviderRequestsMetric, map[string]string{"operation": operation, "outcome": outcome}, 1)
+}
+
+func (m *Phase13) SetRevisionLag(subsystem, kind string, lag uint64) {
+	_ = m.registry.Set(RevisionLagMetric, map[string]string{"subsystem": subsystem, "kind": kind}, float64(lag))
+}
+
 func (m *Phase13) Handler() http.Handler { return m.registry.Handler() }
 func (m *Phase13) Registry() *Registry   { return m.registry }
 

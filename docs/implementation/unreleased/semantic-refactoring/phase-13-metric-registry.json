@@ -46,7 +46,7 @@
       "unit": "operations",
       "owner": "retrieval.maintenance",
       "privacy": "bounded-diagnostic",
-      "delivery": "registered-unwired",
+      "delivery": "implemented",
       "purpose": "Retrieval maintenance terminal outcomes."
     },
     {

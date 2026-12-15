@@ -56,6 +56,10 @@ type retrievalMaintenanceSchemaWorker interface {
 	RunEmbeddingDefinition(context.Context, string, string, string) error
 }
 
+type retrievalMaintenanceObserver interface {
+	ObserveMaintenanceOperation(operation, outcome string)
+}
+
 type localRetrievalMaintenanceOperation struct {
 	operation *commonv1.LongRunningOperation
 	digest    string
@@ -72,6 +76,7 @@ type retrievalMaintenanceServiceOptions struct {
 	stateStore        retrievalMaintenanceStateStore
 	terminalRetention int
 	now               func() time.Time
+	observer          retrievalMaintenanceObserver
 }
 
 func WithRetrievalMaintenanceStatePath(path string) (RetrievalMaintenanceServiceOption, error) {
@@ -80,6 +85,10 @@ func WithRetrievalMaintenanceStatePath(path string) (RetrievalMaintenanceService
 		return nil, err
 	}
 	return func(options *retrievalMaintenanceServiceOptions) { options.stateStore = store }, nil
+}
+
+func WithRetrievalMaintenanceObserver(observer retrievalMaintenanceObserver) RetrievalMaintenanceServiceOption {
+	return func(options *retrievalMaintenanceServiceOptions) { options.observer = observer }
 }
 
 type AdminRetrievalMaintenanceService struct {
@@ -95,6 +104,7 @@ type AdminRetrievalMaintenanceService struct {
 	stateStore   retrievalMaintenanceStateStore
 	retention    int
 	now          func() time.Time
+	observer     retrievalMaintenanceObserver
 
 	mu         sync.Mutex
 	operations map[string]*localRetrievalMaintenanceOperation
@@ -120,7 +130,7 @@ func NewAdminRetrievalMaintenanceService(indexes retrievalMaintenanceIndexManage
 	if options.now == nil {
 		options.now = time.Now
 	}
-	service := &AdminRetrievalMaintenanceService{indexes: indexes, store: store, revisions: revisions, indexWorker: indexWorker, schemaWorker: schemaWorker, admission: admission, spaces: spaces, tokens: tokens, stateStore: options.stateStore, retention: options.terminalRetention, now: options.now, operations: map[string]*localRetrievalMaintenanceOperation{}}
+	service := &AdminRetrievalMaintenanceService{indexes: indexes, store: store, revisions: revisions, indexWorker: indexWorker, schemaWorker: schemaWorker, admission: admission, spaces: spaces, tokens: tokens, stateStore: options.stateStore, retention: options.terminalRetention, now: options.now, observer: options.observer, operations: map[string]*localRetrievalMaintenanceOperation{}}
 	if options.stateStore != nil {
 		snapshot, err := options.stateStore.Load()
 		if err != nil {
@@ -135,6 +145,7 @@ func NewAdminRetrievalMaintenanceService(indexes retrievalMaintenanceIndexManage
 				operation.TerminalError = &commonv1.MycelErrorDetail{Reason: "DAEMON_RESTARTED", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION}
 				operation.UpdateTime = timestamppb.New(options.now().UTC())
 				value.Sequence++
+				service.observeTerminal(value.Kind, "failed")
 				recovered = true
 			}
 			service.operations[operation.GetOperationId()] = &localRetrievalMaintenanceOperation{operation: operation, digest: value.Digest, kind: value.Kind, target: cloneMaintenanceTarget(value.Target), sequence: value.Sequence}
@@ -493,6 +504,7 @@ func (s *AdminRetrievalMaintenanceService) CancelRetrievalMaintenanceOperation(c
 	}
 	operation := cloneLongRunningOperation(item.operation)
 	s.mu.Unlock()
+	s.observeTerminal(item.kind, "cancelled")
 	return &adminv1.CancelRetrievalMaintenanceOperationResponse{Operation: operation}, nil
 }
 
@@ -624,6 +636,7 @@ func (s *AdminRetrievalMaintenanceService) launch(item *localRetrievalMaintenanc
 		item.operation.TerminalError = &commonv1.MycelErrorDetail{Reason: "OPERATION_STATE_PERSIST_FAILED", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION}
 		item.sequence++
 		s.mu.Unlock()
+		s.observeTerminal(item.kind, "failed")
 		return
 	}
 	s.mu.Unlock()
@@ -639,15 +652,39 @@ func (s *AdminRetrievalMaintenanceService) launch(item *localRetrievalMaintenanc
 		item.operation.Cancellable = false
 		item.operation.UpdateTime = timestamppb.New(s.now().UTC())
 		item.sequence++
+		outcome := "succeeded"
 		if err != nil {
 			item.operation.State = commonv1.OperationState_OPERATION_STATE_FAILED
 			item.operation.TerminalError = &commonv1.MycelErrorDetail{Reason: "RETRIEVAL_MAINTENANCE_FAILED", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION}
+			outcome = "failed"
 		} else {
 			item.operation.State = commonv1.OperationState_OPERATION_STATE_SUCCEEDED
 		}
 		s.pruneLocked()
 		_ = s.saveLocked()
+		s.observeTerminal(item.kind, outcome)
 	}()
+}
+
+func (s *AdminRetrievalMaintenanceService) observeTerminal(kind adminv1.RetrievalMaintenanceKind, outcome string) {
+	if s.observer == nil {
+		return
+	}
+	operation := "reconcile"
+	switch kind {
+	case adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_BUILD,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_REBUILD:
+		operation = "build"
+	case adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_COMPACTION,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_VECTOR_COMPACTION:
+		operation = "compact"
+	case adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_EMBEDDING_BACKFILL:
+		operation = "generate"
+	case adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION:
+		operation = "reconcile"
+	}
+	s.observer.ObserveMaintenanceOperation(operation, outcome)
 }
 
 func (s *AdminRetrievalMaintenanceService) getOperation(ctx context.Context, scope indexservice.Scope, id string) (*commonv1.LongRunningOperation, error) {

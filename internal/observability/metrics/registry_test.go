@@ -140,6 +140,29 @@ func TestPhase13MaximumExpositionIsBounded(t *testing.T) {
 	}
 }
 
+func TestPhase13ObserversUseClosedBoundedLabels(t *testing.T) {
+	metrics := NewPhase13()
+	metrics.ObserveMaintenanceOperation("compact", "succeeded")
+	metrics.ObserveInferenceAttempt("managed_generation", "rate_limited")
+	metrics.ObserveProviderRequest("embed", "timeout")
+	metrics.SetRevisionLag("embedding", "security", 7)
+	output := string(metrics.Registry().Gather())
+	for _, want := range []string{
+		"mycel_maintenance_operations_total{operation=\"compact\",outcome=\"succeeded\"} 1",
+		"mycel_inference_attempts_total{mode=\"managed_generation\",outcome=\"rate_limited\"} 1",
+		"mycel_provider_requests_total{operation=\"embed\",outcome=\"timeout\"} 1",
+		"mycel_revision_lag{subsystem=\"embedding\",kind=\"security\"} 7",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("metrics missing %q: %s", want, output)
+		}
+	}
+	metrics.ObserveMaintenanceOperation("resource-id", "succeeded")
+	if leaked := string(metrics.Registry().Gather()); strings.Contains(leaked, "resource-id") {
+		t.Fatalf("metrics accepted an open label value: %s", leaked)
+	}
+}
+
 func TestHandlerUsesPrometheusContentTypeAndNoStore(t *testing.T) {
 	metrics := NewPhase13()
 	metrics.SetDaemonReadiness(true)

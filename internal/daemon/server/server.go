@@ -332,7 +332,11 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		if stateErr != nil {
 			return nil, fmt.Errorf("construct retrieval maintenance state: %w", stateErr)
 		}
-		maintenanceAPI, constructErr := adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey, maintenanceState)
+		maintenanceOptions := []adminapi.RetrievalMaintenanceServiceOption{maintenanceState}
+		if diagnostics != nil {
+			maintenanceOptions = append(maintenanceOptions, adminapi.WithRetrievalMaintenanceObserver(diagnostics))
+		}
+		maintenanceAPI, constructErr := adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey, maintenanceOptions...)
 		if constructErr != nil {
 			return nil, fmt.Errorf("construct retrieval maintenance service: %w", constructErr)
 		}
