@@ -150,8 +150,11 @@ func TestStandaloneBoundedNegationThroughDaemon(t *testing.T) {
 	caps := &clientv1.GetQueryCapabilitiesRequest{TransactionId: read}
 	request := &clientv1.ExecuteGQLRequest{
 		TransactionId: read, PageSize: 1,
-		Query:  "MATCH (n:Document) WHERE (n.node_id = $first OR n.node_id = $second) AND NOT n.status = 'archived' RETURN n",
-		Params: map[string]*structpb.Value{"first": structpb.NewStringValue(ids[0]), "second": structpb.NewStringValue(ids[1])},
+		Query: "MATCH (n:Document) WHERE (n.node_id = $first OR n.node_id = $second) AND NOT n.status = 'archived' RETURN n",
+		Params: map[string]*clientv1.QueryParameterValue{
+			"first":  {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewStringValue(ids[0])}},
+			"second": {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewStringValue(ids[1])}},
+		},
 	}
 	if out, err := query.GetQueryCapabilities(ctx, caps); status.Code(err) != codes.Unauthenticated || out != nil {
 		t.Fatalf("unauthenticated discovery error=%v", err)

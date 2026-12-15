@@ -20,7 +20,7 @@ import (
 
 type Module struct {
 	authority           Authority
-	contracts           VectorContractResolver
+	contracts           ContractResolver
 	populations         PopulationClassifier
 	activationReadiness ActivationReadiness
 	clock               Clock
@@ -30,9 +30,9 @@ type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now().UTC() }
 
-func New(authority Authority, contracts VectorContractResolver, populations PopulationClassifier, readiness ActivationReadiness, clock Clock) (*Module, error) {
+func New(authority Authority, contracts ContractResolver, populations PopulationClassifier, readiness ActivationReadiness, clock Clock) (*Module, error) {
 	if authority == nil || contracts == nil || populations == nil {
-		return nil, fmt.Errorf("%w: authority, vector contracts, and population classifier are required", ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: authority, index contracts, and population classifier are required", ErrInvalidArgument)
 	}
 	if clock == nil {
 		clock = systemClock{}
@@ -52,7 +52,7 @@ func (m *Module) CreateIndex(ctx context.Context, input CreateIndexInput) (index
 	if input.Key == "" || input.DisplayName == "" {
 		return indexmodel.Index{}, 0, fmt.Errorf("%w: index key and display name are required", ErrInvalidArgument)
 	}
-	if input.Kind != indexmodel.KindVector {
+	if input.Kind != indexmodel.KindVector && input.Kind != indexmodel.KindLexical {
 		return indexmodel.Index{}, 0, ErrUnsupportedIndexKind
 	}
 	commandID := commandIdentity(scope, input.PrincipalID, input.IdempotencyKey)
@@ -159,9 +159,19 @@ func (m *Module) CreateVersion(ctx context.Context, input CreateVersionInput) (C
 	if _, err := uuid.Parse(string(input.VersionID)); err != nil {
 		return CreateVersionResult{}, fmt.Errorf("%w: index_version_id must be a UUID", ErrInvalidArgument)
 	}
-	input.PermittedAlgorithms, input.HNSW, err = resolveVectorAlgorithms(input.PermittedAlgorithms, input.HNSW)
-	if err != nil {
-		return CreateVersionResult{}, err
+	lexicalInput := input.LexicalConfiguration != nil || len(input.Membership.LexicalProjections) != 0
+	if lexicalInput {
+		if strings.TrimSpace(input.EmbeddingTypeID) != "" || len(input.PermittedAlgorithms) != 0 || input.HNSW != nil {
+			return CreateVersionResult{}, fmt.Errorf("%w: lexical index version cannot contain vector configuration", ErrInvalidArgument)
+		}
+		normalized := (indexmodel.Version{Membership: input.Membership, LexicalConfiguration: input.LexicalConfiguration}).Normalized()
+		input.Membership = normalized.Membership
+		input.LexicalConfiguration = normalized.LexicalConfiguration
+	} else {
+		input.PermittedAlgorithms, input.HNSW, err = resolveVectorAlgorithms(input.PermittedAlgorithms, input.HNSW)
+		if err != nil {
+			return CreateVersionResult{}, err
+		}
 	}
 	digest, err := indexmodel.RequestDigest(input)
 	if err != nil {
@@ -179,9 +189,42 @@ func (m *Module) CreateVersion(ctx context.Context, input CreateVersionInput) (C
 		}
 		return CreateVersionResult{Version: version, Operation: operation, Revision: revision}, nil
 	}
-	contract, err := m.contracts.ResolveVectorContract(ctx, scope, input.Membership.EmbeddingDefinitionVersionIDs, strings.TrimSpace(input.EmbeddingTypeID))
+	index, _, err := m.GetIndex(ctx, scope, input.IndexID, 0)
 	if err != nil {
 		return CreateVersionResult{}, err
+	}
+	if index.ETag != input.IndexETag {
+		return CreateVersionResult{}, ErrPreconditionChanged
+	}
+	var vectorConfiguration indexmodel.VectorConfiguration
+	var lexicalConfiguration *indexmodel.LexicalConfiguration
+	var dependencies []catalogmodel.ResolvedDependency
+	switch index.Kind {
+	case indexmodel.KindVector:
+		if lexicalInput {
+			return CreateVersionResult{}, fmt.Errorf("%w: vector index requires vector configuration", ErrInvalidArgument)
+		}
+		contract, err := m.contracts.ResolveVectorContract(ctx, scope, input.Membership.EmbeddingDefinitionVersionIDs, strings.TrimSpace(input.EmbeddingTypeID))
+		if err != nil {
+			return CreateVersionResult{}, err
+		}
+		vectorConfiguration = indexmodel.VectorConfiguration{
+			EmbeddingTypeID: contract.EmbeddingTypeID, EmbeddingTypeFingerprint: contract.EmbeddingTypeFingerprint, Dimensions: contract.Dimensions,
+			Metric: contract.Metric, PermittedAlgorithms: append([]indexmodel.Algorithm(nil), input.PermittedAlgorithms...), HNSW: cloneHNSWConfiguration(input.HNSW),
+		}
+		dependencies = cloneDependencies(contract.Dependencies)
+	case indexmodel.KindLexical:
+		if !lexicalInput {
+			return CreateVersionResult{}, fmt.Errorf("%w: lexical index requires lexical configuration", ErrInvalidArgument)
+		}
+		contract, err := m.contracts.ResolveLexicalContract(ctx, scope, input.Membership.LexicalProjections)
+		if err != nil {
+			return CreateVersionResult{}, err
+		}
+		lexicalConfiguration = cloneLexicalConfiguration(input.LexicalConfiguration)
+		dependencies = cloneDependencies(contract.Dependencies)
+	default:
+		return CreateVersionResult{}, ErrUnsupportedIndexKind
 	}
 	classification, err := m.populations.ClassifyDomainPopulation(ctx, scope)
 	if err != nil {
@@ -205,9 +248,6 @@ func (m *Module) CreateVersion(ctx context.Context, input CreateVersionInput) (C
 			if index.ETag != input.IndexETag {
 				return ErrPreconditionChanged
 			}
-			if index.Kind != indexmodel.KindVector {
-				return ErrUnsupportedIndexKind
-			}
 			if _, exists := catalog.IndexVersions[input.VersionID]; exists {
 				return ErrAlreadyExists
 			}
@@ -227,15 +267,12 @@ func (m *Module) CreateVersion(ctx context.Context, input CreateVersionInput) (C
 			version := indexmodel.Version{
 				ID: input.VersionID, IndexID: index.ID, Version: versionNumber, SpaceID: scope.SpaceID, DomainID: scope.DomainID,
 				Kind: index.Kind, Membership: input.Membership, Partitioning: input.Partitioning,
-				VectorConfiguration: indexmodel.VectorConfiguration{
-					EmbeddingTypeID: contract.EmbeddingTypeID, EmbeddingTypeFingerprint: contract.EmbeddingTypeFingerprint, Dimensions: contract.Dimensions,
-					Metric: contract.Metric, PermittedAlgorithms: append([]indexmodel.Algorithm(nil), input.PermittedAlgorithms...), HNSW: cloneHNSWConfiguration(input.HNSW),
-				},
+				VectorConfiguration: vectorConfiguration, LexicalConfiguration: lexicalConfiguration,
 				SecurityPopulation: indexmodel.SecurityPopulationBinding{
 					SecurityPopulationID: population.ID, SecurityPopulationVersionID: populationVersion.ID,
 					MembershipPolicyFingerprint: populationVersion.MembershipPolicyFingerprint,
 				},
-				ResolvedDependencies: cloneDependencies(contract.Dependencies), Lifecycle: indexmodel.VersionLifecyclePreparing,
+				ResolvedDependencies: cloneDependencies(dependencies), Lifecycle: indexmodel.VersionLifecyclePreparing,
 				Readiness: catalogmodel.ReadinessPending, Revision: nextRevision, CreateTime: now, UpdateTime: now,
 			}
 			version = version.Normalized()
@@ -1173,6 +1210,29 @@ func resolveVectorAlgorithms(values []indexmodel.Algorithm, hnsw *indexmodel.HNS
 		return nil, nil, fmt.Errorf("%w: HNSW construction configuration is outside accepted bounds", ErrInvalidArgument)
 	}
 	return algorithms, &configuration, nil
+}
+
+func cloneLexicalConfiguration(value *indexmodel.LexicalConfiguration) *indexmodel.LexicalConfiguration {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	cloned.DefaultRanking.Fields = append([]indexmodel.LexicalFieldRanking(nil), value.DefaultRanking.Fields...)
+	if value.DefaultRanking.K1 != nil {
+		k1 := *value.DefaultRanking.K1
+		cloned.DefaultRanking.K1 = &k1
+	}
+	if value.DefaultRanking.B != nil {
+		b := *value.DefaultRanking.B
+		cloned.DefaultRanking.B = &b
+	}
+	for index := range cloned.DefaultRanking.Fields {
+		if value.DefaultRanking.Fields[index].B != nil {
+			b := *value.DefaultRanking.Fields[index].B
+			cloned.DefaultRanking.Fields[index].B = &b
+		}
+	}
+	return &cloned
 }
 
 func cloneHNSWConfiguration(value *indexmodel.HNSWConstructionConfiguration) *indexmodel.HNSWConstructionConfiguration {

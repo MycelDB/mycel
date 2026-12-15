@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	activitymodel "github.com/myceldb/mycel/internal/activity/model"
 	activityservice "github.com/myceldb/mycel/internal/activity/service"
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
+	backupcore "github.com/myceldb/mycel/internal/backup"
 	backupservice "github.com/myceldb/mycel/internal/backup/service"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
@@ -36,8 +38,11 @@ import (
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
 	retrievalsecurity "github.com/myceldb/mycel/internal/retrieval/security"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
+	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
+	lexicalruntime "github.com/myceldb/mycel/internal/search/lexical/runtime"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
+	profileservice "github.com/myceldb/mycel/internal/search/profile/service"
 	semanticmaintenance "github.com/myceldb/mycel/internal/semantic/maintenance"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 	sessionservice "github.com/myceldb/mycel/internal/session/service"
@@ -222,9 +227,40 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval security: %v\n", err)
 		return 1
 	}
+	lexicalSecurity, err := retrievalsecurity.NewPrincipalController(principalService, spaceService, spaceService, graphService, retrievalEntityAuthorizer{graph: graphService, domains: spaceService})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: lexical retrieval security: %v\n", err)
+		return 1
+	}
 	retrievalManager, err := retrievalservice.New(phase5Services.indexes, phase5Services.storage, retrievalservice.GraphPopulationSource{Graph: graphService}, catalogService, retrievalSecurity, nil, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval service: %v\n", err)
+		return 1
+	}
+	lexicalRegistry := lexicalruntime.NewRegistry()
+	lexicalRuntime, err := lexicalruntime.New(lexicalRegistry)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: lexical retrieval runtime: %v\n", err)
+		return 1
+	}
+	if err := retrievalManager.ConfigureLexicalRuntime(lexicalRuntime); err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: configure lexical retrieval runtime: %v\n", err)
+		return 1
+	}
+	nativeLexical, err := newNativeLexicalRuntimeService(cfg.DataDir, lexicalRegistry, phase5Services.indexes, phase5Services.buildScopes, graphService, lexicalSecurity, rt.Encryption, phase5Services.maintenance, rt.Logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: native lexical registration: %v\n", err)
+		return 1
+	}
+	phase5Services.activationReady.SetLexicalReadiness(nativeLexical)
+	if err := nativeLexical.Start(serverCtx); err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: start native lexical registration: %v\n", err)
+		return 1
+	}
+	defer nativeLexical.Close()
+	lexicalCutover := lexicalService.CutoverController()
+	if lexicalCutover == nil {
+		fmt.Fprintln(os.Stderr, "myceld initialization failed: lexical cutover authority is unavailable")
 		return 1
 	}
 	queryEmbeddings, err := retrievalservice.NewQueryEmbeddingResolver(embeddingDefinitionResolver{schema: schemaService}, catalogService, inferenceService)
@@ -237,12 +273,55 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval continuations: %v\n", err)
 		return 1
 	}
-	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
+	searchProfiles, err := profileservice.New(graphService, profileservice.NewInferenceDependencyResolver(inferenceService), nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: search profiles: %v\n", err)
+		return 1
+	}
+	retrievalStorage, err := initializeRetrievalStorage(cfg.DataDir, graphService, lexicalService, backupService, rt.Quiesce)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval storage: %v\n", err)
+		return 1
+	}
+	distributedCutover := strings.EqualFold(strings.TrimSpace(cfg.Mode), "mesh") || (cfg.Cluster.RaftRuntimeConfigured() && cfg.Cluster.RaftNodeCount > 1) || len(cfg.Cluster.RaftNodeAddrs) > 1
+	cutoverOperator, err := startLexicalCutoverOperator(serverCtx, cfg.DataDir, lexicalCutover, nativeLexical, lexicalService, graphService, rt.Quiesce, distributedCutover, rt.Logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld initialization failed: lexical cutover operator: %v\n", err)
+		return 1
+	}
+	defer cutoverOperator.Close()
+	var startupGate *quiesce.Gate
+	var startupLease quiesce.Lease
+	if cfg.Cluster.RaftRuntimeConfigured() {
+		startupGate = quiesce.NewGate("daemon-startup")
+		startupLease, err = startupGate.Quiesce(serverCtx, quiesce.Request{Reason: "consensus-backed startup bootstrap", Mode: quiesce.ModeStartup, Source: "daemon-startup"})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "myceld startup gate failed: %v\n", err)
+			return 1
+		}
+		defer func() {
+			if startupLease != nil {
+				_ = startupLease.Release(context.Background())
+			}
+		}()
+	}
+	grpcServer, grpcErrCh, err := server.Start(serverCtx, server.Config{Addr: cfg.GRPCAddr, HealthAddr: cfg.HealthAddr, DataDir: cfg.DataDir, PrincipalManager: principalService, ActivityManager: activityService, BackupManager: backupService, UsageManager: usageService, UsageAdmissionManager: usageService, SpaceManager: spaceService, SessionManager: sessionService, GraphManager: graphService, GraphChangeManager: graphNotificationService, BlobManager: blobService, CatalogManager: catalogService, InferenceManager: inferenceService, SemanticManager: semanticService, LexicalManager: lexicalService, SchemaManager: schemaService, AutomationManager: automationService, EmbeddingManager: embeddingService, DerivedDataManager: derivedDataService, IndexManager: phase5Services.indexes, SearchProfileManager: searchProfiles, RetrievalStorageManager: retrievalStorage, IndexStorage: phase5Services.storage, IndexWorker: phase5Services.worker, SchemaBackfillWorker: schemaBackfillWorker, MaintenanceScheduler: phase5Services.maintenance, RetrievalManager: retrievalManager, QueryEmbeddingResolver: queryEmbeddings, RetrievalContinuations: retrievalContinuations, LexicalCutover: lexicalCutover, TokenManager: tokenManager, Logger: rt.Logger, TLSConfig: tlsConfig, BackendClient: rt.BackendClient, Quiesce: rt.Quiesce, StartupGate: startupGate, ClusteringManager: rt.ClusterManager, ClusteringServer: rt.ClusterManager.BackendService(), WALStatus: rt.WAL, WALCheckpoint: rt.WALCheckpoint, SearchConfig: cfg.Search, ClusterConfig: cfg.Cluster, RaftGroups: rt.RaftGroups, RaftTransportDiagnostics: rt.RaftTransportDiagnostics, ForwardingConnPool: rt.ForwardingConnPool})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld API startup failed: %v\n", err)
 		return 1
 	}
 	defer stopServer()
+	if startupLease != nil {
+		if err := completeAuthoritativeBootstrap(serverCtx, cfg, inferenceService, schemaService, principalService, rt.Logger); err != nil {
+			fmt.Fprintf(os.Stderr, "myceld authoritative bootstrap failed: %v\n", err)
+			return 1
+		}
+		if err := startupLease.Release(serverCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "myceld startup gate release failed: %v\n", err)
+			return 1
+		}
+		startupLease = nil
+	}
 
 	rt.Logger.Info("daemon ready", "grpc_addr", grpcServer.Addr())
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.started", "Daemon started", nil)
@@ -259,6 +338,53 @@ func Run(ctx context.Context) int {
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.stopped", "Daemon stopped", nil)
 	rt.Logger.Info("daemon shutdown complete")
 	return 0
+}
+
+const (
+	authoritativeBootstrapRetryWindow    = 30 * time.Second
+	authoritativeBootstrapAttemptTimeout = 3 * time.Second
+	authoritativeBootstrapRetryDelay     = 100 * time.Millisecond
+)
+
+func completeAuthoritativeBootstrap(ctx context.Context, cfg config.Config, inferenceService *inferenceservice.Module, schemaService *schemaservice.Module, principalService *identityservice.PrincipalModule, logger *slog.Logger) error {
+	clustered := cfg.Cluster.RaftRuntimeConfigured()
+	if err := retryAuthoritativeBootstrapStep(ctx, clustered, "migrate authoritative inference resources", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, func(attemptCtx context.Context) error {
+		_, err := inferenceService.MigrateLegacyInferenceResources(attemptCtx, nil)
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := retryAuthoritativeBootstrapStep(ctx, clustered, "migrate authoritative domain schemas", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, schemaService.MigrateLegacyDomainSchemas); err != nil {
+		return err
+	}
+	return retryAuthoritativeBootstrapStep(ctx, clustered, "ensure bootstrap principals", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, func(attemptCtx context.Context) error {
+		return principalService.EnsureBootstrapPrincipals(attemptCtx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger)
+	})
+}
+
+func retryAuthoritativeBootstrapStep(ctx context.Context, clustered bool, name string, retryWindow, attemptTimeout time.Duration, step func(context.Context) error) error {
+	deadline := time.Now().Add(retryWindow)
+	for {
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		err := step(attemptCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		code := status.Code(err)
+		retryable := code == codes.Unavailable || code == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded)
+		if !clustered || !retryable {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: timed out waiting for the system-Raft leader: %w", name, err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", name, ctx.Err())
+		case <-time.After(authoritativeBootstrapRetryDelay):
+		}
+	}
 }
 
 func automationGraphConsumerSpec() graphnotification.ConsumerSpec {
@@ -390,6 +516,12 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 	automationService.WithBlobReader(blobService)
 	inferenceService.SetSecretResolver(inferenceservice.NewEnvelopeSecretResolver(enc))
 	lexicalService := lexicalservice.NewModule()
+	if cfg.Cluster.RaftRuntimeConfigured() && cfg.Cluster.RaftNodeCount > 1 {
+		if err := lexicalService.ConfigureReplicatedCutover(consensus.NodeID(cfg.Cluster.RaftLocalNodeID), uint64(cfg.Cluster.RaftNodeCount)); err != nil {
+			_ = rt.Close()
+			return nil, fmt.Errorf("configure replicated lexical cutover: %w", err)
+		}
+	}
 	semanticService := daemonsemantic.NewModule(daemonsemantic.Config{
 		SchemaReader:        schemaService,
 		GraphReader:         graphService,
@@ -495,6 +627,21 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		backupService.WithClusterRestorePVCHelper(helper)
 		logger.Info("Kubernetes PVC restore helper enabled", "namespace", cfg.Backup.KubernetesRestoreHelperNamespace, "service_account", cfg.Backup.KubernetesRestoreHelperServiceAccount)
 	}
+	backupService.WithRetrievalEvidenceProvider(func(ctx context.Context) ([]backupcore.RetrievalVectorPoolEvidence, error) {
+		graphEvidence, err := graphService.BackupEmbeddingEvidence(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]backupcore.RetrievalVectorPoolEvidence, 0, len(graphEvidence))
+		for _, pool := range graphEvidence {
+			mapped := backupcore.RetrievalVectorPoolEvidence{SpaceID: pool.SpaceID, DomainID: pool.DomainID, Revision: pool.Revision, PoolIdentitySHA256: pool.PoolIdentitySHA256, MappingCount: pool.MappingCount, ReferencedSegments: pool.ReferencedSegments, PublishedSets: make([]backupcore.EmbeddingSetPublicationEvidence, 0, len(pool.PublishedSets))}
+			for _, set := range pool.PublishedSets {
+				mapped.PublishedSets = append(mapped.PublishedSets, backupcore.EmbeddingSetPublicationEvidence{SetID: set.SetID, DefinitionVersionID: set.DefinitionVersionID, Generation: set.Generation, State: set.State, SetDigestSHA256: set.SetDigestSHA256, Revision: set.Revision})
+			}
+			out = append(out, mapped)
+		}
+		return out, nil
+	})
 	if rt.ProjectionRegistries != nil {
 		backupService.WithProjectionRegistryManager(rt.ProjectionRegistries)
 		backupService.WithProjectionArtifactProvider(func(ctx context.Context) ([]projection.ArtifactManifest, error) {
@@ -552,7 +699,7 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		backupService.PrepareExperimentalRaftMode()
 		systemMetadataSM := consensus.NewSystemStateMachine()
 		if err := initializeExperimentalRaft(ctx, rt, func() consensus.StateMachine {
-			return compositeSystemStateMachine{systemMetadataSM, identityservice.PrincipalRaftStateMachine{Module: principalService}, backupservice.RaftStateMachine{Module: backupService}, catalogservice.RaftStateMachine{Module: catalogService}, daemonsemantic.RaftStateMachine{Module: semanticService, System: true, PartitionCount: uint32(cfg.Cluster.RaftPartitionCount)}, inferenceservice.AuthorizationRaftStateMachine{Module: inferenceService}}
+			return compositeSystemStateMachine{systemMetadataSM, identityservice.PrincipalRaftStateMachine{Module: principalService}, backupservice.RaftStateMachine{Module: backupService}, catalogservice.RaftStateMachine{Module: catalogService}, daemonsemantic.RaftStateMachine{Module: semanticService, System: true, PartitionCount: uint32(cfg.Cluster.RaftPartitionCount)}, inferenceservice.AuthorizationRaftStateMachine{Module: inferenceService}, lexicalService.CutoverRaftStateMachine()}
 		}, func(partitionID uint32) consensus.StateMachine {
 			partitionCount := uint32(cfg.Cluster.RaftPartitionCount)
 			return compositePartitionStateMachine{
@@ -606,34 +753,11 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		}
 		logger.Info("wal recovery complete", "applied_lsn", applied, "last_committed_lsn", rt.WAL.LastCommittedLSN(), "duration", time.Since(started))
 	}
-	inferenceMigrationDeadline := time.Now().Add(30 * time.Second)
-	for {
-		_, err := inferenceService.MigrateLegacyInferenceResources(ctx, nil)
-		if err == nil {
-			break
-		}
-		if !cfg.Cluster.RaftRuntimeConfigured() || status.Code(err) != codes.Unavailable {
+	if !cfg.Cluster.RaftRuntimeConfigured() {
+		if err := completeAuthoritativeBootstrap(ctx, cfg, inferenceService, schemaService, principalService, logger); err != nil {
 			_ = rt.Close()
-			return nil, fmt.Errorf("migrate authoritative inference resources: %w", err)
+			return nil, err
 		}
-		if time.Now().After(inferenceMigrationDeadline) {
-			_ = rt.Close()
-			return nil, fmt.Errorf("migrate authoritative inference resources: timed out waiting for the system-Raft leader")
-		}
-		select {
-		case <-ctx.Done():
-			_ = rt.Close()
-			return nil, fmt.Errorf("migrate authoritative inference resources: %w", ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("migrate authoritative domain schemas: %w", err)
-	}
-	if err := principalService.EnsureBootstrapPrincipals(ctx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger); err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("ensure bootstrap principals: %w", err)
 	}
 	// Local WAL durability and recovery remain active above; clustered operation is Raft-only.
 	writeTrace := writetrace.FromEnv()

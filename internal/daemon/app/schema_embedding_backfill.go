@@ -19,6 +19,7 @@ import (
 	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
 	embeddingnumerical "github.com/myceldb/mycel/internal/embedding/numerical"
 	embeddingservice "github.com/myceldb/mycel/internal/embedding/service"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
@@ -154,10 +155,11 @@ func (e *schemaBackfillEmbeddingExecutor) ExecuteSchemaBackfill(ctx context.Cont
 	if err != nil {
 		return schemaservice.SchemaBackfillExecutionResult{}, err
 	}
-	actorID := strings.TrimSpace(spaceValue.OwnerID.String())
-	if _, err := uuid.Parse(actorID); err != nil {
-		return schemaservice.SchemaBackfillExecutionResult{}, status.Error(codes.FailedPrecondition, "schema embedding backfill actor is unavailable")
+	onBehalfOfPrincipalID := strings.TrimSpace(spaceValue.OwnerID.String())
+	if _, err := uuid.Parse(onBehalfOfPrincipalID); err != nil {
+		return schemaservice.SchemaBackfillExecutionResult{}, status.Error(codes.FailedPrecondition, "schema embedding backfill on-behalf-of principal is unavailable")
 	}
+	actorID := principalservice.ServicePrincipalManagedGeneration
 	work, err := e.derived.ListWork(ctx, input.Scope.SpaceID, input.Scope.DomainID.String(), revision, managedSchemaBackfillFilter(version.ID))
 	if err != nil {
 		return schemaservice.SchemaBackfillExecutionResult{}, err
@@ -180,7 +182,7 @@ func (e *schemaBackfillEmbeddingExecutor) ExecuteSchemaBackfill(ctx context.Cont
 		if err := e.fence(ctx, input); err != nil {
 			return schemaservice.SchemaBackfillExecutionResult{Checkpoint: mustEncodeSchemaEmbeddingBackfillCheckpoint(checkpoint), ProcessedDelta: processed, FailedDelta: failed}, err
 		}
-		next, itemErr := e.processWork(ctx, input, version, actorID, item, checkpoint, processed)
+		next, itemErr := e.processWork(ctx, input, version, actorID, onBehalfOfPrincipalID, item, checkpoint, processed)
 		checkpoint = next
 		if itemErr != nil {
 			failed++
@@ -219,7 +221,7 @@ func (e *schemaBackfillEmbeddingExecutor) waitForExternalPublication(ctx context
 	return schemaservice.SchemaBackfillExecutionResult{Checkpoint: checkpoint, Diagnostic: "awaiting external embedding publication"}, nil
 }
 
-func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput, version definitionmodel.Version, actorID string, work derivedservice.WorkEvidence, checkpoint schemaEmbeddingBackfillCheckpoint, processed uint64) (schemaEmbeddingBackfillCheckpoint, error) {
+func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput, version definitionmodel.Version, actorID, onBehalfOfPrincipalID string, work derivedservice.WorkEvidence, checkpoint schemaEmbeddingBackfillCheckpoint, processed uint64) (schemaEmbeddingBackfillCheckpoint, error) {
 	workDigest, err := schemaBackfillWorkDigest(work)
 	if err != nil {
 		return checkpoint, status.Error(codes.FailedPrecondition, "schema embedding backfill work evidence is invalid")
@@ -294,7 +296,7 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 	batchID := embeddingmodel.BatchID(uuid.NewSHA1(schemaBackfillBatchNamespace, []byte(attemptID)).String())
 	embeddingID := embeddingmodel.EmbeddingID(uuid.NewSHA1(schemaBackfillEmbeddingNamespace, []byte(attemptID)).String())
 	invoke := inferenceruntime.InvokeRequest{
-		Resolve: inferenceruntime.ResolveRequest{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SemanticRuleID: string(version.ID), Operation: inference.OperationEmbeddings, UsageMode: inference.UsageModeSemantic, ProfileRef: version.ManagedGenerationProfileVersionID, ActorPrincipalID: actorID, Parameters: schemaBackfillInferenceParameters(version.ResolvedParameters)},
+		Resolve: inferenceruntime.ResolveRequest{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SemanticRuleID: string(version.ID), Operation: inference.OperationEmbeddings, UsageMode: inference.UsageModeSemantic, ProfileRef: version.ManagedGenerationProfileVersionID, ActorPrincipalID: actorID, OnBehalfOfPrincipalID: onBehalfOfPrincipalID, Parameters: schemaBackfillInferenceParameters(version.ResolvedParameters)},
 		Input:   providerInput, RequestID: requestID, BatchItems: 1, BudgetRetry: attemptIndex > 0, BudgetRetryIndex: int64(attemptIndex), ManagedProfileVersionID: version.ManagedGenerationProfileVersionID, ManagedAttemptID: attemptID, ManagedUsageMode: inference.WorkloadManagedGeneration,
 		AfterAuthorization: func(fenceCtx context.Context, _ inferenceruntime.ResolveResult) error {
 			return e.fence(fenceCtx, input)

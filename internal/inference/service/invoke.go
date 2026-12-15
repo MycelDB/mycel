@@ -180,6 +180,7 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 	resp, err := m.invokeConnector(providerCtx, connector, req, resolved, secretValue)
 	providerCancel()
 	providerCompleted := time.Now().UTC()
+	m.observeProviderRequest(req.Resolve.Operation, err)
 	if req.BudgetScopeID != "" {
 		completionErr := m.completeInvocationBudget(req, resolved.Endpoint.ConnectorType, resp, err, providerStarted, providerCompleted)
 		if completionErr != nil {

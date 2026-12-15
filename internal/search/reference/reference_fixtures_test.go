@@ -21,6 +21,7 @@ type retrievalFixture struct {
 	LexicalMatching   lexicalMatchingCase `json:"lexical_matching"`
 	GraphFiltering    graphFilteringCase  `json:"graph_filtering"`
 	RRF               rrfCase             `json:"rrf"`
+	Mixed             mixedCase           `json:"mixed"`
 }
 
 type float32Case struct {
@@ -140,6 +141,17 @@ type rrfPath struct {
 	IDs    []string `json:"ids"`
 }
 
+type mixedCase struct {
+	Name           string             `json:"name"`
+	RankConstant   float64            `json:"rank_constant"`
+	Paths          []rrfPath          `json:"paths"`
+	Entities       []graphEntity      `json:"entities"`
+	RequiredLabel  string             `json:"required_label"`
+	PropertyEquals map[string]string  `json:"property_equals"`
+	ExpectedScores map[string]float64 `json:"expected_scores"`
+	ExpectedOrder  []string           `json:"expected_order"`
+}
+
 type scoredIdentity struct {
 	ID    string
 	Score float64
@@ -158,6 +170,7 @@ func TestRetrievalReferenceFixture(t *testing.T) {
 	t.Run("lexical matching", func(t *testing.T) { testLexicalMatching(t, fixture.LexicalMatching) })
 	t.Run("graph filtering", func(t *testing.T) { testGraphFiltering(t, fixture.GraphFiltering) })
 	t.Run("weighted rrf", func(t *testing.T) { testRRF(t, fixture.RRF) })
+	t.Run("mixed graph filtered rrf", func(t *testing.T) { testMixed(t, fixture.Mixed) })
 }
 
 func testFloat32Conversions(t *testing.T, cases []float32Case) {
@@ -279,14 +292,7 @@ func testGraphFiltering(t *testing.T, fixture graphFilteringCase) {
 				if !contains(entity.Labels, tc.RequiredLabel) {
 					continue
 				}
-				matches := true
-				for key, expected := range tc.PropertyEquals {
-					if entity.Properties[key] != expected {
-						matches = false
-						break
-					}
-				}
-				if matches {
+				if graphEntityMatches(entity, tc.RequiredLabel, tc.PropertyEquals) {
 					got = append(got, entity.ID)
 				}
 			}
@@ -295,6 +301,50 @@ func testGraphFiltering(t *testing.T, fixture graphFilteringCase) {
 			}
 		})
 	}
+}
+
+func testMixed(t *testing.T, fixture mixedCase) {
+	t.Helper()
+	allowed := map[string]struct{}{}
+	for _, entity := range fixture.Entities {
+		if graphEntityMatches(entity, fixture.RequiredLabel, fixture.PropertyEquals) {
+			allowed[entity.ID] = struct{}{}
+		}
+	}
+	scores := make(map[string]float64)
+	for _, path := range fixture.Paths {
+		for index, id := range path.IDs {
+			if _, ok := allowed[id]; !ok {
+				continue
+			}
+			scores[id] += path.Weight / (fixture.RankConstant + float64(index+1))
+		}
+	}
+	ordered := make([]scoredIdentity, 0, len(scores))
+	for id, score := range scores {
+		expected, ok := fixture.ExpectedScores[id]
+		if !ok {
+			t.Fatalf("missing expected mixed score for %s", id)
+		}
+		assertClose(t, score, expected, 1e-18)
+		ordered = append(ordered, scoredIdentity{ID: id, Score: score})
+	}
+	sortScores(ordered)
+	if got := scoreIDs(ordered); !reflect.DeepEqual(got, fixture.ExpectedOrder) {
+		t.Fatalf("order = %v, want %v", got, fixture.ExpectedOrder)
+	}
+}
+
+func graphEntityMatches(entity graphEntity, requiredLabel string, properties map[string]string) bool {
+	if !contains(entity.Labels, requiredLabel) {
+		return false
+	}
+	for key, expected := range properties {
+		if entity.Properties[key] != expected {
+			return false
+		}
+	}
+	return true
 }
 
 func testRRF(t *testing.T, fixture rrfCase) {

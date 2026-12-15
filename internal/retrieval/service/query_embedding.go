@@ -227,6 +227,25 @@ type ManagedQueryEmbeddingContract struct {
 	Type       catalogmodel.EmbeddingType
 }
 
+// ResolveDefaultManagedQueryContract resolves the immutable query-inference
+// profile pinned by an embedding-definition version. It is used by structural
+// index-bound query languages that select the definition through the index
+// membership rather than repeating a profile identity in query text.
+func (r *QueryEmbeddingResolver) ResolveDefaultManagedQueryContract(ctx context.Context, scope indexservice.Scope, definitionVersionID definitionmodel.VersionID) (ManagedQueryEmbeddingContract, error) {
+	if r == nil || r.definitions == nil {
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve managed query contract", "query embedding resolver is unavailable", nil)
+	}
+	definition, err := r.definitions.ResolveEmbeddingDefinitionVersion(ctx, scope.SpaceID, scope.DomainID, definitionVersionID)
+	if err != nil {
+		return ManagedQueryEmbeddingContract{}, err
+	}
+	profileID := strings.TrimSpace(definition.QueryInferenceProfileVersionID)
+	if profileID == "" {
+		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonInferenceRouteIncompatible, "resolve managed query contract", "embedding definition has no immutable query inference profile", nil)
+	}
+	return r.ResolveManagedQueryContract(ctx, scope, definitionVersionID, profileID)
+}
+
 type managedQueryEmbeddingPlan struct {
 	input      QueryEmbeddingInput
 	definition definitionmodel.Version

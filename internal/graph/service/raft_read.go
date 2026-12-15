@@ -305,9 +305,21 @@ func (m *Module) addEdgeRevisionDependency(ctx context.Context, tx sessionmodel.
 	return read, nil
 }
 
+type replicaIndexBuildReadContextKey struct{}
+
+// WithReplicaIndexBuildRead permits replica-local physical index builders to
+// fence local replicated graph state through a quorum-backed replica read. It
+// must not be used for ordinary client reads or authoritative mutations.
+func WithReplicaIndexBuildRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replicaIndexBuildReadContextKey{}, true)
+}
+
 func (m *Module) strongGraphRead(ctx context.Context, spaceID string) (*StrongReadContext, error) {
 	if m.raftGroups == nil {
 		return nil, nil
+	}
+	if allowed, _ := ctx.Value(replicaIndexBuildReadContextKey{}).(bool); allowed {
+		return m.replicaIndexBuildRead(ctx, spaceID)
 	}
 	leader, local, group, partitionID, err := m.raftGraphGroupRoute(spaceID)
 	if err != nil {
@@ -320,6 +332,22 @@ func (m *Module) strongGraphRead(ctx context.Context, spaceID string) (*StrongRe
 		return nil, raftGraphUnavailable("raft graph strong read for space %s reached non-leader node %d; leader is %d", spaceID, local, leader)
 	}
 	barrier, err := group.LinearizableRead(ctx)
+	if err != nil {
+		return nil, mapRaftReadBarrierError(partitionID, err)
+	}
+	_, _, applied := group.Progress()
+	return &StrongReadContext{GroupID: consensus.PartitionGroupID(partitionID), PartitionID: partitionID, LeaderNodeID: leader, ReadIndex: barrier.Index, AppliedIndex: applied, Strong: true}, nil
+}
+
+func (m *Module) replicaIndexBuildRead(ctx context.Context, spaceID string) (*StrongReadContext, error) {
+	leader, _, group, partitionID, err := m.raftGraphGroupRoute(spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if group == nil {
+		return nil, nil
+	}
+	barrier, err := group.LinearizableReplicaRead(ctx)
 	if err != nil {
 		return nil, mapRaftReadBarrierError(partitionID, err)
 	}

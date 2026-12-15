@@ -13,7 +13,7 @@ func Explain(plan Plan) querylogical.Diagnostics {
 	for _, index := range plan.Indexes {
 		indexes = append(indexes, index.Name)
 	}
-	return querylogical.Diagnostics{
+	diagnostics := querylogical.Diagnostics{
 		Plan:                plan.Name,
 		PlanKind:            string(plan.Family),
 		Indexes:             indexes,
@@ -32,6 +32,8 @@ func Explain(plan Plan) querylogical.Diagnostics {
 		CursorSchemaBound:   plan.Cursor.Schema,
 		CursorLegacyForm:    plan.Cursor.LegacyForm,
 		ResourceLimits: querylogical.DiagnosticResourceLimits{
+			MaxRetrievalPaths:           plan.Limits.MaxRetrievalPaths,
+			MaxTermExpansions:           plan.Limits.MaxTermExpansions,
 			MaxCandidates:               plan.Limits.MaxCandidates,
 			MaxIndexEntries:             plan.Limits.MaxIndexEntries,
 			MaxStartNodes:               plan.Limits.MaxStartNodes,
@@ -45,8 +47,16 @@ func Explain(plan Plan) querylogical.Diagnostics {
 			MaxVectorsScored:            plan.Limits.MaxVectorsScored,
 			MaxAuthoritativeVectorBytes: plan.Limits.MaxAuthoritativeVectorBytes,
 			MaxTraversalDepth:           plan.Limits.MaxTraversalDepth,
+			MaxParallelWorkers:          plan.Limits.MaxParallelWorkers,
+			MaxExecutionMillis:          plan.Limits.MaxExecutionMillis,
 		},
 	}
+	if retrieval := plan.Access.Retrieval; retrieval != nil && retrieval.ProfileID != "" {
+		diagnostics.ResolvedSearchProfileID = retrieval.ProfileID
+		diagnostics.ResolvedSearchProfileVersionID = retrieval.ProfileVersionID
+		diagnostics.ResolvedSearchProfileFingerprint = retrieval.ProfileStructuralFingerprint
+	}
+	return diagnostics
 }
 
 func explainOperators(root Operator) []string {

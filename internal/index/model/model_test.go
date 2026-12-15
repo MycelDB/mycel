@@ -1,11 +1,13 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 )
 
 func TestStructuralFingerprintCanonicalizesSetLikeConfiguration(t *testing.T) {
@@ -78,6 +80,69 @@ func TestVersionValidateAcceptsBoundedHNSWAndRejectsInvalidConfiguration(t *test
 	invalid.StructuralFingerprint = digestOf("wrong")
 	if err := invalid.Validate(); err == nil {
 		t.Fatal("Validate() accepted a mismatched structural fingerprint")
+	}
+}
+
+func TestLexicalVersionValidationAndCanonicalFingerprint(t *testing.T) {
+	version := validLexicalVersion(t)
+	if err := version.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	left := version.StructuralFingerprint
+	version.Membership.LexicalProjections[0].Fields[0], version.Membership.LexicalProjections[0].Fields[1] = version.Membership.LexicalProjections[0].Fields[1], version.Membership.LexicalProjections[0].Fields[0]
+	version.LexicalConfiguration.DefaultRanking.Fields[0], version.LexicalConfiguration.DefaultRanking.Fields[1] = version.LexicalConfiguration.DefaultRanking.Fields[1], version.LexicalConfiguration.DefaultRanking.Fields[0]
+	right, err := StructuralFingerprint(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != right {
+		t.Fatalf("lexical fingerprint is not canonical: %q != %q", left, right)
+	}
+	caseVariant := version
+	caseVariant.Membership.LexicalProjections = append([]LexicalDocumentProjection(nil), version.Membership.LexicalProjections...)
+	caseVariant.Membership.LexicalProjections[0].ProjectionID = strings.ToUpper(caseVariant.Membership.LexicalProjections[0].ProjectionID)
+	caseVariant.Membership.LexicalProjections[0].Fields = append([]LexicalFieldConfiguration(nil), version.Membership.LexicalProjections[0].Fields...)
+	for index := range caseVariant.Membership.LexicalProjections[0].Fields {
+		field := &caseVariant.Membership.LexicalProjections[0].Fields[index]
+		field.LexicalFieldID = strings.ToUpper(field.LexicalFieldID)
+		field.SourceFieldID = strings.ToUpper(field.SourceFieldID)
+		field.IndexAnalyzerVersionID = strings.ToUpper(field.IndexAnalyzerVersionID)
+		field.SearchAnalyzerVersionID = strings.ToUpper(field.SearchAnalyzerVersionID)
+	}
+	ranking := *version.LexicalConfiguration
+	ranking.DefaultRanking.Fields = append([]LexicalFieldRanking(nil), version.LexicalConfiguration.DefaultRanking.Fields...)
+	for index := range ranking.DefaultRanking.Fields {
+		ranking.DefaultRanking.Fields[index].LexicalFieldID = strings.ToUpper(ranking.DefaultRanking.Fields[index].LexicalFieldID)
+	}
+	caseVariant.LexicalConfiguration = &ranking
+	caseFingerprint, err := StructuralFingerprint(caseVariant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != caseFingerprint {
+		t.Fatalf("lexical UUID case changed the fingerprint: %q != %q", left, caseFingerprint)
+	}
+
+	invalid := validLexicalVersion(t)
+	invalid.VectorConfiguration.EmbeddingTypeID = uuid.NewString()
+	invalid.StructuralFingerprint, _ = StructuralFingerprint(invalid)
+	invalid.ETag, _ = VersionETag(invalid)
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted vector configuration on a lexical version")
+	}
+	invalid = validLexicalVersion(t)
+	invalid.LexicalConfiguration.DefaultRanking.Fields[1].LexicalFieldID = invalid.LexicalConfiguration.DefaultRanking.Fields[0].LexicalFieldID
+	invalid.StructuralFingerprint, _ = StructuralFingerprint(invalid)
+	invalid.ETag, _ = VersionETag(invalid)
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted duplicate BM25F field configuration")
+	}
+	invalid = validLexicalVersion(t)
+	invalid.Membership.LexicalProjections = append(invalid.Membership.LexicalProjections, invalid.Membership.LexicalProjections[0])
+	invalid.StructuralFingerprint, _ = StructuralFingerprint(invalid)
+	invalid.ETag, _ = VersionETag(invalid)
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate() accepted duplicate lexical projection identity")
 	}
 }
 
@@ -174,6 +239,37 @@ func validVersion(t *testing.T) Version {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return version
+}
+
+func validLexicalVersion(t *testing.T) Version {
+	t.Helper()
+	version := validVersion(t)
+	firstFieldID := uuid.NewString()
+	secondFieldID := uuid.NewString()
+	version.Kind = KindLexical
+	version.Membership = MembershipDefinition{LexicalProjections: []LexicalDocumentProjection{{
+		ProjectionID: uuid.NewString(),
+		EntityKind:   derivedmodel.EntityKindNode,
+		Fields: []LexicalFieldConfiguration{
+			{LexicalFieldID: firstFieldID, SourceFieldID: uuid.NewString(), IndexAnalyzerVersionID: uuid.NewString(), SearchAnalyzerVersionID: uuid.NewString(), EmitPositions: true, EmitOffsets: true},
+			{LexicalFieldID: secondFieldID, SourceFieldID: uuid.NewString(), IndexAnalyzerVersionID: uuid.NewString(), SearchAnalyzerVersionID: uuid.NewString(), EmitPositions: true},
+		},
+	}}}
+	version.VectorConfiguration = VectorConfiguration{}
+	version.LexicalConfiguration = &LexicalConfiguration{DefaultRanking: LexicalRankingConfiguration{
+		Algorithm: LexicalRankingBM25F,
+		Fields: []LexicalFieldRanking{
+			{LexicalFieldID: firstFieldID, Weight: 2},
+			{LexicalFieldID: secondFieldID, Weight: 1},
+		},
+	}}
+	version.ResolvedDependencies = []catalogmodel.ResolvedDependency{
+		{Identity: catalogmodel.ResourceIdentity{ResourceType: "schema_field", ResourceID: uuid.NewString()}, StructuralFingerprint: digestOf("field"), DependencyKind: "LEXICAL_SOURCE"},
+		{Identity: catalogmodel.ResourceIdentity{ResourceType: "analyzer_version", ResourceID: uuid.NewString(), VersionID: uuid.NewString()}, StructuralFingerprint: digestOf("analyzer"), DependencyKind: "LEXICAL_ANALYZER"},
+	}
+	version.StructuralFingerprint, _ = StructuralFingerprint(version)
+	version.ETag, _ = VersionETag(version)
 	return version
 }
 

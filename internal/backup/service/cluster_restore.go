@@ -210,6 +210,7 @@ type ClusterRestoreCleanTargetProof struct {
 
 type ClusterRestoreSourceFencingEvidence struct {
 	SourceClusterFenced bool
+	SourceClusterID     string
 	FencedAt            time.Time
 	FenceTokenRef       string
 	FencedEndpoints     []string
@@ -413,16 +414,55 @@ func restoreExecutionBlockersWithPVCHelper(plan ClusterRestorePlan, input StartC
 	if !controllerWillPrepare {
 		blockers = append(blockers, restoreCleanTargetProofMappingBlockers(plan.Target, input.Preconditions.CleanTarget)...)
 	}
-	if plan.IdentityMode == ClusterRestoreIdentityModePreserveBackupID && !input.Preconditions.SourceFencing.SourceClusterFenced {
-		if controllerWillPrepare && strings.TrimSpace(plan.Target.StatefulSet) == "" {
-			blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_requires_statefulset", Detail: "controller-managed preserved-identity restore requires target.stateful_set so the daemon can scale the source/target StatefulSet to zero before PVC replacement", FieldPath: "target.stateful_set"})
-		} else if !controllerWillFence {
-			blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_required", Detail: "PRESERVE_BACKUP_ID restore execution requires source_fencing.source_cluster_fenced=true or an enabled Kubernetes restore controller that can scale target.stateful_set to zero", FieldPath: "preconditions.source_fencing.source_cluster_fenced"})
+	if plan.IdentityMode == ClusterRestoreIdentityModePreserveBackupID {
+		if !input.Preconditions.SourceFencing.SourceClusterFenced {
+			if controllerWillPrepare && strings.TrimSpace(plan.Target.StatefulSet) == "" {
+				blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_requires_statefulset", Detail: "controller-managed preserved-identity restore requires target.stateful_set so the daemon can scale the source/target StatefulSet to zero before PVC replacement", FieldPath: "target.stateful_set"})
+			} else if !controllerWillFence {
+				blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_required", Detail: "PRESERVE_BACKUP_ID restore execution requires bound source-fencing evidence or an enabled Kubernetes restore controller that can scale target.stateful_set to zero", FieldPath: "preconditions.source_fencing.source_cluster_fenced"})
+			}
+		} else {
+			blockers = append(blockers, restoreSourceFencingBlockers(plan, input.Preconditions.SourceFencing, time.Now().UTC())...)
 		}
 	}
 	blockers = append(blockers, input.Preconditions.Blockers...)
 	blockers = append(blockers, input.Preconditions.CleanTarget.Blockers...)
 	blockers = append(blockers, input.Preconditions.SourceFencing.Blockers...)
+	return blockers
+}
+
+func restoreSourceFencingBlockers(plan ClusterRestorePlan, evidence ClusterRestoreSourceFencingEvidence, now time.Time) []ValidationBlocker {
+	var blockers []ValidationBlocker
+	sourceClusterID := ""
+	completedAt := time.Time{}
+	if plan.ProductionManifest != nil {
+		sourceClusterID = strings.TrimSpace(plan.ProductionManifest.Source.ClusterID)
+		completedAt = plan.ProductionManifest.CompletedAt
+	}
+	if strings.TrimSpace(evidence.SourceClusterID) == "" || sourceClusterID == "" || strings.TrimSpace(evidence.SourceClusterID) != sourceClusterID {
+		blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_cluster_mismatch", Detail: "source-fencing evidence must bind the backup source cluster identity", FieldPath: "preconditions.source_fencing.source_cluster_id"})
+	}
+	if evidence.FencedAt.IsZero() || evidence.FencedAt.After(now.Add(5*time.Minute)) || !completedAt.IsZero() && evidence.FencedAt.Before(completedAt) {
+		blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_time_invalid", Detail: "source-fencing evidence must be current and no earlier than backup completion", FieldPath: "preconditions.source_fencing.fenced_at"})
+	}
+	if strings.TrimSpace(evidence.FenceTokenRef) == "" {
+		blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_token_required", Detail: "source-fencing evidence requires an opaque fence token reference", FieldPath: "preconditions.source_fencing.fence_token_ref"})
+	}
+	seen := map[string]struct{}{}
+	for _, endpoint := range evidence.FencedEndpoints {
+		endpoint = strings.TrimSpace(endpoint)
+		if endpoint == "" {
+			blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_endpoint_invalid", Detail: "source-fencing endpoint evidence must not be empty", FieldPath: "preconditions.source_fencing.fenced_endpoints"})
+			continue
+		}
+		if _, duplicate := seen[endpoint]; duplicate {
+			blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_endpoint_duplicate", Detail: "source-fencing endpoint evidence must be unique", FieldPath: "preconditions.source_fencing.fenced_endpoints"})
+		}
+		seen[endpoint] = struct{}{}
+	}
+	if len(seen) == 0 {
+		blockers = append(blockers, ValidationBlocker{Reason: "source_fencing_endpoint_required", Detail: "source-fencing evidence requires at least one fenced endpoint", FieldPath: "preconditions.source_fencing.fenced_endpoints"})
+	}
 	return blockers
 }
 

@@ -23,6 +23,13 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+type credentialEncryptionHost struct {
+	*runtimetest.Host
+	service *encryption.Service
+}
+
+func (h credentialEncryptionHost) EncryptionService() *encryption.Service { return h.service }
+
 func newManagedInferenceServiceWithTypeCatalog(t *testing.T) (*AdminInferenceService, *catalogservice.Module) {
 	t.Helper()
 	ctx := context.Background()

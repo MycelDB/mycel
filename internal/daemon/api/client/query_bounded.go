@@ -284,7 +284,7 @@ func validateBoundedExpr(expr *clientv1.Expr, depth int, remaining *int) error {
 			return nil
 		}
 		return invalid
-	case *clientv1.Expr_StringPredicate, *clientv1.Expr_Text, *clientv1.Expr_Semantic, *clientv1.Expr_LessThan, *clientv1.Expr_Between:
+	case *clientv1.Expr_StringPredicate, *clientv1.Expr_Text, *clientv1.Expr_LessThan, *clientv1.Expr_Between:
 		return status.Error(codes.Unimplemented, "predicate kind is unsupported by bounded negation")
 	default:
 		return invalid

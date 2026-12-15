@@ -44,6 +44,7 @@ type Manager struct {
 	encryption        *encryption.Service
 	preArchive        func(context.Context) error
 	projectionCatalog func(context.Context) (projection.BackupCatalog, error)
+	retrievalEvidence func(context.Context) ([]RetrievalVectorPoolEvidence, error)
 }
 
 type ManagerConfig struct {
@@ -56,6 +57,7 @@ type ManagerConfig struct {
 	Encryption        *encryption.Service
 	PreArchive        func(context.Context) error
 	ProjectionCatalog func(context.Context) (projection.BackupCatalog, error)
+	RetrievalEvidence func(context.Context) ([]RetrievalVectorPoolEvidence, error)
 }
 
 type TriggerInput struct {
@@ -110,7 +112,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if persisted, err := loadPersistedPolicy(cfg.DataDir); err == nil {
 		policy = EffectivePolicy(cfg.DataDir, persisted)
 	}
-	return &Manager{dataDir: cfg.DataDir, policy: policy, logger: cfg.Logger, quiesce: cfg.Quiesce, version: cfg.Version, now: now, encryption: cfg.Encryption, preArchive: cfg.PreArchive, projectionCatalog: cfg.ProjectionCatalog, last: RunStatus{State: RunStateIdle}}
+	return &Manager{dataDir: cfg.DataDir, policy: policy, logger: cfg.Logger, quiesce: cfg.Quiesce, version: cfg.Version, now: now, encryption: cfg.Encryption, preArchive: cfg.PreArchive, projectionCatalog: cfg.ProjectionCatalog, retrievalEvidence: cfg.RetrievalEvidence, last: RunStatus{State: RunStateIdle}}
 }
 
 func (m *Manager) Policy() Policy {
@@ -407,6 +409,20 @@ func (m *Manager) createArchiveWithPolicy(ctx context.Context, backupID string, 
 		projectionCatalog = &catalog
 	}
 
+	var retrievalEvidence *RetrievalEvidence
+	if m.retrievalEvidence != nil {
+		pools, err := m.retrievalEvidence(runCtx)
+		if err != nil {
+			return TriggerResult{}, fmt.Errorf("capture retrieval backup evidence: %w", err)
+		}
+		evidence := RetrievalEvidence{CapturedAt: m.now().UTC(), VectorPools: pools, DerivedGenerations: retrievalGenerationEvidence(projectionCatalog)}
+		evidence, err = FinalizeRetrievalEvidence(evidence)
+		if err != nil {
+			return TriggerResult{}, fmt.Errorf("finalize retrieval backup evidence: %w", err)
+		}
+		retrievalEvidence = &evidence
+	}
+
 	stagingRoot := filepath.Join(backupDir, ".staging")
 	stagingDir := filepath.Join(stagingRoot, backupID)
 	defer os.RemoveAll(stagingDir)
@@ -439,7 +455,7 @@ func (m *Manager) createArchiveWithPolicy(ctx context.Context, backupID string, 
 	if err != nil {
 		return TriggerResult{}, fmt.Errorf("checksum archive: %w", err)
 	}
-	manifest := Manifest{Version: ManifestVersion, BackupID: backupID, ArchiveName: archiveName, CreatedAt: started, CompletedAt: m.now().UTC(), SizeBytes: size, ChecksumSHA256: checksum, DaemonVersion: m.version, Policy: policySummary(policy), ProjectionCatalog: projectionCatalog}
+	manifest := Manifest{Version: ManifestVersion, BackupID: backupID, ArchiveName: archiveName, CreatedAt: started, CompletedAt: m.now().UTC(), SizeBytes: size, ChecksumSHA256: checksum, DaemonVersion: m.version, Policy: policySummary(policy), ProjectionCatalog: projectionCatalog, RetrievalEvidence: retrievalEvidence}
 	if err := manifest.Validate(); err != nil {
 		return TriggerResult{}, err
 	}

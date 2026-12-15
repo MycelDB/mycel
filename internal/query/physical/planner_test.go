@@ -253,7 +253,7 @@ func TestBuildRecordsBoundedPathAndFullScanLimits(t *testing.T) {
 	path.Steps = []querylogical.Step{step}
 	path.Safety = querylogical.SafetyLimits{MaxNodes: 321, MaxEdges: 654}
 	plan := buildRead(t, path, plannerSchema(), plannerEnvironment())
-	if plan.Limits.MaxCandidates != 50000 || plan.Limits.MaxStartNodes != 1000 || plan.Limits.MaxIntermediateRows != 10000 || plan.Limits.MaxOutputRows != 10000 || plan.Limits.MaxMemoryBytes != 64<<20 || plan.Limits.MaxNodesLoaded != 321 || plan.Limits.MaxEdgesLoaded != 654 || plan.Limits.MaxAdjacencyCalls != 10000 || plan.Limits.MaxTraversalDepth != 3 {
+	if plan.Limits.MaxCandidates != 50000 || plan.Limits.MaxStartNodes != 1000 || plan.Limits.MaxIntermediateRows != 50000 || plan.Limits.MaxOutputRows != 10000 || plan.Limits.MaxMemoryBytes != 128<<20 || plan.Limits.MaxNodesLoaded != 321 || plan.Limits.MaxEdgesLoaded != 654 || plan.Limits.MaxAdjacencyCalls != 10000 || plan.Limits.MaxTraversalDepth != 3 {
 		t.Fatalf("path limits = %#v", plan.Limits)
 	}
 

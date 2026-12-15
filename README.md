@@ -202,7 +202,7 @@ Hybrid search uses daemon-side weighted reciprocal-rank fusion. The RRF rank con
 MYCELD_SEARCH_HYBRID_RRF_K=60
 ```
 
-See [`docs/operations/cli/search.md`](docs/operations/cli/search.md).
+Use Search Profiles or composed `RetrievalService` execution for hybrid retrieval. CLI users can execute the equivalent GQL `SEARCH` plan through [`mycel query`](docs/operations/cli/query.md).
 
 ## Authentication and sessions
 

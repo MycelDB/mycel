@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	backupcore "github.com/myceldb/mycel/internal/backup"
 	usageservice "github.com/myceldb/mycel/internal/usage/service"
@@ -197,6 +198,27 @@ func writeNodeArchive(t *testing.T, dir string, node *NodeArtifact) {
 	node.ChecksumSHA256 = checksum
 	node.SizeBytes = size
 	writeNodeManifest(t, dir, *node)
+}
+
+func TestVerifyNodeManifestBindsRetrievalEvidence(t *testing.T) {
+	dir := t.TempDir()
+	node := NodeArtifact{Ordinal: 0, ArchiveName: "node.tar.zst", ManifestName: "node.manifest.json", SizeBytes: 1, ChecksumSHA256: strings.Repeat("a", 64)}
+	evidence, err := backupcore.FinalizeRetrievalEvidence(backupcore.RetrievalEvidence{CapturedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.RetrievalEvidenceSHA256 = evidence.EvidenceSHA256
+	manifest := backupcore.Manifest{Version: backupcore.ManifestVersion, BackupID: "backup-1", ArchiveName: node.ArchiveName, SizeBytes: node.SizeBytes, ChecksumSHA256: node.ChecksumSHA256, Policy: backupcore.PolicySummary{ArchiveFormat: string(backupcore.ArchiveFormatTarZst), Compression: string(backupcore.ArchiveFormatTarZst)}, RetrievalEvidence: &evidence}
+	if err := os.WriteFile(filepath.Join(dir, node.ManifestName), marshalJSON(t, manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyNodeManifestLocal(node, filepath.Join(dir, node.ManifestName)); err != nil {
+		t.Fatalf("verifyNodeManifestLocal() error=%v", err)
+	}
+	node.RetrievalEvidenceSHA256 = strings.Repeat("b", 64)
+	if err := verifyNodeManifestLocal(node, filepath.Join(dir, node.ManifestName)); err == nil || !strings.Contains(err.Error(), "retrieval evidence checksum mismatch") {
+		t.Fatalf("tampered retrieval evidence error=%v", err)
+	}
 }
 
 func writeNodeManifest(t *testing.T, dir string, node NodeArtifact) {

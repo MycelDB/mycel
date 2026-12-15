@@ -19,7 +19,7 @@ const (
 	indexedCursorPrefix      = "qrx7:"
 	legacyShapedCursorPrefix = "shapeidx:"
 	indexedCursorMinVersion  = 1
-	indexedCursorVersion     = 2
+	indexedCursorVersion     = 3
 	cursorModeSource         = "source"
 	cursorModeOutput         = "output"
 )
@@ -31,6 +31,7 @@ type indexedCursor struct {
 	BaseRevision     int64  `json:"base_revision"`
 	TransactionMode  string `json:"transaction_mode,omitempty"`
 	PrincipalID      string `json:"principal_id,omitempty"`
+	AuthSessionID    string `json:"auth_session_id,omitempty"`
 	SpaceID          string `json:"space_id,omitempty"`
 	DomainID         string `json:"domain_id,omitempty"`
 	SchemaVersion    string `json:"schema_version,omitempty"`
@@ -42,6 +43,7 @@ type indexedCursor struct {
 	OutputOffset     int    `json:"output_offset,omitempty"`
 	RowsReturned     int64  `json:"rows_returned,omitempty"`
 	SemanticIdentity string `json:"semantic_identity,omitempty"`
+	RetrievalStateID string `json:"retrieval_state_id,omitempty"`
 	Checksum         string `json:"checksum"`
 }
 
@@ -77,6 +79,9 @@ func decodeIndexedCursor(prepared PreparedQuery) (indexedCursor, error) {
 	}
 	if prepared.Physical.Family == queryphysical.FamilyBoundedNegation {
 		return indexedCursor{}, staleCursor("bounded predicate NOT requires a plan-bound cursor", nil)
+	}
+	if prepared.Physical.Family == queryphysical.FamilyLexicalRetrieval || prepared.Physical.Family == queryphysical.FamilyVectorRetrieval || prepared.Physical.Family == queryphysical.FamilyProfileRetrieval {
+		return indexedCursor{}, staleCursor("retrieval cursor requires retained continuation state", nil)
 	}
 	if prepared.readViewIdentity != "" && prepared.readViewIdentity != "0" {
 		return indexedCursor{}, staleCursor("legacy cursor is not bound to the current transaction overlay", nil)
@@ -159,6 +164,13 @@ func validateIndexedCursor(prepared PreparedQuery, cursor indexedCursor) error {
 	if prepared.Physical.Family != queryphysical.FamilySemantic && cursor.SemanticIdentity != "" {
 		return staleCursor("cursor contains incompatible semantic continuation state", nil)
 	}
+	retrievalFamily := prepared.Physical.Family == queryphysical.FamilyLexicalRetrieval || prepared.Physical.Family == queryphysical.FamilyVectorRetrieval || prepared.Physical.Family == queryphysical.FamilyProfileRetrieval
+	if !retrievalFamily && cursor.RetrievalStateID != "" {
+		return staleCursor("cursor contains incompatible retrieval continuation state", nil)
+	}
+	if retrievalFamily && cursor.Mode == cursorModeOutput && cursor.RetrievalStateID == "" {
+		return staleCursor("retrieval cursor state is unavailable", nil)
+	}
 	if err := validateIndexedCursorSnapshot(prepared, cursor); err != nil {
 		return err
 	}
@@ -198,7 +210,13 @@ func validateIndexedCursorSnapshot(prepared PreparedQuery, cursor indexedCursor)
 }
 
 func indexedCursorScopeMatches(tx sessionmodel.GraphTransaction, cursor indexedCursor) bool {
-	return cursor.PrincipalID == tx.PrincipalID && cursor.SpaceID == tx.SpaceID && cursor.DomainID == tx.DomainID
+	if cursor.PrincipalID != tx.PrincipalID || cursor.SpaceID != tx.SpaceID || cursor.DomainID != tx.DomainID {
+		return false
+	}
+	if cursor.Version >= 3 {
+		return cursor.AuthSessionID == tx.AuthSessionID
+	}
+	return tx.AuthSessionID == ""
 }
 
 func indexedCursorCanResumeReadOnlySnapshot(prepared PreparedQuery, cursor indexedCursor) bool {
@@ -233,6 +251,7 @@ func encodeIndexedCursor(prepared PreparedQuery, cursor indexedCursor) string {
 	cursor.BaseRevision = prepared.Planning.Transaction.BaseRevision
 	cursor.TransactionMode = string(prepared.Planning.Transaction.Mode)
 	cursor.PrincipalID = prepared.Planning.Transaction.PrincipalID
+	cursor.AuthSessionID = prepared.Planning.Transaction.AuthSessionID
 	cursor.SpaceID = prepared.Planning.Transaction.SpaceID
 	cursor.DomainID = prepared.Planning.Transaction.DomainID
 	cursor.SchemaVersion = prepared.Physical.SchemaVersion

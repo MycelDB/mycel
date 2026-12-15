@@ -10,6 +10,9 @@ import (
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	retrievalmodel "github.com/myceldb/mycel/internal/retrieval/model"
+	retrievalstorage "github.com/myceldb/mycel/internal/retrieval/storage"
+	profilemodel "github.com/myceldb/mycel/internal/search/profile/model"
+	profileservice "github.com/myceldb/mycel/internal/search/profile/service"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -45,6 +48,73 @@ func Error(code codes.Code, reason, message string, retry commonv1.RetryDisposit
 		return st.Err()
 	}
 	return withDetails.Err()
+}
+
+func Storage(err error) error {
+	if err == nil {
+		return nil
+	}
+	if hasMycelErrorInfo(err) {
+		return err
+	}
+	var typed *retrievalstorage.ServiceError
+	if !errors.As(err, &typed) {
+		switch {
+		case errors.Is(err, retrievalstorage.ErrInvalidScope):
+			return Error(codes.InvalidArgument, "INVALID_ARGUMENT", "retrieval storage scope is invalid", commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, nil)
+		case errors.Is(err, context.Canceled):
+			return status.Error(codes.Canceled, "retrieval storage request was cancelled")
+		case errors.Is(err, context.DeadlineExceeded):
+			return status.Error(codes.DeadlineExceeded, "retrieval storage request deadline was reached")
+		default:
+			return Error(codes.Internal, "INTERNAL", "retrieval storage request failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+		}
+	}
+	detail := &commonv1.MycelErrorDetail{StorageCompatibility: &commonv1.StorageCompatibilityErrorDetail{PlanId: typed.PlanID, ExpectedInventoryDigest: digestBytes(typed.ExpectedInventoryDigest), ObservedInventoryDigest: digestBytes(typed.ObservedInventoryDigest), ExpectedPlanDigest: digestBytes(typed.ExpectedPlanDigest), Action: storageActionName(typed.Action), RequiresDomainQuiescence: typed.Requirements.DomainQuiescence, RequiresVerifiedBackup: typed.Requirements.VerifiedBackup, RequiresExternalDataAcknowledgement: typed.Requirements.ExternalDataAcknowledgment}}
+	switch typed.Reason {
+	case retrievalstorage.ReasonInvalidArgument:
+		return Error(codes.InvalidArgument, "INVALID_ARGUMENT", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, detail)
+	case retrievalstorage.ReasonStoragePlanStale:
+		return Error(codes.Aborted, "STORAGE_PLAN_STALE", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, detail)
+	case retrievalstorage.ReasonStorageConfirmationRequired:
+		return Error(codes.FailedPrecondition, "STORAGE_CONFIRMATION_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	case retrievalstorage.ReasonStorageBackupRequired:
+		return Error(codes.FailedPrecondition, "STORAGE_BACKUP_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	case retrievalstorage.ReasonStorageQuiescenceRequired:
+		return Error(codes.FailedPrecondition, "STORAGE_QUIESCENCE_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, detail)
+	case retrievalstorage.ReasonStorageActionUnsupported:
+		return Error(codes.FailedPrecondition, "MIGRATION_REQUIRED", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	case retrievalstorage.ReasonIdempotencyConflict:
+		return Error(codes.Aborted, "IDEMPOTENCY_CONFLICT", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, detail)
+	case retrievalstorage.ReasonOperationNotFound:
+		return status.Error(codes.NotFound, "retrieval storage operation was not found")
+	case retrievalstorage.ReasonOperationNotCancellable:
+		return Error(codes.FailedPrecondition, "OPERATION_NOT_CANCELLABLE", typed.Message, commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, detail)
+	default:
+		return Error(codes.Internal, "INTERNAL", "retrieval storage request failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, detail)
+	}
+}
+
+func digestBytes(value [32]byte) []byte {
+	if value == ([32]byte{}) {
+		return nil
+	}
+	return append([]byte(nil), value[:]...)
+}
+
+func storageActionName(action retrievalstorage.Action) string {
+	switch action {
+	case retrievalstorage.ActionValidate:
+		return "VALIDATE"
+	case retrievalstorage.ActionRebuildDerived:
+		return "REBUILD_DERIVED"
+	case retrievalstorage.ActionArchiveAmbiguousLegacy:
+		return "ARCHIVE_AMBIGUOUS_LEGACY"
+	case retrievalstorage.ActionResetAuthoritativeEmbeddings:
+		return "RESET_AUTHORITATIVE_EMBEDDINGS"
+	default:
+		return "UNSPECIFIED"
+	}
 }
 
 func Retrieval(err error, evidence *commonv1.RetrievalErrorDetail) error {
@@ -108,6 +178,8 @@ func retrievalDisposition(reason retrievalmodel.Reason) (codes.Code, commonv1.Re
 		return codes.FailedPrecondition, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, "retrieval contract is incompatible"
 	case retrievalmodel.ReasonAuthorizationChanged:
 		return codes.Aborted, commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, "retrieval authorization changed"
+	case retrievalmodel.ReasonMissingDerivedData:
+		return codes.FailedPrecondition, commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, "required derived retrieval data is missing"
 	case retrievalmodel.ReasonPendingRevisionSpanLimitExceeded,
 		retrievalmodel.ReasonPendingExactVectorLimitExceeded,
 		retrievalmodel.ReasonAuthoritativeVectorBytesLimitExceeded,
@@ -117,6 +189,9 @@ func retrievalDisposition(reason retrievalmodel.Reason) (codes.Code, commonv1.Re
 		retrievalmodel.ReasonAuthorizedFallbackLimitExceeded,
 		retrievalmodel.ReasonAuthorizedFallbackPopulationLimitExceeded,
 		retrievalmodel.ReasonAuthorizedFallbackMemoryLimitExceeded,
+		retrievalmodel.ReasonLexicalCatchupDocumentLimitExceeded,
+		retrievalmodel.ReasonLexicalCatchupByteLimitExceeded,
+		retrievalmodel.ReasonLexicalFallbackDocumentLimitExceeded,
 		retrievalmodel.ReasonQueryResourceLimitExceeded:
 		return codes.ResourceExhausted, commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, "retrieval resource limit was exceeded"
 	case retrievalmodel.ReasonInferenceDenied:
@@ -157,6 +232,12 @@ func retrievalLimitDetail(reason retrievalmodel.Reason) *commonv1.LimitErrorDeta
 		name, unit = "maximum_working_memory_bytes", "bytes"
 	case retrievalmodel.ReasonAuthorizedFallbackLimitExceeded:
 		name, unit = "maximum_authoritative_vector_bytes", "bytes"
+	case retrievalmodel.ReasonLexicalCatchupDocumentLimitExceeded:
+		name, unit = "maximum_query_local_lexical_documents", "documents"
+	case retrievalmodel.ReasonLexicalCatchupByteLimitExceeded:
+		name, unit = "maximum_lexical_source_bytes", "bytes"
+	case retrievalmodel.ReasonLexicalFallbackDocumentLimitExceeded:
+		name, unit = "maximum_lexical_fallback_documents", "documents"
 	case retrievalmodel.ReasonQueryResourceLimitExceeded:
 		name, unit = "query_execution_budget", "units"
 	}
@@ -210,6 +291,45 @@ func Index(err error) error {
 		return Error(codes.Aborted, "INDEX_GENERATION_CHANGED", "index generation changed", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
 	default:
 		return Error(codes.Internal, "INTERNAL", "index operation failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+	}
+}
+
+func SearchProfile(err error) error {
+	if err == nil {
+		return nil
+	}
+	if hasMycelErrorInfo(err) {
+		return err
+	}
+	if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
+		if st.Code() == codes.NotFound {
+			return status.Error(codes.NotFound, "search profile resource was not found")
+		}
+		return Error(st.Code(), "SEARCH_PROFILE_VERSION_INCOMPATIBLE", "search profile dependency is unavailable", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
+	}
+	switch {
+	case errors.Is(err, profileservice.ErrInvalidArgument), errors.Is(err, profilemodel.ErrInvalidProfile), errors.Is(err, profilemodel.ErrInvalidVersion):
+		return Error(codes.InvalidArgument, "SEARCH_PROFILE_PARAMETER_INVALID", "search profile request is invalid", commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, nil)
+	case errors.Is(err, profileservice.ErrNotFound):
+		return status.Error(codes.NotFound, "search profile resource was not found")
+	case errors.Is(err, profileservice.ErrAlreadyExists):
+		return status.Error(codes.AlreadyExists, "search profile resource already exists")
+	case errors.Is(err, profileservice.ErrValidationStale):
+		return Error(codes.Aborted, "SEARCH_PROFILE_VALIDATION_STALE", "search profile validation evidence is stale", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, nil)
+	case errors.Is(err, profileservice.ErrPreconditionChanged):
+		return Error(codes.Aborted, "SEARCH_PROFILE_PRECONDITION_CHANGED", "search profile precondition changed", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, nil)
+	case errors.Is(err, profileservice.ErrIdempotencyConflict):
+		return Error(codes.Aborted, "IDEMPOTENCY_CONFLICT", "idempotency identity conflicts with committed content", commonv1.RetryDisposition_RETRY_DISPOSITION_NEW_IDENTITY, nil)
+	case errors.Is(err, profileservice.ErrDependencyChanged):
+		return Error(codes.FailedPrecondition, "SEARCH_PROFILE_DEPENDENCY_CHANGED", "search profile dependency changed", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
+	case errors.Is(err, profileservice.ErrVersionIncompatible):
+		return Error(codes.FailedPrecondition, "SEARCH_PROFILE_VERSION_INCOMPATIBLE", "search profile version is incompatible", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+	case errors.Is(err, profileservice.ErrInUse):
+		return Error(codes.FailedPrecondition, "USAGE_REFERENCES_EXIST", "search profile resource still has usage references", commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, nil)
+	case errors.Is(err, profilemodel.ErrInvalidLifecycleTransition):
+		return Error(codes.FailedPrecondition, "SEARCH_PROFILE_LIFECYCLE_TRANSITION_INVALID", "search profile lifecycle transition is invalid", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
+	default:
+		return Error(codes.Internal, "INTERNAL", "search profile operation failed", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
 	}
 }
 

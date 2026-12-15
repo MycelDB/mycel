@@ -105,6 +105,7 @@ type LocalStore struct {
 	embeddingInstances        map[embeddingmodel.EmbeddingID]embeddingInstanceRecord
 	embeddingInstanceKeys     map[embeddingmodel.SetID]map[string]embeddingmodel.EmbeddingID
 	embeddingMappings         map[embeddingmodel.EmbeddingID]embeddingstorage.Location
+	embeddingMappingSHA256    map[embeddingmodel.EmbeddingID]string
 	vectorMappingTable        *embeddingstorage.MappingTable
 	vectorMappingOverrides    map[embeddingmodel.EmbeddingID]embeddingstorage.MappingEntry
 	revision                  uint64
@@ -426,6 +427,7 @@ func (s *LocalStore) resetIndexes() {
 	s.embeddingInstances = map[embeddingmodel.EmbeddingID]embeddingInstanceRecord{}
 	s.embeddingInstanceKeys = map[embeddingmodel.SetID]map[string]embeddingmodel.EmbeddingID{}
 	s.embeddingMappings = map[embeddingmodel.EmbeddingID]embeddingstorage.Location{}
+	s.embeddingMappingSHA256 = map[embeddingmodel.EmbeddingID]string{}
 	s.nodeModRev = map[graph.NodeID]uint64{}
 	s.edgeModRev = map[graph.EdgeID]uint64{}
 	s.dataModRev = map[string]uint64{}

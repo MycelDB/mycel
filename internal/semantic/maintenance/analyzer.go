@@ -879,6 +879,10 @@ type WorkerConfig struct {
 	RetryMaxDelay  time.Duration
 }
 
+type WorkerObserver interface {
+	ObserveManagedGenerationRetry(reason string)
+}
+
 type Worker struct {
 	GlobalManager      storesemantic.GlobalManager
 	SpaceManager       storesemantic.SpaceManager
@@ -891,6 +895,7 @@ type Worker struct {
 	AuthorizeWorkItem  func(context.Context, domainsemantic.SemanticDirtyWorkItem) error
 	AcquireWorkItem    func(context.Context, domainsemantic.SemanticDirtyWorkItem) (func(), error)
 	ClassifyFailure    func(error, domainsemantic.SemanticDirtyWorkItem, WorkerConfig, time.Time) storesemantic.WorkFailure
+	Observer           WorkerObserver
 	Logger             *slog.Logger
 }
 
@@ -999,6 +1004,9 @@ func (w Worker) processItem(ctx context.Context, item domainsemantic.SemanticDir
 		w.logFailure(item, failure)
 		if failErr := w.MaintenanceManager.FailWork(ctx, item.ID, failure); failErr != nil {
 			return result, failErr
+		}
+		if failure.Retryable && w.Observer != nil {
+			w.Observer.ObserveManagedGenerationRetry(managedGenerationRetryReason(failure.Category))
 		}
 		return result, nil
 	}
@@ -1254,6 +1262,23 @@ func DefaultClassifyFailure(err error, item domainsemantic.SemanticDirtyWorkItem
 		failure.NextRunAt = &next
 	}
 	return failure
+}
+
+func managedGenerationRetryReason(category string) string {
+	switch normalizeFailureCategory(category) {
+	case "rate_limited":
+		return "rate_limited"
+	case "provider_error", "provider_rejected":
+		return "provider"
+	case "authorization_error":
+		return "authorization"
+	case "configuration_error":
+		return "configuration"
+	case "vector_store_error":
+		return "storage"
+	default:
+		return "internal"
+	}
 }
 
 func normalizeFailureCategory(category string) string {

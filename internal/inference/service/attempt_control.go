@@ -145,6 +145,7 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 	if err != nil {
 		return inference.InferenceAttempt{}, duplicate, err
 	}
+	m.observeInferenceAttemptTerminal(attempt)
 	if attempt.State == inference.InferenceAttemptDenied {
 		return attempt, duplicate, InferenceAttemptAdmissionError{Reason: attempt.ErrorReason}
 	}
@@ -264,6 +265,7 @@ func (m *Module) CompleteInferenceAttempt(ctx context.Context, input CompleteInf
 		return inference.InferenceAttempt{}, status.Error(codes.Internal, "completed inference attempt is unavailable")
 	}
 	item = cloneInferenceAttempt(item)
+	m.observeInferenceAttemptTerminal(item)
 	if item.ErrorReason == "reservation_exceeded" {
 		return item, ErrBudgetAccounting
 	}
@@ -300,6 +302,12 @@ func (m *Module) ReconcileInferenceAttempts(ctx context.Context, now time.Time, 
 				continue
 			}
 			return count, err
+		}
+		m.controlMu.RLock()
+		item, ok := m.controlState.InferenceAttempts[id]
+		m.controlMu.RUnlock()
+		if ok {
+			m.observeInferenceAttemptTerminal(cloneInferenceAttempt(item))
 		}
 		count++
 	}

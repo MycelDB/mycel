@@ -15,14 +15,15 @@ import (
 
 // ScriptRequest contains one compiled-and-executed script invocation.
 type ScriptRequest struct {
-	Script        string
-	Schema        analysis.SchemaContext
-	Parameters    map[string]any
-	Planning      queryengine.PlanningContext
-	Execution     queryengine.ExecutionContext
-	PageSize      int32
-	StopOnError   bool
-	StatementDone func(StatementResult)
+	Script           string
+	Schema           analysis.SchemaContext
+	Parameters       map[string]any
+	Planning         queryengine.PlanningContext
+	Execution        queryengine.ExecutionContext
+	PageSize         int32
+	StopOnError      bool
+	ResolveStatement func(context.Context, *querylogical.Statement) error
+	StatementDone    func(StatementResult)
 }
 
 // StatementResult preserves source order and one execution outcome.
@@ -73,6 +74,18 @@ func ExecuteScript(ctx context.Context, facade queryengine.Facade, request Scrip
 		statement := statements[i]
 		if statement.Kind == "" {
 			outcome.Err = querylogical.NewError(querylogical.ErrorUnsupportedPlan, "execute gql script", fmt.Sprintf("statement %d is not supported by the query engine", compiled.Index), nil)
+		} else if request.ResolveStatement != nil {
+			if resolveErr := request.ResolveStatement(ctx, &statement); resolveErr != nil {
+				outcome.Err = resolveErr
+			} else if prepared, prepareErr := facade.Prepare(ctx, planning, statement); prepareErr != nil {
+				outcome.Err = prepareErr
+			} else if statementResult, executeErr := facade.Execute(ctx, request.Execution, prepared); executeErr != nil {
+				outcome.Err = executeErr
+			} else {
+				outcome.Success = true
+				outcome.Result = statementResult
+				mergeResult(&result.Result, statementResult)
+			}
 		} else if prepared, prepareErr := facade.Prepare(ctx, planning, statement); prepareErr != nil {
 			outcome.Err = prepareErr
 		} else if statementResult, executeErr := facade.Execute(ctx, request.Execution, prepared); executeErr != nil {

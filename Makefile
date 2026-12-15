@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: generate-proto generate-gql-parser generate-gql-parser-docker validate-gql-grammar antlr-jar check-daemon-only check-public-surface test test-verbose test-watch docs-check test-integration-cluster-identity test-integration-daemon-cluster test-integration-raft-subsystems test-integration-routing test-integration-client-admin test-integration-graph-consistency test-cluster-identity test-phase-a test-phase-d test-phase-e test-phase-f test-phase-g test-cluster-release-gate test-cluster-raft-sensitive-gate test-compose-cluster test-k3s-cluster test-k3s-raft-disruption-smoke test-k3s-raft-disruption test-k3s-raft-disruption-edges test-k3s-raft-restart-soak test-k3s-raft-restart-hard-soak test-k3s-system-backup-restore test-cluster-soak coverage coverage-html daemon-coverage daemon-coverage-html coverage-clean build build-cli build-daemon run-cli run-daemon start stop reset api-info
+.PHONY: generate-proto generate-gql-parser generate-gql-parser-docker validate-gql-grammar antlr-jar check-daemon-only check-public-surface check-phase12-removed-surfaces test test-verbose test-watch docs-check test-integration-cluster-identity test-integration-daemon-cluster test-integration-raft-subsystems test-integration-routing test-integration-client-admin test-integration-graph-consistency test-cluster-identity test-phase-a test-phase-d test-phase-e test-phase-f test-phase-g test-cluster-release-gate test-cluster-raft-sensitive-gate test-compose-cluster test-k3s-cluster test-k3s-raft-disruption-smoke test-k3s-raft-disruption test-k3s-raft-disruption-edges test-k3s-raft-restart-soak test-k3s-raft-restart-hard-soak test-k3s-system-backup-restore test-cluster-soak coverage coverage-html daemon-coverage daemon-coverage-html coverage-clean build build-cli build-daemon run-cli run-daemon start stop reset api-info
 
 CLI_BINARY ?= mycel
 DAEMON_BINARY ?= myceld
@@ -71,16 +71,19 @@ check-daemon-only:
 check-public-surface:
 	scripts/check-public-surface.sh
 
-test: generate-proto generate-gql-parser check-daemon-only check-public-surface
+check-phase12-removed-surfaces:
+	scripts/check-phase12-removed-surfaces.sh
+
+test: generate-proto generate-gql-parser check-daemon-only check-public-surface check-phase12-removed-surfaces
 	go test -p $(RAFT_TEST_PACKAGE_PARALLELISM) ./...
 
-test-verbose: generate-proto generate-gql-parser check-daemon-only check-public-surface
+test-verbose: generate-proto generate-gql-parser check-daemon-only check-public-surface check-phase12-removed-surfaces
 	go test -p $(RAFT_TEST_PACKAGE_PARALLELISM) -v -count=1 -cover -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out
 
 test-watch:
 	@command -v watchexec >/dev/null 2>&1 || (echo "watchexec is required. Install with: brew install watchexec" && exit 1)
-	watchexec -e go,sh -- "make generate-proto generate-gql-parser && scripts/check-daemon-only.sh && scripts/check-public-surface.sh && go test -v -count=1 -cover -coverprofile=coverage.out ./... && go tool cover -func=coverage.out"
+	watchexec -e go,sh -- "make generate-proto generate-gql-parser && scripts/check-daemon-only.sh && scripts/check-public-surface.sh && scripts/check-phase12-removed-surfaces.sh && go test -v -count=1 -cover -coverprofile=coverage.out ./... && go tool cover -func=coverage.out"
 
 docs-check:
 	python3 scripts/checkDocs.py
@@ -176,7 +179,7 @@ test-cluster-soak:
 	@if [ ! -d "$(MYCEL_LAB_ROOT)" ]; then echo "Mycel Lab checkout not found at $(MYCEL_LAB_ROOT); set MYCEL_LAB_ROOT or run ./scripts/testClusterSoak.sh manually" >&2; exit 1; fi
 	cd $(MYCEL_LAB_ROOT) && go run ./cmd/mycel-lab run suite compose-cluster-soak --confirm-destructive
 
-coverage: generate-proto generate-gql-parser check-daemon-only check-public-surface
+coverage: generate-proto generate-gql-parser check-daemon-only check-public-surface check-phase12-removed-surfaces
 	mkdir -p $(COVERAGE_DIR)
 	go test -p $(RAFT_TEST_PACKAGE_PARALLELISM) ./... -coverprofile=$(COVERAGE_OUT)
 	go tool cover -func=$(COVERAGE_OUT)
@@ -197,7 +200,7 @@ daemon-coverage-html: daemon-coverage
 coverage-clean:
 	rm -rf $(COVERAGE_DIR)
 
-build: generate-proto generate-gql-parser check-daemon-only check-public-surface build-cli build-daemon
+build: generate-proto generate-gql-parser check-daemon-only check-public-surface check-phase12-removed-surfaces build-cli build-daemon
 
 build-cli:
 	go build -o bin/$(CLI_BINARY) ./cmd/mycel

@@ -824,10 +824,16 @@ func stringHostConfigField(host runtime.Host, name string) string {
 	return field.String()
 }
 
-const ServicePrincipalAutomation = "automation"
+const (
+	ServicePrincipalAutomation        = "automation"
+	ServicePrincipalManagedGeneration = "6ba449d3-61a1-57e8-97a8-b053466f14ae"
+)
 
 func (m *Module) ensureBuiltinServicePrincipals(ctx context.Context, logger *slog.Logger) error {
 	if err := m.ensureBuiltinServicePrincipal(ctx, ServicePrincipalAutomation, "Automation worker", RoleAutomationWorker); err != nil {
+		return err
+	}
+	if err := m.ensureBuiltinServicePrincipal(ctx, ServicePrincipalManagedGeneration, "Managed embedding generation worker", RoleManagedGeneration); err != nil {
 		return err
 	}
 	if logger != nil {

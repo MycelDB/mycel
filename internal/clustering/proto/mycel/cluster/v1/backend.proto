@@ -608,6 +608,7 @@ message CreateLocalBackupArchiveResponse {
   string inventory_name = 19;
   string inventory_uri = 20;
   string inventory_checksum_sha256 = 21;
+  string retrieval_evidence_sha256 = 22;
 }
 
 message ClusterMember {

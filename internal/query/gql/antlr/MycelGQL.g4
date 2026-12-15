@@ -30,7 +30,28 @@ insertStatement
   ;
 
 matchStatement
-  : MATCH pathBinding? matchPattern whereClause? RETURN GRAPH? DISTINCT? returnProjection (COMMA returnProjection)* orderByClause? offsetClause? fetchFirstClause?
+  : MATCH pathBinding? matchPattern searchClause? whereClause? RETURN GRAPH? DISTINCT? returnProjection (COMMA returnProjection)* orderByClause? offsetClause? fetchFirstClause?
+  ;
+
+searchClause
+  : SEARCH variable USING (
+      searchKind INDEX STRING (VERSION STRING)? QUERY searchInputKind PARAMETER (TOP PARAMETER)?
+    | PROFILE STRING (VERSION STRING)? PARAMETERS LBRACE profileParameterBinding (COMMA profileParameterBinding)* COMMA? RBRACE
+    ) AS variable
+  ;
+
+profileParameterBinding
+  : identifierName COLON PARAMETER
+  ;
+
+searchKind
+  : LEXICAL
+  | VECTOR
+  ;
+
+searchInputKind
+  : TEXT
+  | VECTOR
   ;
 
 pathBinding
@@ -110,7 +131,6 @@ predicateTerm
   | propertyNullPredicate
   | propertyStringPredicate
   | textContainsPredicate
-  | semanticSimilarPredicate
   ;
 
 propertyComparison
@@ -148,18 +168,25 @@ textContainsPredicate
   : TEXT_CONTAINS LPAREN propertyReference COMMA STRING RPAREN
   ;
 
-semanticSimilarPredicate
-  : SEMANTIC_SIMILAR LPAREN variable COMMA STRING COMMA TOP INTEGER RPAREN
-  ;
-
 returnProjection
   : returnItem (AS identifierName)?
   ;
 
 returnItem
   : aggregateFunction
+  | retrievalFunction
   | propertyReference
   | variable
+  ;
+
+retrievalFunction
+  : retrievalFunctionName LPAREN variable RPAREN
+  ;
+
+retrievalFunctionName
+  : SCORE
+  | RANK
+  | EVIDENCE
   ;
 
 aggregateFunction
@@ -179,7 +206,7 @@ orderByClause
   ;
 
 orderItem
-  : propertyReference sortDirection?
+  : (propertyReference | retrievalFunction) sortDirection?
   ;
 
 sortDirection
@@ -188,7 +215,7 @@ sortDirection
   ;
 
 propertyReference
-  : IDENTIFIER DOT IDENTIFIER (DOT IDENTIFIER)?
+  : identifierName DOT identifierName (DOT identifierName)?
   ;
 
 offsetClause
@@ -236,6 +263,19 @@ identifierName
   | OR
   | IS
   | NOT
+  | SEARCH
+  | USING
+  | LEXICAL
+  | VECTOR
+  | INDEX
+  | VERSION
+  | QUERY
+  | TEXT
+  | SCORE
+  | RANK
+  | EVIDENCE
+  | PROFILE
+  | PARAMETERS
   ;
 
 propertyMap
@@ -296,7 +336,19 @@ OFFSET : [Oo] [Ff] [Ff] [Ss] [Ee] [Tt];
 BETWEEN : [Bb] [Ee] [Tt] [Ww] [Ee] [Ee] [Nn];
 GRAPH  : [Gg] [Rr] [Aa] [Pp] [Hh];
 TEXT_CONTAINS : [Tt] [Ee] [Xx] [Tt] '_' [Cc] [Oo] [Nn] [Tt] [Aa] [Ii] [Nn] [Ss];
-SEMANTIC_SIMILAR : [Ss] [Ee] [Mm] [Aa] [Nn] [Tt] [Ii] [Cc] '_' [Ss] [Ii] [Mm] [Ii] [Ll] [Aa] [Rr];
+SEARCH : [Ss] [Ee] [Aa] [Rr] [Cc] [Hh];
+PROFILE : [Pp] [Rr] [Oo] [Ff] [Ii] [Ll] [Ee];
+PARAMETERS : [Pp] [Aa] [Rr] [Aa] [Mm] [Ee] [Tt] [Ee] [Rr] [Ss];
+USING : [Uu] [Ss] [Ii] [Nn] [Gg];
+LEXICAL : [Ll] [Ee] [Xx] [Ii] [Cc] [Aa] [Ll];
+VECTOR : [Vv] [Ee] [Cc] [Tt] [Oo] [Rr];
+INDEX : [Ii] [Nn] [Dd] [Ee] [Xx];
+VERSION : [Vv] [Ee] [Rr] [Ss] [Ii] [Oo] [Nn];
+QUERY : [Qq] [Uu] [Ee] [Rr] [Yy];
+TEXT : [Tt] [Ee] [Xx] [Tt];
+SCORE : [Ss] [Cc] [Oo] [Rr] [Ee];
+RANK : [Rr] [Aa] [Nn] [Kk];
+EVIDENCE : [Ee] [Vv] [Ii] [Dd] [Ee] [Nn] [Cc] [Ee];
 TOP    : [Tt] [Oo] [Pp];
 TRUE   : [Tt] [Rr] [Uu] [Ee];
 FALSE  : [Ff] [Aa] [Ll] [Ss] [Ee];

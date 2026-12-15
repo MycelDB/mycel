@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
 	"github.com/google/uuid"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 )
 
 var (
@@ -21,11 +23,17 @@ func (v Version) Normalized() Version {
 	v.SpaceID = strings.TrimSpace(v.SpaceID)
 	v.DomainID = strings.TrimSpace(v.DomainID)
 	v.Membership.EmbeddingDefinitionVersionIDs = sortedUniqueStrings(v.Membership.EmbeddingDefinitionVersionIDs)
+	v.Membership.LexicalProjections = normalizedLexicalProjections(v.Membership.LexicalProjections)
 	v.Partitioning.FieldID = strings.TrimSpace(v.Partitioning.FieldID)
 	v.Partitioning.DefaultPartitionKey = strings.TrimSpace(v.Partitioning.DefaultPartitionKey)
 	v.VectorConfiguration.EmbeddingTypeID = strings.TrimSpace(v.VectorConfiguration.EmbeddingTypeID)
 	v.VectorConfiguration.EmbeddingTypeFingerprint = strings.ToLower(strings.TrimSpace(v.VectorConfiguration.EmbeddingTypeFingerprint))
 	v.VectorConfiguration.PermittedAlgorithms = sortedUniqueAlgorithms(v.VectorConfiguration.PermittedAlgorithms)
+	if v.LexicalConfiguration != nil {
+		configuration := *v.LexicalConfiguration
+		configuration.DefaultRanking = normalizedLexicalRanking(configuration.DefaultRanking)
+		v.LexicalConfiguration = &configuration
+	}
 	if v.VectorConfiguration.HNSW != nil {
 		configuration := *v.VectorConfiguration.HNSW
 		if configuration.MaximumConnections == 0 {
@@ -89,17 +97,6 @@ func (v Version) Validate() error {
 	if v.Version == 0 || v.Revision == 0 || v.CreateTime.IsZero() || v.UpdateTime.IsZero() {
 		return fmt.Errorf("%w: index version number, revision, and timestamps are required", ErrInvalid)
 	}
-	if v.Kind != KindVector {
-		return fmt.Errorf("%w: Phase 5 supports vector index versions only", ErrInvalid)
-	}
-	if len(v.Membership.EmbeddingDefinitionVersionIDs) == 0 {
-		return fmt.Errorf("%w: vector index membership is required", ErrInvalid)
-	}
-	for _, id := range v.Membership.EmbeddingDefinitionVersionIDs {
-		if !validUUID(id) {
-			return fmt.Errorf("%w: embedding definition version id must be a UUID", ErrInvalid)
-		}
-	}
 	switch v.Partitioning.Mode {
 	case PartitionModeSingle:
 		if v.Partitioning.FieldID != "" || v.Partitioning.DefaultPartitionKey != "" {
@@ -127,37 +124,17 @@ func (v Version) Validate() error {
 	default:
 		return fmt.Errorf("%w: partition mode is required", ErrInvalid)
 	}
-	if !validUUID(v.VectorConfiguration.EmbeddingTypeID) || !validDigest(v.VectorConfiguration.EmbeddingTypeFingerprint) {
-		return fmt.Errorf("%w: vector configuration requires an embedding type and SHA-256 fingerprint", ErrInvalid)
-	}
-	switch v.VectorConfiguration.Metric {
-	case MetricCosine, MetricInnerProduct, MetricSquaredL2:
+	switch v.Kind {
+	case KindVector:
+		if err := validateVectorVersion(v); err != nil {
+			return err
+		}
+	case KindLexical:
+		if err := validateLexicalVersion(v); err != nil {
+			return err
+		}
 	default:
-		return fmt.Errorf("%w: vector metric is required", ErrInvalid)
-	}
-	if len(v.VectorConfiguration.PermittedAlgorithms) == 0 {
-		return fmt.Errorf("%w: at least one vector index algorithm is required", ErrInvalid)
-	}
-	for _, algorithm := range v.VectorConfiguration.PermittedAlgorithms {
-		if algorithm != AlgorithmFlat && algorithm != AlgorithmHNSW {
-			return fmt.Errorf("%w: unsupported vector index algorithm %q", ErrInvalid, algorithm)
-		}
-	}
-	if v.VectorConfiguration.Dimensions > 8192 {
-		return fmt.Errorf("%w: vector dimensions exceed 8192", ErrInvalid)
-	}
-	hnswPermitted := containsAlgorithm(v.VectorConfiguration.PermittedAlgorithms, AlgorithmHNSW)
-	if !hnswPermitted && v.VectorConfiguration.HNSW != nil {
-		return fmt.Errorf("%w: HNSW construction requires HNSW to be permitted", ErrInvalid)
-	}
-	if hnswPermitted {
-		configuration := v.VectorConfiguration.HNSW
-		if v.VectorConfiguration.Dimensions == 0 {
-			return fmt.Errorf("%w: HNSW construction requires vector dimensions", ErrInvalid)
-		}
-		if configuration == nil || configuration.MaximumConnections < HNSWMinimumMaximumConnections || configuration.MaximumConnections > HNSWMaximumMaximumConnections || configuration.ConstructionEffort < HNSWMinimumConstructionEffort || configuration.ConstructionEffort > HNSWMaximumConstructionEffort || configuration.ConstructionEffort < configuration.MaximumConnections {
-			return fmt.Errorf("%w: HNSW construction configuration is outside accepted bounds", ErrInvalid)
-		}
+		return fmt.Errorf("%w: unsupported index version kind %q", ErrInvalid, v.Kind)
 	}
 	if !validUUID(string(v.SecurityPopulation.SecurityPopulationID)) || !validUUID(string(v.SecurityPopulation.SecurityPopulationVersionID)) || !validDigest(v.SecurityPopulation.MembershipPolicyFingerprint) {
 		return fmt.Errorf("%w: security population binding is incomplete", ErrInvalid)
@@ -202,6 +179,139 @@ func (v Version) Validate() error {
 		return fmt.Errorf("%w: index version etag mismatch", ErrInvalid)
 	}
 	return nil
+}
+
+func validateVectorVersion(v Version) error {
+	if len(v.Membership.LexicalProjections) != 0 || v.LexicalConfiguration != nil {
+		return fmt.Errorf("%w: vector index version cannot contain lexical configuration", ErrInvalid)
+	}
+	if len(v.Membership.EmbeddingDefinitionVersionIDs) == 0 {
+		return fmt.Errorf("%w: vector index membership is required", ErrInvalid)
+	}
+	for _, id := range v.Membership.EmbeddingDefinitionVersionIDs {
+		if !validUUID(id) {
+			return fmt.Errorf("%w: embedding definition version id must be a UUID", ErrInvalid)
+		}
+	}
+	if !validUUID(v.VectorConfiguration.EmbeddingTypeID) || !validDigest(v.VectorConfiguration.EmbeddingTypeFingerprint) {
+		return fmt.Errorf("%w: vector configuration requires an embedding type and SHA-256 fingerprint", ErrInvalid)
+	}
+	switch v.VectorConfiguration.Metric {
+	case MetricCosine, MetricInnerProduct, MetricSquaredL2:
+	default:
+		return fmt.Errorf("%w: vector metric is required", ErrInvalid)
+	}
+	if len(v.VectorConfiguration.PermittedAlgorithms) == 0 {
+		return fmt.Errorf("%w: at least one vector index algorithm is required", ErrInvalid)
+	}
+	for _, algorithm := range v.VectorConfiguration.PermittedAlgorithms {
+		if algorithm != AlgorithmFlat && algorithm != AlgorithmHNSW {
+			return fmt.Errorf("%w: unsupported vector index algorithm %q", ErrInvalid, algorithm)
+		}
+	}
+	if v.VectorConfiguration.Dimensions > 8192 {
+		return fmt.Errorf("%w: vector dimensions exceed 8192", ErrInvalid)
+	}
+	hnswPermitted := containsAlgorithm(v.VectorConfiguration.PermittedAlgorithms, AlgorithmHNSW)
+	if !hnswPermitted && v.VectorConfiguration.HNSW != nil {
+		return fmt.Errorf("%w: HNSW construction requires HNSW to be permitted", ErrInvalid)
+	}
+	if hnswPermitted {
+		configuration := v.VectorConfiguration.HNSW
+		if v.VectorConfiguration.Dimensions == 0 {
+			return fmt.Errorf("%w: HNSW construction requires vector dimensions", ErrInvalid)
+		}
+		if configuration == nil || configuration.MaximumConnections < HNSWMinimumMaximumConnections || configuration.MaximumConnections > HNSWMaximumMaximumConnections || configuration.ConstructionEffort < HNSWMinimumConstructionEffort || configuration.ConstructionEffort > HNSWMaximumConstructionEffort || configuration.ConstructionEffort < configuration.MaximumConnections {
+			return fmt.Errorf("%w: HNSW construction configuration is outside accepted bounds", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+func validateLexicalVersion(v Version) error {
+	if len(v.Membership.EmbeddingDefinitionVersionIDs) != 0 || !emptyVectorConfiguration(v.VectorConfiguration) {
+		return fmt.Errorf("%w: lexical index version cannot contain vector configuration", ErrInvalid)
+	}
+	if len(v.Membership.LexicalProjections) == 0 {
+		return fmt.Errorf("%w: lexical index membership is required", ErrInvalid)
+	}
+	projectionIDs := make(map[string]struct{}, len(v.Membership.LexicalProjections))
+	fieldIDs := make(map[string]struct{})
+	for _, projection := range v.Membership.LexicalProjections {
+		if !validUUID(projection.ProjectionID) {
+			return fmt.Errorf("%w: lexical projection id must be a UUID", ErrInvalid)
+		}
+		if _, exists := projectionIDs[projection.ProjectionID]; exists {
+			return fmt.Errorf("%w: duplicate lexical projection id %s", ErrInvalid, projection.ProjectionID)
+		}
+		projectionIDs[projection.ProjectionID] = struct{}{}
+		if projection.EntityKind != derivedmodel.EntityKindNode && projection.EntityKind != derivedmodel.EntityKindEdge {
+			return fmt.Errorf("%w: lexical projection entity kind is required", ErrInvalid)
+		}
+		if len(projection.Fields) == 0 {
+			return fmt.Errorf("%w: lexical projection fields are required", ErrInvalid)
+		}
+		for _, field := range projection.Fields {
+			if !validUUID(field.LexicalFieldID) || !validUUID(field.SourceFieldID) || !validUUID(field.IndexAnalyzerVersionID) || !validUUID(field.SearchAnalyzerVersionID) {
+				return fmt.Errorf("%w: lexical field identities and analyzer versions must be UUIDs", ErrInvalid)
+			}
+			if _, exists := fieldIDs[field.LexicalFieldID]; exists {
+				return fmt.Errorf("%w: duplicate lexical field id %s", ErrInvalid, field.LexicalFieldID)
+			}
+			fieldIDs[field.LexicalFieldID] = struct{}{}
+		}
+	}
+	if v.LexicalConfiguration == nil {
+		return fmt.Errorf("%w: lexical configuration is required", ErrInvalid)
+	}
+	ranking := v.LexicalConfiguration.DefaultRanking
+	if ranking.K1 == nil || math.IsNaN(*ranking.K1) || math.IsInf(*ranking.K1, 0) || *ranking.K1 <= 0 {
+		return fmt.Errorf("%w: lexical ranking k1 must be finite and greater than zero", ErrInvalid)
+	}
+	if ranking.B == nil || math.IsNaN(*ranking.B) || math.IsInf(*ranking.B, 0) || *ranking.B < 0 || *ranking.B > 1 {
+		return fmt.Errorf("%w: lexical ranking b must be finite and between zero and one", ErrInvalid)
+	}
+	switch ranking.Algorithm {
+	case LexicalRankingBM25:
+		if len(ranking.Fields) != 0 {
+			return fmt.Errorf("%w: BM25 ranking cannot specify BM25F field weights", ErrInvalid)
+		}
+	case LexicalRankingBM25F:
+		if len(ranking.Fields) == 0 {
+			return fmt.Errorf("%w: BM25F ranking requires field weights", ErrInvalid)
+		}
+		rankedFields := make(map[string]struct{}, len(ranking.Fields))
+		positiveWeight := false
+		for _, field := range ranking.Fields {
+			if !validUUID(field.LexicalFieldID) {
+				return fmt.Errorf("%w: BM25F lexical field id must be a UUID", ErrInvalid)
+			}
+			if _, ok := fieldIDs[field.LexicalFieldID]; !ok {
+				return fmt.Errorf("%w: BM25F field is not in lexical membership", ErrInvalid)
+			}
+			if _, exists := rankedFields[field.LexicalFieldID]; exists {
+				return fmt.Errorf("%w: duplicate BM25F lexical field id %s", ErrInvalid, field.LexicalFieldID)
+			}
+			rankedFields[field.LexicalFieldID] = struct{}{}
+			if math.IsNaN(field.Weight) || math.IsInf(field.Weight, 0) || field.Weight < 0 {
+				return fmt.Errorf("%w: BM25F weight must be finite and nonnegative", ErrInvalid)
+			}
+			positiveWeight = positiveWeight || field.Weight > 0
+			if field.B != nil && (math.IsNaN(*field.B) || math.IsInf(*field.B, 0) || *field.B < 0 || *field.B > 1) {
+				return fmt.Errorf("%w: BM25F b must be finite and between zero and one", ErrInvalid)
+			}
+		}
+		if !positiveWeight {
+			return fmt.Errorf("%w: BM25F requires at least one positive field weight", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: lexical ranking algorithm is required", ErrInvalid)
+	}
+	return nil
+}
+
+func emptyVectorConfiguration(configuration VectorConfiguration) bool {
+	return configuration.EmbeddingTypeID == "" && configuration.EmbeddingTypeFingerprint == "" && configuration.Dimensions == 0 && configuration.Metric == "" && len(configuration.PermittedAlgorithms) == 0 && configuration.HNSW == nil
 }
 
 func (p SecurityPopulation) Validate() error {
@@ -265,7 +375,7 @@ func (g Generation) Validate() error {
 	if g.PartitionID != StablePartitionID(g.IndexVersionID, partitionKey) || g.ID != StableGenerationID(g.IndexVersionID, partitionKey, g.NodeID, g.BuildEpoch, g.Algorithm) {
 		return fmt.Errorf("%w: index generation stable identity mismatch", ErrInvalid)
 	}
-	if g.Algorithm != AlgorithmFlat && g.Algorithm != AlgorithmHNSW {
+	if g.Algorithm != AlgorithmFlat && g.Algorithm != AlgorithmHNSW && g.Algorithm != AlgorithmLexicalNative {
 		return fmt.Errorf("%w: unsupported generation algorithm %q", ErrInvalid, g.Algorithm)
 	}
 	switch g.State {
@@ -326,12 +436,13 @@ func ValidateLifecycleTransition(from, to VersionLifecycle) error {
 func StructuralFingerprint(v Version) (string, error) {
 	v = v.Normalized()
 	payload := struct {
-		Kind                Kind                      `json:"kind"`
-		Membership          MembershipDefinition      `json:"membership"`
-		Partitioning        PartitionDefinition       `json:"partitioning"`
-		VectorConfiguration VectorConfiguration       `json:"vector_configuration"`
-		SecurityPopulation  SecurityPopulationBinding `json:"security_population"`
-	}{v.Kind, v.Membership, v.Partitioning, v.VectorConfiguration, v.SecurityPopulation}
+		Kind                 Kind                      `json:"kind"`
+		Membership           MembershipDefinition      `json:"membership"`
+		Partitioning         PartitionDefinition       `json:"partitioning"`
+		VectorConfiguration  VectorConfiguration       `json:"vector_configuration"`
+		LexicalConfiguration *LexicalConfiguration     `json:"lexical_configuration,omitempty"`
+		SecurityPopulation   SecurityPopulationBinding `json:"security_population"`
+	}{v.Kind, v.Membership, v.Partitioning, v.VectorConfiguration, v.LexicalConfiguration, v.SecurityPopulation}
 	return digestJSON(payload)
 }
 
@@ -476,6 +587,65 @@ func sortedUniqueStrings(values []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func normalizedLexicalProjections(values []LexicalDocumentProjection) []LexicalDocumentProjection {
+	out := make([]LexicalDocumentProjection, len(values))
+	for i, projection := range values {
+		projection.ProjectionID = normalizedUUIDString(projection.ProjectionID)
+		projection.Fields = append([]LexicalFieldConfiguration(nil), projection.Fields...)
+		for j := range projection.Fields {
+			projection.Fields[j].LexicalFieldID = normalizedUUIDString(projection.Fields[j].LexicalFieldID)
+			projection.Fields[j].SourceFieldID = normalizedUUIDString(projection.Fields[j].SourceFieldID)
+			projection.Fields[j].IndexAnalyzerVersionID = normalizedUUIDString(projection.Fields[j].IndexAnalyzerVersionID)
+			projection.Fields[j].SearchAnalyzerVersionID = normalizedUUIDString(projection.Fields[j].SearchAnalyzerVersionID)
+		}
+		sort.Slice(projection.Fields, func(left, right int) bool {
+			return projection.Fields[left].LexicalFieldID < projection.Fields[right].LexicalFieldID
+		})
+		out[i] = projection
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ProjectionID < out[j].ProjectionID })
+	return out
+}
+
+func normalizedLexicalRanking(value LexicalRankingConfiguration) LexicalRankingConfiguration {
+	if value.Algorithm == "" {
+		value.Algorithm = LexicalRankingBM25
+	}
+	if value.K1 == nil {
+		defaultK1 := LexicalDefaultK1
+		value.K1 = &defaultK1
+	} else {
+		k1 := *value.K1
+		value.K1 = &k1
+	}
+	if value.B == nil {
+		defaultB := LexicalDefaultB
+		value.B = &defaultB
+	} else {
+		b := *value.B
+		value.B = &b
+	}
+	value.Fields = append([]LexicalFieldRanking(nil), value.Fields...)
+	for i := range value.Fields {
+		value.Fields[i].LexicalFieldID = normalizedUUIDString(value.Fields[i].LexicalFieldID)
+		if value.Fields[i].B != nil {
+			b := *value.Fields[i].B
+			value.Fields[i].B = &b
+		}
+	}
+	sort.Slice(value.Fields, func(i, j int) bool { return value.Fields[i].LexicalFieldID < value.Fields[j].LexicalFieldID })
+	return value
+}
+
+func normalizedUUIDString(value string) string {
+	value = strings.TrimSpace(value)
+	id, err := uuid.Parse(value)
+	if err != nil || id == uuid.Nil {
+		return value
+	}
+	return id.String()
 }
 
 func containsAlgorithm(values []Algorithm, target Algorithm) bool {

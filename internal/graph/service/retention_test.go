@@ -25,6 +25,47 @@ func (v *retentionTransactionValidator) OldestActiveReadRevision(context.Context
 	return v.oldest, v.active, nil
 }
 
+func TestGraphRetentionPreservesNativeGenerationPin(t *testing.T) {
+	ctx := context.Background()
+	m := newTestGraphRaftModule(t, ctx, t.TempDir()).WithHistoryRetentionRevisions(2)
+	spaceID := uuid.NewString()
+	domainID := uuid.New()
+	node := domaingraph.Node{ID: uuid.New(), DomainID: domainID, Properties: map[string]any{"version": 1}}
+	for revision := int64(0); revision < 3; revision++ {
+		node.Properties["version"] = revision + 1
+		if _, _, _, err := m.applyGraphCommitRecordCommand(ctx, graphCommitRecord{Version: 2, SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: revision, PutNodes: []domaingraph.Node{node}, OperationCount: 1}, fmt.Sprintf("retention-pin-%d", revision+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := m.PinDomainRevision(ctx, spaceID, domainID.String(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for revision := int64(3); revision < 5; revision++ {
+		node.Properties["version"] = revision + 1
+		if _, _, _, err := m.applyGraphCommitRecordCommand(ctx, graphCommitRecord{Version: 2, SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: revision, PutNodes: []domaingraph.Node{node}, OperationCount: 1}, fmt.Sprintf("retention-pin-%d", revision+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := m.store(ctx, spaceID, domainID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if watermark := store.RetentionWatermark(); watermark != 2 {
+		t.Fatalf("pinned watermark=%d, want 2", watermark)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	node.Properties["version"] = 6
+	if _, _, _, err := m.applyGraphCommitRecordCommand(ctx, graphCommitRecord{Version: 2, SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: 5, PutNodes: []domaingraph.Node{node}, OperationCount: 1}, "retention-pin-release"); err != nil {
+		t.Fatal(err)
+	}
+	if watermark := store.RetentionWatermark(); watermark != 5 {
+		t.Fatalf("released pin watermark=%d, want 5", watermark)
+	}
+}
+
 func TestGraphRetentionPreservesActiveSnapshotThenAdvances(t *testing.T) {
 	ctx := context.Background()
 	m := newTestGraphRaftModule(t, ctx, t.TempDir()).WithHistoryRetentionRevisions(2)

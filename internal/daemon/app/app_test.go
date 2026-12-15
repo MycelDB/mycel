@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	backupcore "github.com/myceldb/mycel/internal/backup"
 	"github.com/myceldb/mycel/internal/daemon/config"
@@ -15,9 +16,50 @@ import (
 	"github.com/myceldb/mycel/internal/encryption"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	identityservice "github.com/myceldb/mycel/internal/identity/service"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
+
+func TestRetryAuthoritativeBootstrapStepRetriesLeaderUnavailability(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	err := retryAuthoritativeBootstrapStep(context.Background(), true, "bootstrap test", time.Second, 10*time.Millisecond, func(ctx context.Context) error {
+		attempts++
+		switch attempts {
+		case 1:
+			<-ctx.Done()
+			return ctx.Err()
+		case 2:
+			return status.Error(codes.Unavailable, "leader unavailable")
+		default:
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestRetryAuthoritativeBootstrapStepDoesNotRetryStandaloneFailure(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	err := retryAuthoritativeBootstrapStep(context.Background(), false, "bootstrap test", time.Second, 10*time.Millisecond, func(context.Context) error {
+		attempts++
+		return status.Error(codes.Unavailable, "standalone failure")
+	})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("error = %v, want unavailable", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
 
 func TestDockerPublicationPromotesAnAcceptedIndex(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
@@ -140,6 +182,47 @@ func TestInitializeCreatesDataAndLogDirs(t *testing.T) {
 	}
 }
 
+func TestInitializeClusteredDefersConsensusBootstrapUntilPeerServerStarts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := config.Config{
+		DataDir:   t.TempDir(),
+		Mode:      "mesh",
+		LogLevel:  "debug",
+		LogFormat: "text",
+		NodeName:  "myceld-0",
+		GRPCAddr:  "127.0.0.1:0",
+		Cluster: config.ClusterConfig{
+			Name:                 "startup-order-test",
+			BackendAdvertiseAddr: "127.0.0.1:39091",
+			BackendAuthToken:     "startup-order-token",
+			RaftNodeCount:        3,
+			RaftPartitionCount:   1,
+			RaftReplicaFactor:    3,
+			RaftLocalNodeID:      1,
+			RaftNodeAddrs:        []string{"127.0.0.1:39091", "127.0.0.1:39092", "127.0.0.1:39093"},
+		},
+	}
+	rt, err := Initialize(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Initialize() should not wait for consensus-backed bootstrap before peer serving: %v", err)
+	}
+	defer rt.Close()
+	principals, ok := daemonruntime.ServiceAs[*identityservice.PrincipalModule](rt, identityservice.PrincipalModuleName)
+	if !ok {
+		t.Fatal("principal service is not registered")
+	}
+	rows, err := principals.ListPrincipals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Username == "admin" {
+			t.Fatalf("bootstrap principal was created before peer serving: %+v", row)
+		}
+	}
+}
+
 func TestPhase8OfflineRestoreArchiveBootsDaemonAndListsResources(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "mycel-data")
 	backupDir := filepath.Join(t.TempDir(), "backups")
@@ -173,7 +256,13 @@ func TestPhase8OfflineRestoreArchiveBootsDaemonAndListsResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPrincipals(restored) error = %v", err)
 	}
-	if len(principals) == 0 || principals[0].Username != "admin" {
+	foundAdmin := false
+	foundManagedGeneration := false
+	for _, principal := range principals {
+		foundAdmin = foundAdmin || principal.Username == "admin"
+		foundManagedGeneration = foundManagedGeneration || principal.ID == principalservice.ServicePrincipalManagedGeneration
+	}
+	if !foundAdmin || !foundManagedGeneration {
 		t.Fatalf("unexpected restored principals: %#v", principals)
 	}
 }

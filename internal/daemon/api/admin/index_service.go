@@ -12,6 +12,7 @@ import (
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	structured "github.com/myceldb/mycel/internal/daemon/api/structured"
+	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
@@ -139,33 +140,46 @@ func (s *AdminIndexService) CreateIndexVersion(ctx context.Context, req *adminv1
 	if err != nil {
 		return nil, err
 	}
-	membership := indexmodel.MembershipDefinition{}
-	if req.GetMembership() != nil {
-		membership.EmbeddingDefinitionVersionIDs = append([]string(nil), req.GetMembership().GetEmbeddingDefinitionVersionIds()...)
+	membership, err := indexMembershipFromProto(req.GetMembership())
+	if err != nil {
+		return nil, err
 	}
 	partitioning, err := indexPartitionFromProto(req.GetPartitioning())
 	if err != nil {
 		return nil, err
 	}
-	if req.GetVectorConfiguration() == nil {
-		return nil, status.Error(codes.InvalidArgument, "vector_configuration is required")
+	hasVectorConfiguration := req.GetVectorConfiguration() != nil
+	hasLexicalConfiguration := req.GetLexicalConfiguration() != nil
+	if hasVectorConfiguration == hasLexicalConfiguration {
+		return nil, status.Error(codes.InvalidArgument, "exactly one of vector_configuration or lexical_configuration is required")
 	}
-	algorithms := make([]indexmodel.Algorithm, 0, len(req.GetVectorConfiguration().GetPermittedAlgorithms()))
-	for _, algorithm := range req.GetVectorConfiguration().GetPermittedAlgorithms() {
-		switch algorithm {
-		case adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT:
-			algorithms = append(algorithms, indexmodel.AlgorithmFlat)
-		case adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW:
-			algorithms = append(algorithms, indexmodel.AlgorithmHNSW)
-		default:
-			return nil, status.Error(codes.InvalidArgument, "permitted index algorithm is invalid")
+	var embeddingTypeID string
+	var algorithms []indexmodel.Algorithm
+	var hnsw *indexmodel.HNSWConstructionConfiguration
+	var lexicalConfiguration *indexmodel.LexicalConfiguration
+	if hasVectorConfiguration {
+		embeddingTypeID = req.GetVectorConfiguration().GetEmbeddingTypeId()
+		algorithms = make([]indexmodel.Algorithm, 0, len(req.GetVectorConfiguration().GetPermittedAlgorithms()))
+		for _, algorithm := range req.GetVectorConfiguration().GetPermittedAlgorithms() {
+			switch algorithm {
+			case adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT:
+				algorithms = append(algorithms, indexmodel.AlgorithmFlat)
+			case adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW:
+				algorithms = append(algorithms, indexmodel.AlgorithmHNSW)
+			default:
+				return nil, status.Error(codes.InvalidArgument, "permitted vector index algorithm is invalid")
+			}
+		}
+		if configuration := req.GetVectorConfiguration().GetHnsw(); configuration != nil {
+			hnsw = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: configuration.GetMaximumConnections(), ConstructionEffort: configuration.GetConstructionEffort()}
+		}
+	} else {
+		lexicalConfiguration, err = lexicalConfigurationFromProto(req.GetLexicalConfiguration())
+		if err != nil {
+			return nil, err
 		}
 	}
-	var hnsw *indexmodel.HNSWConstructionConfiguration
-	if configuration := req.GetVectorConfiguration().GetHnsw(); configuration != nil {
-		hnsw = &indexmodel.HNSWConstructionConfiguration{MaximumConnections: configuration.GetMaximumConnections(), ConstructionEffort: configuration.GetConstructionEffort()}
-	}
-	result, err := s.indexes.CreateVersion(ctx, indexservice.CreateVersionInput{Scope: scope, PrincipalID: principalID, IndexID: indexmodel.IndexID(strings.TrimSpace(req.GetIndexId())), VersionID: indexmodel.IndexVersionID(strings.TrimSpace(req.GetIndexVersionId())), Membership: membership, Partitioning: partitioning, EmbeddingTypeID: req.GetVectorConfiguration().GetEmbeddingTypeId(), PermittedAlgorithms: algorithms, HNSW: hnsw, IndexETag: etagPrecondition(req.GetIndexPrecondition()), IdempotencyKey: req.GetIdempotencyKey()})
+	result, err := s.indexes.CreateVersion(ctx, indexservice.CreateVersionInput{Scope: scope, PrincipalID: principalID, IndexID: indexmodel.IndexID(strings.TrimSpace(req.GetIndexId())), VersionID: indexmodel.IndexVersionID(strings.TrimSpace(req.GetIndexVersionId())), Membership: membership, Partitioning: partitioning, EmbeddingTypeID: embeddingTypeID, LexicalConfiguration: lexicalConfiguration, PermittedAlgorithms: algorithms, HNSW: hnsw, IndexETag: etagPrecondition(req.GetIndexPrecondition()), IdempotencyKey: req.GetIdempotencyKey()})
 	if err != nil {
 		return nil, structured.Index(err)
 	}
@@ -488,6 +502,78 @@ func indexKindToProto(value indexmodel.Kind) adminv1.IndexKind {
 	return adminv1.IndexKind_INDEX_KIND_UNSPECIFIED
 }
 
+func indexMembershipFromProto(value *adminv1.IndexMembershipDefinition) (indexmodel.MembershipDefinition, error) {
+	if value == nil {
+		return indexmodel.MembershipDefinition{}, nil
+	}
+	out := indexmodel.MembershipDefinition{EmbeddingDefinitionVersionIDs: append([]string(nil), value.GetEmbeddingDefinitionVersionIds()...)}
+	out.LexicalProjections = make([]indexmodel.LexicalDocumentProjection, 0, len(value.GetLexicalProjections()))
+	for _, projection := range value.GetLexicalProjections() {
+		if projection == nil {
+			return indexmodel.MembershipDefinition{}, status.Error(codes.InvalidArgument, "lexical projection is required")
+		}
+		mapped := indexmodel.LexicalDocumentProjection{ProjectionID: strings.TrimSpace(projection.GetProjectionId())}
+		switch projection.GetEntityKind() {
+		case commonv1.EntityKind_ENTITY_KIND_NODE:
+			mapped.EntityKind = derivedmodel.EntityKindNode
+		case commonv1.EntityKind_ENTITY_KIND_EDGE:
+			mapped.EntityKind = derivedmodel.EntityKindEdge
+		default:
+			return indexmodel.MembershipDefinition{}, status.Error(codes.InvalidArgument, "lexical projection entity kind is required")
+		}
+		mapped.Fields = make([]indexmodel.LexicalFieldConfiguration, 0, len(projection.GetFields()))
+		for _, field := range projection.GetFields() {
+			if field == nil {
+				return indexmodel.MembershipDefinition{}, status.Error(codes.InvalidArgument, "lexical field configuration is required")
+			}
+			mapped.Fields = append(mapped.Fields, indexmodel.LexicalFieldConfiguration{
+				LexicalFieldID: strings.TrimSpace(field.GetLexicalFieldId()), SourceFieldID: strings.TrimSpace(field.GetSourceFieldId()),
+				IndexAnalyzerVersionID: strings.TrimSpace(field.GetIndexAnalyzerVersionId()), SearchAnalyzerVersionID: strings.TrimSpace(field.GetSearchAnalyzerVersionId()),
+				EmitPositions: field.GetEmitPositions(), EmitOffsets: field.GetEmitOffsets(),
+			})
+		}
+		out.LexicalProjections = append(out.LexicalProjections, mapped)
+	}
+	return out, nil
+}
+
+func lexicalConfigurationFromProto(value *adminv1.LexicalIndexConfiguration) (*indexmodel.LexicalConfiguration, error) {
+	if value == nil || value.GetDefaultRanking() == nil {
+		return nil, status.Error(codes.InvalidArgument, "lexical_configuration.default_ranking is required")
+	}
+	ranking := value.GetDefaultRanking()
+	out := &indexmodel.LexicalConfiguration{DefaultRanking: indexmodel.LexicalRankingConfiguration{}}
+	switch ranking.GetAlgorithm() {
+	case commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_UNSPECIFIED, commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25:
+		out.DefaultRanking.Algorithm = indexmodel.LexicalRankingBM25
+	case commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F:
+		out.DefaultRanking.Algorithm = indexmodel.LexicalRankingBM25F
+	default:
+		return nil, status.Error(codes.InvalidArgument, "lexical ranking algorithm is invalid")
+	}
+	if ranking.K1 != nil {
+		k1 := ranking.GetK1()
+		out.DefaultRanking.K1 = &k1
+	}
+	if ranking.B != nil {
+		b := ranking.GetB()
+		out.DefaultRanking.B = &b
+	}
+	out.DefaultRanking.Fields = make([]indexmodel.LexicalFieldRanking, 0, len(ranking.GetFields()))
+	for _, field := range ranking.GetFields() {
+		if field == nil {
+			return nil, status.Error(codes.InvalidArgument, "lexical field ranking is required")
+		}
+		mapped := indexmodel.LexicalFieldRanking{LexicalFieldID: strings.TrimSpace(field.GetLexicalFieldId()), Weight: field.GetWeight()}
+		if field.B != nil {
+			b := field.GetB()
+			mapped.B = &b
+		}
+		out.DefaultRanking.Fields = append(out.DefaultRanking.Fields, mapped)
+	}
+	return out, nil
+}
+
 func indexPartitionFromProto(value *adminv1.IndexPartitionDefinition) (indexmodel.PartitionDefinition, error) {
 	if value == nil {
 		return indexmodel.PartitionDefinition{Mode: indexmodel.PartitionModeSingle, MissingValuePolicy: indexmodel.MissingPartitionValueReject}, nil
@@ -593,30 +679,87 @@ func indexVersionToProto(value indexmodel.Version) *adminv1.IndexVersion {
 	for _, dependency := range value.ResolvedDependencies {
 		dependencies = append(dependencies, &commonv1.ResolvedDependency{Identity: indexResourceIdentityToProto(dependency.Identity), StructuralFingerprint: digest(dependency.StructuralFingerprint), DependencyKind: dependency.DependencyKind})
 	}
-	algorithms := make([]adminv1.IndexAlgorithm, 0, len(value.VectorConfiguration.PermittedAlgorithms))
-	for _, algorithm := range value.VectorConfiguration.PermittedAlgorithms {
-		if algorithm == indexmodel.AlgorithmFlat {
-			algorithms = append(algorithms, adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT)
-		} else if algorithm == indexmodel.AlgorithmHNSW {
-			algorithms = append(algorithms, adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW)
+	var vectorConfiguration *adminv1.VectorIndexConfiguration
+	if value.Kind != indexmodel.KindLexical {
+		algorithms := make([]adminv1.IndexAlgorithm, 0, len(value.VectorConfiguration.PermittedAlgorithms))
+		for _, algorithm := range value.VectorConfiguration.PermittedAlgorithms {
+			if algorithm == indexmodel.AlgorithmFlat {
+				algorithms = append(algorithms, adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT)
+			} else if algorithm == indexmodel.AlgorithmHNSW {
+				algorithms = append(algorithms, adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW)
+			}
 		}
-	}
-	vectorConfiguration := &adminv1.VectorIndexConfiguration{EmbeddingTypeId: value.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: digest(value.VectorConfiguration.EmbeddingTypeFingerprint), Metric: indexMetricToProto(value.VectorConfiguration.Metric), PermittedAlgorithms: algorithms}
-	if value.VectorConfiguration.HNSW != nil {
-		maximumConnections := value.VectorConfiguration.HNSW.MaximumConnections
-		constructionEffort := value.VectorConfiguration.HNSW.ConstructionEffort
-		vectorConfiguration.Hnsw = &adminv1.HnswConstructionConfiguration{MaximumConnections: &maximumConnections, ConstructionEffort: &constructionEffort}
+		vectorConfiguration = &adminv1.VectorIndexConfiguration{EmbeddingTypeId: value.VectorConfiguration.EmbeddingTypeID, EmbeddingTypeFingerprint: digest(value.VectorConfiguration.EmbeddingTypeFingerprint), Metric: indexMetricToProto(value.VectorConfiguration.Metric), PermittedAlgorithms: algorithms}
+		if value.VectorConfiguration.HNSW != nil {
+			maximumConnections := value.VectorConfiguration.HNSW.MaximumConnections
+			constructionEffort := value.VectorConfiguration.HNSW.ConstructionEffort
+			vectorConfiguration.Hnsw = &adminv1.HnswConstructionConfiguration{MaximumConnections: &maximumConnections, ConstructionEffort: &constructionEffort}
+		}
 	}
 	return &adminv1.IndexVersion{
 		IndexVersionId: string(value.ID), IndexId: string(value.IndexID), Version: value.Version,
 		Scope: &commonv1.ResourceScope{SpaceId: value.SpaceID, DomainId: value.DomainID}, Kind: indexKindToProto(value.Kind),
-		Membership:          &adminv1.IndexMembershipDefinition{EmbeddingDefinitionVersionIds: append([]string(nil), value.Membership.EmbeddingDefinitionVersionIDs...)},
-		Partitioning:        indexPartitionToProto(value.Partitioning),
-		VectorConfiguration: vectorConfiguration,
-		SecurityPopulation:  indexSecurityToProto(value.SecurityPopulation), ResolvedDependencies: dependencies,
+		Membership:           indexMembershipToProto(value.Membership),
+		Partitioning:         indexPartitionToProto(value.Partitioning),
+		VectorConfiguration:  vectorConfiguration,
+		LexicalConfiguration: lexicalConfigurationToProto(value.LexicalConfiguration),
+		SecurityPopulation:   indexSecurityToProto(value.SecurityPopulation), ResolvedDependencies: dependencies,
 		StructuralFingerprint: digest(value.StructuralFingerprint), Lifecycle: indexLifecycleToProto(value.Lifecycle), Readiness: indexReadinessToProto(value.Readiness), Diagnostics: schemaDiagnosticsToProto(value.Diagnostics),
 		ActivationRevision: domainRevision(value.DomainID, value.ActivationRevision), Etag: []byte(value.ETag), CreateTime: timestamp(value.CreateTime), UpdateTime: timestamp(value.UpdateTime),
 	}
+}
+
+func indexMembershipToProto(value indexmodel.MembershipDefinition) *adminv1.IndexMembershipDefinition {
+	out := &adminv1.IndexMembershipDefinition{EmbeddingDefinitionVersionIds: append([]string(nil), value.EmbeddingDefinitionVersionIDs...)}
+	out.LexicalProjections = make([]*adminv1.LexicalDocumentProjection, 0, len(value.LexicalProjections))
+	for _, projection := range value.LexicalProjections {
+		kind := commonv1.EntityKind_ENTITY_KIND_UNSPECIFIED
+		if projection.EntityKind == derivedmodel.EntityKindNode {
+			kind = commonv1.EntityKind_ENTITY_KIND_NODE
+		} else if projection.EntityKind == derivedmodel.EntityKindEdge {
+			kind = commonv1.EntityKind_ENTITY_KIND_EDGE
+		}
+		mapped := &adminv1.LexicalDocumentProjection{ProjectionId: projection.ProjectionID, EntityKind: kind, Fields: make([]*adminv1.LexicalFieldConfiguration, 0, len(projection.Fields))}
+		for _, field := range projection.Fields {
+			mapped.Fields = append(mapped.Fields, &adminv1.LexicalFieldConfiguration{
+				LexicalFieldId: field.LexicalFieldID, SourceFieldId: field.SourceFieldID,
+				IndexAnalyzerVersionId: field.IndexAnalyzerVersionID, SearchAnalyzerVersionId: field.SearchAnalyzerVersionID,
+				EmitPositions: field.EmitPositions, EmitOffsets: field.EmitOffsets,
+			})
+		}
+		out.LexicalProjections = append(out.LexicalProjections, mapped)
+	}
+	return out
+}
+
+func lexicalConfigurationToProto(value *indexmodel.LexicalConfiguration) *adminv1.LexicalIndexConfiguration {
+	if value == nil {
+		return nil
+	}
+	algorithm := commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_UNSPECIFIED
+	if value.DefaultRanking.Algorithm == indexmodel.LexicalRankingBM25 {
+		algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25
+	} else if value.DefaultRanking.Algorithm == indexmodel.LexicalRankingBM25F {
+		algorithm = commonv1.LexicalRankingAlgorithm_LEXICAL_RANKING_ALGORITHM_BM25F
+	}
+	ranking := &commonv1.LexicalRankingConfiguration{Algorithm: algorithm, Fields: make([]*commonv1.LexicalFieldRanking, 0, len(value.DefaultRanking.Fields))}
+	if value.DefaultRanking.K1 != nil {
+		k1 := *value.DefaultRanking.K1
+		ranking.K1 = &k1
+	}
+	if value.DefaultRanking.B != nil {
+		b := *value.DefaultRanking.B
+		ranking.B = &b
+	}
+	for _, field := range value.DefaultRanking.Fields {
+		mapped := &commonv1.LexicalFieldRanking{LexicalFieldId: field.LexicalFieldID, Weight: field.Weight}
+		if field.B != nil {
+			b := *field.B
+			mapped.B = &b
+		}
+		ranking.Fields = append(ranking.Fields, mapped)
+	}
+	return &adminv1.LexicalIndexConfiguration{DefaultRanking: ranking}
 }
 
 func indexPartitionToProto(value indexmodel.PartitionDefinition) *adminv1.IndexPartitionDefinition {
@@ -641,6 +784,8 @@ func indexGenerationToProto(scope indexservice.Scope, value indexmodel.Generatio
 		algorithm = adminv1.IndexAlgorithm_INDEX_ALGORITHM_FLAT
 	} else if value.Algorithm == indexmodel.AlgorithmHNSW {
 		algorithm = adminv1.IndexAlgorithm_INDEX_ALGORITHM_HNSW
+	} else if value.Algorithm == indexmodel.AlgorithmLexicalNative {
+		algorithm = adminv1.IndexAlgorithm_INDEX_ALGORITHM_LEXICAL_NATIVE
 	}
 	return &adminv1.IndexGeneration{IndexGenerationId: string(value.ID), IndexVersionId: string(value.IndexVersionID), PartitionKey: value.PartitionKey, NodeId: value.NodeID, Algorithm: algorithm, State: indexGenerationStateToProto(value.State), BuildRevision: domainRevision(scope.DomainID, value.BuildRevision), AppliedRevision: domainRevision(scope.DomainID, value.AppliedRevision), DurableRevision: domainRevision(scope.DomainID, value.DurableRevision), EntryCount: value.EntryCount, StorageBytes: value.StorageBytes, ManifestDigest: digest(value.ManifestDigest), SecurityPopulation: indexSecurityToProto(value.SecurityPopulation), Diagnostics: schemaDiagnosticsToProto(value.Diagnostics), CreateTime: timestamp(value.CreateTime), UpdateTime: timestamp(value.UpdateTime)}
 }

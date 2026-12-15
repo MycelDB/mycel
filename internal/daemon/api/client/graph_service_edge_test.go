@@ -375,10 +375,13 @@ func TestQueryServiceExecuteGQLParameters(t *testing.T) {
 	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{})
 	querySvc := nativeGQLQueryService(fixture)
 	writeTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE)
-	params := map[string]*structpb.Value{
-		"name": mustValue(t, "Levi"),
-		"age":  mustValue(t, 12),
-		"sex":  mustValue(t, "Male"),
+	parameter := func(value *structpb.Value) *clientv1.QueryParameterValue {
+		return &clientv1.QueryParameterValue{Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: value}}
+	}
+	params := map[string]*clientv1.QueryParameterValue{
+		"name": parameter(mustValue(t, "Levi")),
+		"age":  parameter(mustValue(t, 12)),
+		"sex":  parameter(mustValue(t, "Male")),
 	}
 	if _, err := querySvc.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: writeTx, Query: "MERGE (p:Person {name: $name}) RETURN p", Params: params}); err != nil {
 		t.Fatalf("parameterized merge: %v", err)

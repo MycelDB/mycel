@@ -10,6 +10,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type countingQueryFacade struct {
@@ -39,8 +40,13 @@ func TestTransactionLocalRetrievalRejectedBeforeQueryEngineEffects(t *testing.T)
 	queryEngine := &countingQueryFacade{}
 	service := NewQueryService(fixture.sessions, fixture.spaces).WithQueryEngine(queryEngine)
 	queries := []string{
-		"MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'needle', TOP 10) RETURN n",
-		"MATCH (n:Note) WHERE TEXT_CONTAINS(n.title, 'needle') RETURN n",
+		"MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score",
+		"MATCH (n:Note) SEARCH n USING VECTOR INDEX 'note-vectors' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score",
+		"MATCH (n:Note) SEARCH n USING PROFILE 'profile-1' PARAMETERS {query: $query} AS hit RETURN n, SCORE(hit) AS score",
+	}
+	params := map[string]*clientv1.QueryParameterValue{
+		"query": {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewStringValue("needle")}},
+		"top":   {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewNumberValue(10)}},
 	}
 
 	for _, withOverlay := range []bool{false, true} {
@@ -52,7 +58,7 @@ func TestTransactionLocalRetrievalRejectedBeforeQueryEngineEffects(t *testing.T)
 				}
 			}
 			for _, query := range queries {
-				_, err := service.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: txID, Query: query})
+				_, err := service.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: txID, Query: query, Params: params})
 				assertTransactionLocalRetrievalError(t, err)
 			}
 		})
@@ -67,11 +73,17 @@ func TestTransactionLocalRetrievalExplainIsSideEffectFree(t *testing.T) {
 	queryEngine := &countingQueryFacade{}
 	service := NewQueryService(fixture.sessions, fixture.spaces).WithQueryEngine(queryEngine)
 	txID := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE)
-	query := "MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'needle', TOP 10) RETURN n"
-	if _, err := service.ExplainGQL(fixture.ctx, &clientv1.ExplainGQLRequest{TransactionId: txID, Query: query}); err != nil {
-		t.Fatalf("ExplainGQL() error = %v", err)
+	queries := []string{"MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' QUERY TEXT $query TOP $top AS hit RETURN n, SCORE(hit) AS score", "MATCH (n:Note) SEARCH n USING PROFILE 'profile-1' PARAMETERS {query: $query} AS hit RETURN n, SCORE(hit) AS score"}
+	params := map[string]*clientv1.QueryParameterValue{
+		"query": {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewStringValue("needle")}},
+		"top":   {Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: structpb.NewNumberValue(10)}},
 	}
-	if queryEngine.explainCalls != 1 || queryEngine.prepareCalls != 0 || queryEngine.executeCalls != 0 {
+	for _, query := range queries {
+		if _, err := service.ExplainGQL(fixture.ctx, &clientv1.ExplainGQLRequest{TransactionId: txID, Query: query, Params: params}); err != nil {
+			t.Fatalf("ExplainGQL() error = %v", err)
+		}
+	}
+	if queryEngine.explainCalls != len(queries) || queryEngine.prepareCalls != 0 || queryEngine.executeCalls != 0 {
 		t.Fatalf("explain effects: prepare=%d execute=%d explain=%d", queryEngine.prepareCalls, queryEngine.executeCalls, queryEngine.explainCalls)
 	}
 }

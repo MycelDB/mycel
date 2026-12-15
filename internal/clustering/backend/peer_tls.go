@@ -49,5 +49,5 @@ func (c Client) dialTLS(ctx context.Context, addr string) (*grpc.ClientConn, err
 	cfg := c.peerTLS.Clone()
 	cfg.ServerName = host
 	// Do not route an authenticated peer connection via ambient proxy settings.
-	return grpc.DialContext(ctx, addr, grpc.WithTransportCredentials(credentials.NewTLS(cfg)), grpc.WithNoProxy())
+	return grpc.DialContext(ctx, peerDialTarget(addr), grpc.WithTransportCredentials(credentials.NewTLS(cfg)), grpc.WithNoProxy())
 }

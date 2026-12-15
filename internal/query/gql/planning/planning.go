@@ -228,17 +228,13 @@ func planMatchStatement(a analysis.Analysis, stmt ast.MatchStatement) (planmodel
 		if ret.Kind == ast.ReturnAggregate {
 			continue
 		}
-		kind := planmodel.ReturnItemKind(ret.Kind)
-		if kind == "" {
-			kind = planmodel.ReturnVariable
-		}
-		returns = append(returns, planmodel.ReturnItem{Kind: kind, Variable: ret.Variable, Namespace: ret.Namespace, Property: ret.Property, OutputName: ret.OutputName})
+		returns = append(returns, planReturnItem(ret))
 	}
 	var orderBy []planmodel.OrderItem
 	if len(stmt.OrderBy) > 0 {
 		orderBy = make([]planmodel.OrderItem, 0, len(stmt.OrderBy))
 		for _, order := range stmt.OrderBy {
-			orderBy = append(orderBy, planmodel.OrderItem{Variable: order.Variable, Namespace: order.Namespace, Property: order.Property, Direction: planmodel.SortDirection(order.Direction)})
+			orderBy = append(orderBy, planmodel.OrderItem{Variable: order.Variable, Namespace: order.Namespace, Property: order.Property, SearchFunction: planmodel.ReturnItemKind(order.SearchFunction), Direction: planmodel.SortDirection(order.Direction)})
 		}
 	}
 	var limit int64
@@ -290,7 +286,7 @@ func planMatchStatement(a analysis.Analysis, stmt ast.MatchStatement) (planmodel
 			}
 			segments = append(segments, planmodel.PathSegment{Relationship: planRelationshipPattern(segment.Relationship, relProps), Node: planmodel.NodePattern{Variable: segment.Node.Variable, Labels: append([]string(nil), segment.Node.Labels...), Properties: nodeProps}})
 		}
-		return planmodel.Plan{AccessMode: a.AccessMode, Operations: []planmodel.Operation{planmodel.QueryPathOperation{PathVariable: pattern.PathVariable, Start: planmodel.NodePattern{Variable: pattern.Start.Variable, Labels: append([]string(nil), pattern.Start.Labels...), Properties: properties}, Segments: segments, Returns: returns, Aggregates: planAggregates(stmt.Returns), ReturnGraph: stmt.ReturnGraph, Distinct: stmt.Distinct, Offset: offset, Limit: limit, Predicate: predicate, ComparisonPredicates: comparisonPredicates, SourceComparisons: sourceComparisons, SourcePatternProperties: sourcePatternProperties, NullPredicates: nullPredicates, StringPredicates: stringPredicates, TextPredicates: textPredicates, SemanticPredicates: semanticPredicates, OrderBy: orderBy}}}, nil
+		return planmodel.Plan{AccessMode: a.AccessMode, Operations: []planmodel.Operation{planmodel.QueryPathOperation{PathVariable: pattern.PathVariable, Start: planmodel.NodePattern{Variable: pattern.Start.Variable, Labels: append([]string(nil), pattern.Start.Labels...), Properties: properties}, Segments: segments, Returns: returns, Aggregates: planAggregates(stmt.Returns), ReturnGraph: stmt.ReturnGraph, Distinct: stmt.Distinct, Offset: offset, Limit: limit, Predicate: predicate, ComparisonPredicates: comparisonPredicates, SourceComparisons: sourceComparisons, SourcePatternProperties: sourcePatternProperties, NullPredicates: nullPredicates, StringPredicates: stringPredicates, TextPredicates: textPredicates, SemanticPredicates: semanticPredicates, Search: planSearch(stmt.Search), OrderBy: orderBy}}}, nil
 	}
 	if pattern.Relationship != nil {
 		relProps := propertiesMap(pattern.Relationship.Properties, a.Params)
@@ -334,6 +330,7 @@ func planMatchStatement(a analysis.Analysis, stmt ast.MatchStatement) (planmodel
 			StringPredicates:        stringPredicates,
 			TextPredicates:          textPredicates,
 			SemanticPredicates:      semanticPredicates,
+			Search:                  planSearch(stmt.Search),
 			OrderBy:                 orderBy,
 		}}}, nil
 	}
@@ -357,6 +354,7 @@ func planMatchStatement(a analysis.Analysis, stmt ast.MatchStatement) (planmodel
 				StringPredicates:        stringPredicates,
 				TextPredicates:          textPredicates,
 				SemanticPredicates:      semanticPredicates,
+				Search:                  planSearch(stmt.Search),
 				OrderBy:                 orderBy,
 			},
 		},
@@ -548,6 +546,22 @@ func propertiesMap(properties []ast.Property, params map[string]any) map[string]
 	return out
 }
 
+func planSearch(search *ast.SearchClause) *planmodel.SearchSpec {
+	if search == nil {
+		return nil
+	}
+	parameters := map[string]string{}
+	for name, value := range search.ProfileParameters {
+		parameters[name] = value
+	}
+	return &planmodel.SearchSpec{
+		TargetAlias: search.TargetAlias, Kind: string(search.Kind), IndexID: search.IndexID,
+		IndexVersionID: search.IndexVersionID, InputKind: string(search.InputKind),
+		QueryParameter: search.QueryParameter, TopParameter: search.TopParameter, HitAlias: search.HitAlias,
+		ProfileID: search.ProfileID, ProfileVersionID: search.ProfileVersionID, ProfileParameters: parameters,
+	}
+}
+
 func planReturns(returns []ast.ReturnItem) []planmodel.ReturnItem {
 	out := make([]planmodel.ReturnItem, 0, len(returns))
 	for _, ret := range returns {
@@ -564,7 +578,7 @@ func planReturnItem(ret ast.ReturnItem) planmodel.ReturnItem {
 	return planmodel.ReturnItem{
 		Kind: kind, Variable: ret.Variable, Namespace: ret.Namespace, Property: ret.Property, OutputName: ret.OutputName,
 		Aggregate: ret.Aggregate, AggregateStar: ret.AggregateStar, AggregateAlias: ret.AggregateAlias,
-		AggregateNamespace: ret.AggregateNamespace, AggregateProperty: ret.AggregateProperty,
+		AggregateNamespace: ret.AggregateNamespace, AggregateProperty: ret.AggregateProperty, SearchAlias: ret.SearchAlias,
 	}
 }
 

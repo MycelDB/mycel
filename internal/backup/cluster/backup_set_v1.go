@@ -326,6 +326,7 @@ type BackupSetNodeArtifact struct {
 	ManifestURI             string                  `json:"manifest_uri"`
 	InventoryURI            string                  `json:"inventory_uri"`
 	InventoryChecksumSHA256 string                  `json:"inventory_checksum_sha256"`
+	RetrievalEvidenceSHA256 string                  `json:"retrieval_evidence_sha256,omitempty"`
 	SizeBytes               string                  `json:"size_bytes"`
 	ChecksumSHA256          string                  `json:"checksum_sha256"`
 	CaptureSource           json.RawMessage         `json:"capture_source"`
@@ -546,7 +547,7 @@ func ComputeDeterministicTreeChecksum(ctx context.Context, root string) (Determi
 
 func ParseBackupSetDocument(raw []byte) (BackupSetDocument, error) {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	if err := decodeBackupJSON(raw, &fields, false); err != nil {
 		return BackupSetDocument{}, err
 	}
 	present := make(map[string]bool, len(fields))
@@ -554,7 +555,7 @@ func ParseBackupSetDocument(raw []byte) (BackupSetDocument, error) {
 		present[key] = true
 	}
 	var manifest BackupSetManifestV1
-	if err := json.Unmarshal(raw, &manifest); err != nil {
+	if err := decodeBackupJSON(raw, &manifest, true); err != nil {
 		return BackupSetDocument{}, err
 	}
 	return BackupSetDocument{Manifest: manifest, Raw: append([]byte(nil), raw...), Present: present}, nil
@@ -562,10 +563,28 @@ func ParseBackupSetDocument(raw []byte) (BackupSetDocument, error) {
 
 func ParseCompleteMarker(raw []byte) (CompleteMarkerV1, error) {
 	var marker CompleteMarkerV1
-	if err := json.Unmarshal(raw, &marker); err != nil {
+	if err := decodeBackupJSON(raw, &marker, true); err != nil {
 		return CompleteMarkerV1{}, err
 	}
 	return marker, nil
+}
+
+func decodeBackupJSON(raw []byte, destination any, rejectUnknown bool) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if rejectUnknown {
+		decoder.DisallowUnknownFields()
+	}
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("backup document contains trailing JSON content")
+		}
+		return err
+	}
+	return nil
 }
 
 func ValidateBackupSetPath(ctx context.Context, path string, options BackupSetValidationOptions) (BackupSetDocument, *CompleteMarkerV1, BackupSetValidationReport, error) {
@@ -1030,6 +1049,9 @@ func (r *BackupSetValidationReport) validateArtifacts(m BackupSetManifestV1, opt
 		}
 		if !validSHA256(node.InventoryChecksumSHA256) {
 			r.addError("inventory_checksum_invalid", "inventory_checksum_sha256 must be lowercase hex SHA-256", false, path+".inventory_checksum_sha256")
+		}
+		if node.RetrievalEvidenceSHA256 != "" && !validSHA256(node.RetrievalEvidenceSHA256) {
+			r.addError("retrieval_evidence_checksum_invalid", "retrieval_evidence_sha256 must be lowercase hex SHA-256", false, path+".retrieval_evidence_sha256")
 		}
 		if len(node.AppliedIndexes) == 0 {
 			if !backupSetManifestIsStandalone(m) {

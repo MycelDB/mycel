@@ -108,6 +108,8 @@ type Module struct {
 	transactionLimits                GraphTransactionLimits
 	historyRetentionRevisions        uint64
 	historyRetentionDuration         time.Duration
+	retentionMu                      sync.Mutex
+	revisionPins                     map[domainStoreKey]map[uint64]uint64
 	raftGroups                       *consensus.MultiGroup
 	raftPartitionCount               uint32
 	projectionRegistries             *projection.RegistryManager
@@ -153,7 +155,7 @@ func NewModule() *Module {
 	return &Module{
 		stores: map[domainStoreKey]*graphstorage.LocalStore{}, dependencies: map[domainStoreKey]*dependency.Graph{}, graphChangeJournals: map[uint32]*graphjournal.Journal{}, graphJournalCursors: map[string]graphChangeJournalCursorRecord{}, overlays: map[string]*overlay{},
 		transactionMutationLocks: map[string]*transactionMutationLock{}, activeMutationScopes: map[string]*mutationScope{}, finalizedTransactions: map[string]transactionFinalization{},
-		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, pendingEmbeddingProposals: map[uint32]int{}, localProjectionRegistry: projection.NewRegistry(), gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
+		checkpointStates: map[domainStoreKey]checkpointRuntimeState{}, pendingEmbeddingProposals: map[uint32]int{}, revisionPins: map[domainStoreKey]map[uint64]uint64{}, localProjectionRegistry: projection.NewRegistry(), gate: quiesce.NewGate(ModuleName), historyRetentionRevisions: 10_000, historyRetentionDuration: 15 * time.Minute,
 	}
 }
 
@@ -2027,7 +2029,59 @@ type activeSnapshotRevisionProvider interface {
 	OldestActiveReadRevision(ctx context.Context, spaceID, domainID string) (int64, bool, error)
 }
 
+// PinDomainRevision retains one authoritative graph revision for a replica-local
+// immutable derived generation. The caller must release the pin after every
+// reader and historical serving state that depends on the revision is closed.
+func (m *Module) PinDomainRevision(ctx context.Context, spaceID, domainID string, revision uint64) (func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	spaceID = strings.TrimSpace(spaceID)
+	domainID = strings.TrimSpace(domainID)
+	if spaceID == "" || domainID == "" || revision == 0 {
+		return nil, ErrInvalidInput
+	}
+	store, err := m.store(ctx, spaceID, domainID)
+	if err != nil {
+		return nil, err
+	}
+	key := domainStoreKey{SpaceID: spaceID, DomainID: domainID}
+	m.retentionMu.Lock()
+	if revision > store.Revision() || revision < store.RetentionWatermark() {
+		m.retentionMu.Unlock()
+		return nil, graphstorage.ErrSnapshotExpired
+	}
+	m.mu.Lock()
+	pins := m.revisionPins[key]
+	if pins == nil {
+		pins = map[uint64]uint64{}
+		m.revisionPins[key] = pins
+	}
+	pins[revision]++
+	m.mu.Unlock()
+	m.retentionMu.Unlock()
+	var once sync.Once
+	return func() error {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			pins := m.revisionPins[key]
+			if pins[revision] <= 1 {
+				delete(pins, revision)
+			} else {
+				pins[revision]--
+			}
+			if len(pins) == 0 {
+				delete(m.revisionPins, key)
+			}
+		})
+		return nil
+	}, nil
+}
+
 func (m *Module) pruneStoreHistory(ctx context.Context, spaceID, domainID string, store *graphstorage.LocalStore) error {
+	m.retentionMu.Lock()
+	defer m.retentionMu.Unlock()
 	retain := m.historyRetentionRevisions
 	current := store.Revision()
 	watermark := uint64(1)
@@ -2058,6 +2112,14 @@ func (m *Module) pruneStoreHistory(ctx context.Context, spaceID, domainID string
 			watermark = uint64(oldest)
 		}
 	}
+	key := domainStoreKey{SpaceID: strings.TrimSpace(spaceID), DomainID: strings.TrimSpace(domainID)}
+	m.mu.Lock()
+	for revision, count := range m.revisionPins[key] {
+		if count != 0 && revision < watermark {
+			watermark = revision
+		}
+	}
+	m.mu.Unlock()
 	return store.PruneHistoryBefore(ctx, watermark)
 }
 

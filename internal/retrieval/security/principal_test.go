@@ -73,7 +73,7 @@ func TestPrincipalControllerFailsClosedWithoutAuthorizedEntityEnumerator(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = controller.AuthorizeEntities(context.Background(), binding, []retrievalmodel.EntityRef{{Kind: "node", ID: "node-1"}})
+	_, err = controller.AuthorizeEntities(context.Background(), binding, EntityAuthorizationRequest{EligibleEntities: []retrievalmodel.EntityRef{{Kind: "node", ID: "node-1"}}, MaximumEntities: 10})
 	var typed *retrievalmodel.Error
 	if !errors.As(err, &typed) || typed.Reason != retrievalmodel.ReasonSecurityPopulationUnsupported {
 		t.Fatalf("AuthorizeEntities() error=%v", err)

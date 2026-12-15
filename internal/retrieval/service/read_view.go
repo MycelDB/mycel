@@ -39,6 +39,7 @@ type ExecuteRequest struct {
 	MinimumScore         *float64
 	Policy               retrievalmodel.RetrievalPolicy
 	DisableFullFallback  bool
+	ExecutionBudget      *retrievalmodel.ExecutionBudget
 }
 
 type vectorANNSegment struct {
@@ -194,7 +195,9 @@ func (m *Module) OpenVectorReadView(ctx context.Context, request ExecuteRequest)
 			return nil, retrievalmodel.NewError(retrievalmodel.ReasonSecurityPopulationUnsupported, "open vector read view", "APPROXIMATE requires one homogeneous security population", nil)
 		}
 		executionAccuracy = retrievalmodel.AccuracyExact
-		eligibleEntities, err = m.security.AuthorizeEntities(ctx, securityBinding, eligibleEntities)
+		eligibleEntities, err = m.security.AuthorizeEntities(ctx, securityBinding, retrievalsecurity.EntityAuthorizationRequest{
+			Revision: revision, EligibleEntities: eligibleEntities, MaximumEntities: coverageBudget.MaximumFullFallbackPopulation,
+		})
 		if err != nil {
 			return nil, err
 		}

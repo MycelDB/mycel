@@ -2,8 +2,21 @@
 
 ## Status
 
-Phase 0 is approved and Phase 1 is implementation-complete on the coordinated
-`refactor_semantic` branches. Phase 2 and later phases remain planned.
+Phases 0 through 5 and 7 through 11 are complete and approved within their
+recorded boundaries. Phase 6 implemented and qualified multiple
+approximate-vector families, but no family met the fixed production gates. The
+Phase 6 ANN objective is therefore closed and deferred: Flat/exact remains the
+only production-vetted vector path, HNSW remains explicit experimental opt-in,
+and Vamana plus IVF variants remain qualification-only. Further ANN work
+requires a new architecture review.
+
+Phase 12 is complete and approved within its recorded public/client removal
+boundary. Phase 13 is the active implementation phase on the coordinated
+`refactor_retrieval_phase13` branches under
+[`semantic-refactoring/phase-13-distributed-hardening-release-evidence-implementation-plan.md`](semantic-refactoring/phase-13-distributed-hardening-release-evidence-implementation-plan.md).
+Ambiguous archive, authoritative reset, destructive operational cutover,
+dedicated-host performance qualification and production release claims remain
+closed unless separately approved.
 
 Repositories:
 
@@ -57,8 +70,10 @@ contracts.
 
 ## Delivery rules
 
-1. Work only on `refactor_semantic`, based on each repository's `develop`
-   branch.
+1. Work on the coordinated branch for the active phase, based on each
+   repository's current `develop` branch. Phase 7 uses
+   `refactor_retrieval_phase7`; published phase branches are advanced only with
+   additive commits and are never rebased or rewritten.
 2. The contract order for every public tranche is:
    `mycel-api` -> generated daemon bindings -> daemon core and adapters -> Go
    SDK -> Rust SDK -> Mycel Console Tauri/UI -> Mycel Lab and cross-repository
@@ -1292,6 +1307,18 @@ retrieval.
 
 ## Phase 6 — Approximate vector acceleration
 
+### Closure status
+
+Closed without a production ANN selection. HNSW, Vamana, IVF-Flat and IVF-PQ
+were evaluated under the fixed quality, latency, candidate, memory, recovery and
+scale gates; none qualified for serving advancement. Flat/exact remains the only
+production-vetted family. `AUTO` resolves to exact unless a future
+architecture-reviewed ANN family qualifies. This closure authorizes Phase 7 but
+does not relax or waive any Phase 6 gate.
+
+See
+[`semantic-refactoring/phase-6-closure-review.md`](semantic-refactoring/phase-6-closure-review.md).
+
 ### Outcome
 
 Add replica-local HNSW acceleration and adaptive Flat/HNSW generations without
@@ -1351,6 +1378,9 @@ action. No authoritative migration.
 continues to use only authoritative precision and exact operators.
 
 ## Phase 7 — Native lexical core and physical format
+
+Status: active under
+[`semantic-refactoring/phase-7-native-lexical-core-implementation-plan.md`](semantic-refactoring/phase-7-native-lexical-core-implementation-plan.md).
 
 ### Outcome
 
@@ -2033,6 +2063,13 @@ Lab acceptance operations remain functional.
 
 Complete correctness, recovery, operational, and performance evidence for the
 new architecture.
+
+The accepted Phase 6 closure supersedes the older ANN assumptions in this
+section: Phase 13 does not reopen HNSW, Vamana, IVF-Flat or IVF-PQ, emits no ANN
+production claim and treats ANN-specific release fields as not applicable unless
+a future architecture review explicitly authorizes new work. The detailed
+active sequencing and approval boundary are recorded in the
+[Phase 13 implementation plan](semantic-refactoring/phase-13-distributed-hardening-release-evidence-implementation-plan.md).
 
 ### Work
 

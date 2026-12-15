@@ -503,6 +503,7 @@ func (t *localTxn) applyEmbeddingMutations(revision uint64, locations []embeddin
 		}
 		keys[instance.InstanceKey] = instance.ID
 		t.store.embeddingMappings[instance.ID] = locations[index]
+		t.store.embeddingMappingSHA256[instance.ID] = sha256Hex(instance.VectorFloat32LE)
 	}
 }
 

@@ -313,6 +313,23 @@ func (f fakeSpaceAuthorizer) EffectiveAccess(ctx context.Context, principalID st
 	return principalservice.EffectiveAccess{Roles: roles, Capabilities: capabilities}, nil
 }
 
+func TestOwnerCapabilitiesCoverReplacementRetrievalSurfaces(t *testing.T) {
+	available := map[string]bool{}
+	for _, capability := range ownerCapabilities() {
+		available[principalservice.CanonicalCapability(capability)] = true
+	}
+	for _, capability := range []string{
+		"index.read", "index.manage", "retrieval.execute", "retrieval.explain",
+		"retrieval.maintenance.read", "retrieval.maintenance.manage",
+		"retrieval.storage.inspect", "retrieval.storage.apply",
+		"search.profile.read", "search.profile.manage", "search.profile.execute",
+	} {
+		if !available[capability] {
+			t.Fatalf("owner capability %q is missing", capability)
+		}
+	}
+}
+
 func TestModuleIdentityScopedAccessControlsVisibility(t *testing.T) {
 	ctx := context.Background()
 	owner := testPrincipalID(t)
