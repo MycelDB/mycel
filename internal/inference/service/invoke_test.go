@@ -19,6 +19,8 @@ func TestInvokeFakeChatRecordsSuccessUsage(t *testing.T) {
 	resolver := &countingSecretResolver{value: "super-secret"}
 	module.SetConnector(domaininference.ConnectorOpenAICompatible, fake)
 	module.SetSecretResolver(resolver)
+	observer := &inferenceTestObserver{}
+	module.SetObservabilityObserver(observer)
 
 	authorized := false
 	started := false
@@ -55,6 +57,9 @@ func TestInvokeFakeChatRecordsSuccessUsage(t *testing.T) {
 	}
 	if strings.Contains(event.ErrorMessage, "super-secret") || strings.Contains(strings.TrimSpace(event.ProviderRequestID), "super-secret") {
 		t.Fatalf("usage event leaked secret: %#v", event)
+	}
+	if _, provider := observer.snapshot(); len(provider) != 1 || provider[0] != "chat:succeeded" {
+		t.Fatalf("provider observations=%v", provider)
 	}
 }
 

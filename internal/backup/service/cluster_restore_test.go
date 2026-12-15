@@ -105,6 +105,26 @@ func TestRestoreExecutionBlockersRequireFenceWhenControllerCannotScaleDown(t *te
 	}
 }
 
+func TestRestoreSourceFencingEvidenceIsBoundToBackupClusterAndTime(t *testing.T) {
+	now := time.Now().UTC()
+	plan := ClusterRestorePlan{ProductionManifest: &clusterbackup.BackupSetManifestV1{CompletedAt: now.Add(-time.Minute), Source: clusterbackup.BackupSetSource{ClusterID: "source-cluster"}}}
+	valid := ClusterRestoreSourceFencingEvidence{SourceClusterFenced: true, SourceClusterID: "source-cluster", FencedAt: now, FenceTokenRef: "opaque-fence", FencedEndpoints: []string{"https://source.example"}}
+	if blockers := restoreSourceFencingBlockers(plan, valid, now); len(blockers) != 0 {
+		t.Fatalf("valid fencing blockers=%+v", blockers)
+	}
+	invalid := valid
+	invalid.SourceClusterID = "other-cluster"
+	invalid.FencedAt = plan.ProductionManifest.CompletedAt.Add(-time.Second)
+	invalid.FenceTokenRef = ""
+	invalid.FencedEndpoints = []string{"", "duplicate", "duplicate"}
+	blockers := restoreSourceFencingBlockers(plan, invalid, now)
+	for _, reason := range []string{"source_fencing_cluster_mismatch", "source_fencing_time_invalid", "source_fencing_token_required", "source_fencing_endpoint_invalid", "source_fencing_endpoint_duplicate"} {
+		if !hasBlockerReason(blockers, reason) {
+			t.Fatalf("missing blocker %s: %+v", reason, blockers)
+		}
+	}
+}
+
 func TestRestoreCleanTargetProofMappingBlockers(t *testing.T) {
 	target := ClusterRestoreTarget{Nodes: []ClusterRestoreNodeMapping{
 		{Ordinal: 0, TargetPVCName: "data-myceld-0", TargetDataDir: "/mnt/restore/0"},

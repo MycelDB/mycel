@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -54,6 +56,62 @@ func TestDefaultManager_CreateIsIdempotentByOwnerAndName(t *testing.T) {
 	}
 	if second.SpaceID != first.SpaceID {
 		t.Fatalf("expected idempotent create, got first=%s second=%s", first.SpaceID, second.SpaceID)
+	}
+}
+
+func TestDefaultManager_ConcurrentApplyAndList(t *testing.T) {
+	manager := NewManager()
+	if err := manager.Init(context.Background(), filepath.Join(t.TempDir(), "store")); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	ctx := context.Background()
+	ownerID := identity.PrincipalID(uuid.NewString())
+	start := make(chan struct{})
+	done := make(chan struct{})
+	errorsCh := make(chan error, 2)
+	var wait sync.WaitGroup
+	wait.Add(2)
+	go func() {
+		defer wait.Done()
+		<-start
+		for index := 0; index < 100; index++ {
+			space := domainspace.Space{SpaceID: domainspace.SpaceID(uuid.New()), OwnerID: ownerID, Name: uuid.NewString(), Status: "active"}
+			if _, err := manager.ApplyCreate(ctx, space); err != nil {
+				errorsCh <- err
+				break
+			}
+			runtime.Gosched()
+		}
+		close(done)
+	}()
+	go func() {
+		defer wait.Done()
+		<-start
+		for {
+			if _, err := manager.List(ctx); err != nil {
+				errorsCh <- err
+				return
+			}
+			select {
+			case <-done:
+				return
+			default:
+				runtime.Gosched()
+			}
+		}
+	}()
+	close(start)
+	wait.Wait()
+	close(errorsCh)
+	for err := range errorsCh {
+		t.Fatal(err)
+	}
+	spaces, err := manager.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 100 {
+		t.Fatalf("space count=%d, want 100", len(spaces))
 	}
 }
 

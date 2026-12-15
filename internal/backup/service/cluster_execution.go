@@ -498,6 +498,10 @@ func (m *Module) CreateLocalClusterBackupArchive(ctx context.Context, in backend
 		inventoryURI = inventoryInfo.URI
 		inventoryChecksum = inventoryInfo.ChecksumSHA256
 	}
+	retrievalEvidenceSHA256 := ""
+	if result.Manifest.RetrievalEvidence != nil {
+		retrievalEvidenceSHA256 = result.Manifest.RetrievalEvidence.EvidenceSHA256
+	}
 	return backend.CreateLocalBackupArchiveResult{
 		ClusterID:               strings.TrimSpace(in.ClusterID),
 		PodName:                 strings.TrimSpace(in.PodName),
@@ -511,6 +515,7 @@ func (m *Module) CreateLocalClusterBackupArchive(ctx context.Context, in backend
 		InventoryName:           inventoryName,
 		InventoryURI:            inventoryURI,
 		InventoryChecksumSHA256: inventoryChecksum,
+		RetrievalEvidenceSHA256: retrievalEvidenceSHA256,
 		SizeBytes:               result.Manifest.SizeBytes,
 		ChecksumSHA256:          result.Manifest.ChecksumSHA256,
 		AppliedIndexes:          applied,

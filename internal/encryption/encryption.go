@@ -348,7 +348,7 @@ func encodeEnvelope(env envelope) ([]byte, error) {
 	_ = binary.Write(&buf, binary.BigEndian, envelopeVersion)
 	fields := [][]byte{[]byte(env.ProviderID), []byte(env.KeyID), env.WrapNonce, env.WrappedDEK, env.Nonce, env.AAD, env.Ciphertext}
 	for _, field := range fields {
-		if len(field) > int(^uint32(0)) {
+		if uint64(len(field)) > uint64(^uint32(0)) {
 			return nil, fmt.Errorf("%w: field too large", ErrInvalidEnvelope)
 		}
 		_ = binary.Write(&buf, binary.BigEndian, uint32(len(field)))

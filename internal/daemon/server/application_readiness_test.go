@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,8 +156,26 @@ func TestApplicationReadinessRequiresRaftQuorumAndRecovers(t *testing.T) {
 		}
 		return resp.StatusCode, body.Reason
 	}
+	getMetrics := func() string {
+		resp, err := client.Get(base + "/metrics")
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("metrics response: status=%d headers=%v", resp.StatusCode, resp.Header)
+		}
+		return string(body)
+	}
 	if code, reason := get("/health/ready"); code != 503 || reason != readiness.ReasonNoLeader {
 		t.Fatalf("before graph election: %d %s", code, reason)
+	}
+	if body := getMetrics(); !strings.Contains(body, "mycel_daemon_readiness 0") {
+		t.Fatalf("not-ready metrics = %s", body)
 	}
 	if code, _ := get("/health/live"); code != 200 {
 		t.Fatalf("live during election: %d", code)
@@ -175,6 +195,9 @@ func TestApplicationReadinessRequiresRaftQuorumAndRecovers(t *testing.T) {
 	login, err := commonv1.NewAuthServiceClient(conn).Login(ctx, &commonv1.LoginRequest{Username: "admin", Password: "pass"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if body := getMetrics(); !strings.Contains(body, "mycel_requests_total{subsystem=\"daemon\",operation=\"execute\",outcome=\"succeeded\"} 1") {
+		t.Fatalf("request metrics = %s", body)
 	}
 	authCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+login.GetAccessToken())
 	assertPartition := func(wantReason string, wantLeader uint64) {
@@ -208,6 +231,9 @@ func TestApplicationReadinessRequiresRaftQuorumAndRecovers(t *testing.T) {
 		}
 	}
 	waitHTTP(200, "")
+	if body := getMetrics(); !strings.Contains(body, "mycel_daemon_readiness 1") {
+		t.Fatalf("ready metrics = %s", body)
+	}
 	localView, _ := groups[1].Group(partition)
 	if localView.Leader() != 2 {
 		t.Fatalf("test should exercise a forwarded quorum proof, leader=%d", localView.Leader())

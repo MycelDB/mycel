@@ -311,6 +311,7 @@ func (s *LocalStore) replayEmbeddingSegmentFrom(path string, offset int64, commi
 			record.BatchID = value.BatchID
 			s.embeddingInstances[value.EmbeddingID] = record
 			s.embeddingMappings[value.EmbeddingID] = value.Location
+			s.embeddingMappingSHA256[value.EmbeddingID] = value.VectorSHA256
 		default:
 			return fmt.Errorf("%w: unsupported embedding record kind %d", ErrInvalidRecord, record.header.kind)
 		}

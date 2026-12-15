@@ -204,7 +204,7 @@ func (m *Module) executeClusterRestoreOperation(ctx context.Context, input Start
 		if prepared.CleanTarget.TargetEmpty || len(prepared.CleanTarget.CheckedNodes) > 0 || len(prepared.CleanTarget.Blockers) > 0 || prepared.CleanTarget.OperatorAttestation != "" {
 			op.Preconditions.CleanTarget = prepared.CleanTarget
 		}
-		if prepared.SourceFencing.SourceClusterFenced || !prepared.SourceFencing.FencedAt.IsZero() || prepared.SourceFencing.FenceTokenRef != "" || len(prepared.SourceFencing.FencedEndpoints) > 0 || len(prepared.SourceFencing.Blockers) > 0 {
+		if prepared.SourceFencing.SourceClusterFenced || prepared.SourceFencing.SourceClusterID != "" || !prepared.SourceFencing.FencedAt.IsZero() || prepared.SourceFencing.FenceTokenRef != "" || len(prepared.SourceFencing.FencedEndpoints) > 0 || len(prepared.SourceFencing.Blockers) > 0 {
 			op.Preconditions.SourceFencing = prepared.SourceFencing
 		}
 		pvcControllerEvidence = prepared.NodeEvidence
@@ -219,6 +219,20 @@ func (m *Module) executeClusterRestoreOperation(ctx context.Context, input Start
 			op.UpdatedAt = time.Now().UTC()
 			update(op)
 			return op, fmt.Errorf("prepare Kubernetes restore target: %w", prepareErr)
+		}
+		if plan.IdentityMode == ClusterRestoreIdentityModePreserveBackupID && op.Preconditions.SourceFencing.SourceClusterFenced {
+			if strings.TrimSpace(op.Preconditions.SourceFencing.SourceClusterID) == "" {
+				op.Preconditions.SourceFencing.SourceClusterID = manifest.Source.ClusterID
+			}
+			if blockers := restoreSourceFencingBlockers(plan, op.Preconditions.SourceFencing, time.Now().UTC()); len(blockers) > 0 {
+				op.State = clusterRestoreStateFailedRequiresOp
+				op.Error = "controller source-fencing evidence is invalid"
+				op.Blockers = append(op.Blockers, blockers...)
+				op.CompletedAt = time.Now().UTC()
+				op.UpdatedAt = op.CompletedAt
+				update(op)
+				return op, nil
+			}
 		}
 	}
 	op.State = clusterRestoreStateStagingArtifacts

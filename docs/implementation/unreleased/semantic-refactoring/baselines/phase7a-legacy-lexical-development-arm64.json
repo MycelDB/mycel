@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "phase": "7A",
+  "classification": "development-only-legacy-lexical-reference",
+  "qualification_status": "baseline-recorded-no-production-claim",
+  "generated_at": "2026-12-13T00:39:19Z",
+  "source": {
+    "revision": "af6498a3e6d7ebe5ba962c628c1c514ad1ec494a",
+    "tree": "bed0ee0e21efd26c95049f547449d0f423e8c239",
+    "dirty": false
+  },
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736,
+    "os": "macOS 15.6.1 (24G90)"
+  },
+  "benchmark": {
+    "name": "BenchmarkSearchBroadTerm10000FirstPage",
+    "command": "GOWORK=off go test ./internal/search/lexical/index -run '^$' -bench '^BenchmarkSearchBroadTerm10000FirstPage$' -benchmem -count=5",
+    "legacy_reference_path": true,
+    "target_format_used": false,
+    "population": 10000,
+    "matching_documents": 10000,
+    "page_size": 20,
+    "query": "latencyprobe",
+    "runs": [
+      {
+        "iterations": 145,
+        "nanoseconds_per_operation": 8254284,
+        "bytes_per_operation": 8831212,
+        "allocations_per_operation": 80094
+      },
+      {
+        "iterations": 141,
+        "nanoseconds_per_operation": 8907713,
+        "bytes_per_operation": 8831290,
+        "allocations_per_operation": 80095
+      },
+      {
+        "iterations": 142,
+        "nanoseconds_per_operation": 8515019,
+        "bytes_per_operation": 8831310,
+        "allocations_per_operation": 80095
+      },
+      {
+        "iterations": 144,
+        "nanoseconds_per_operation": 8515415,
+        "bytes_per_operation": 8831277,
+        "allocations_per_operation": 80095
+      },
+      {
+        "iterations": 148,
+        "nanoseconds_per_operation": 9065029,
+        "bytes_per_operation": 8831316,
+        "allocations_per_operation": 80095
+      }
+    ],
+    "summary": {
+      "minimum_nanoseconds_per_operation": 8254284,
+      "median_nanoseconds_per_operation": 8515415,
+      "maximum_nanoseconds_per_operation": 9065029,
+      "mean_nanoseconds_per_operation": 8651492,
+      "mean_bytes_per_operation": 8831281,
+      "mean_allocations_per_operation": 80094.8
+    },
+    "raw_output": "goos: darwin\ngoarch: arm64\npkg: github.com/myceldb/mycel/internal/search/lexical/index\ncpu: Apple M4 Max\nBenchmarkSearchBroadTerm10000FirstPage-16    \t     145\t   8254284 ns/op\t 8831212 B/op\t   80094 allocs/op\nBenchmarkSearchBroadTerm10000FirstPage-16    \t     141\t   8907713 ns/op\t 8831290 B/op\t   80095 allocs/op\nBenchmarkSearchBroadTerm10000FirstPage-16    \t     142\t   8515019 ns/op\t 8831310 B/op\t   80095 allocs/op\nBenchmarkSearchBroadTerm10000FirstPage-16    \t     144\t   8515415 ns/op\t 8831277 B/op\t   80095 allocs/op\nBenchmarkSearchBroadTerm10000FirstPage-16    \t     148\t   9065029 ns/op\t 8831316 B/op\t   80095 allocs/op\nPASS\nok  \tgithub.com/myceldb/mycel/internal/search/lexical/index\t10.654s\n",
+    "raw_output_sha256": "7a0a09b86a8dde612e605228c14d8266bbc01069e660a5c357c7b2a89d268e8f"
+  },
+  "limitations": [
+    "This records the pre-cutover legacy in-memory lexical reference path only.",
+    "The development workstation was not an isolated qualification host.",
+    "The result is not a production latency, throughput, memory, scale, or release claim.",
+    "The Phase 7 target segment reader, writer, ranking, merge, recovery, and serving paths were not exercised."
+  ],
+  "decision": {
+    "baseline_requirement_satisfied": true,
+    "production_claim_allowed": false,
+    "serving_authority_changed": false,
+    "phase_7_target_qualified": false
+  }
+}

@@ -195,6 +195,20 @@ func (e evaluator) value(row BindingRow, value querylogical.Value) (querylogical
 			return querylogical.Value{Kind: querylogical.ValueString, String: edge.ID.String()}, nil
 		}
 		return querylogical.Value{}, executionInvalid("evaluate value", fmt.Sprintf("alias %q is not bound", value.Binding))
+	case querylogical.ValueScore:
+		alias := value.Binding
+		retrieval, ok := row.Retrievals[alias]
+		if !ok {
+			return querylogical.Value{}, executionInvalid("evaluate value", fmt.Sprintf("search alias %q is not bound", alias))
+		}
+		return querylogical.Value{Kind: querylogical.ValueNumber, Number: retrieval.Score}, nil
+	case querylogical.ValueRank:
+		alias := value.Binding
+		retrieval, ok := row.Retrievals[alias]
+		if !ok {
+			return querylogical.Value{}, executionInvalid("evaluate value", fmt.Sprintf("search alias %q is not bound", alias))
+		}
+		return querylogical.Value{Kind: querylogical.ValueUnsigned, Unsigned: uint64(retrieval.Rank)}, nil
 	case querylogical.ValueNull, querylogical.ValueBool, querylogical.ValueNumber, querylogical.ValueInteger,
 		querylogical.ValueUnsigned, querylogical.ValueString, querylogical.ValueList, querylogical.ValueObject:
 		return value, nil
@@ -470,6 +484,27 @@ func projectRow(row BindingRow, projections []querylogical.Projection, eval eval
 				return querylogical.Row{}, executionInvalid("project query row", fmt.Sprintf("tree alias %q is not bound", projection.Alias))
 			}
 			fields[name] = querylogical.Cell{Kind: querylogical.CellTree, Tree: &tree}
+		case querylogical.ProjectionScore:
+			retrieval, ok := row.Retrievals[projection.SearchAlias]
+			if !ok {
+				return querylogical.Row{}, executionInvalid("project query row", fmt.Sprintf("search alias %q is not bound", projection.SearchAlias))
+			}
+			value := retrieval.Score
+			fields[name] = querylogical.Cell{Kind: querylogical.CellScore, Score: &value}
+		case querylogical.ProjectionRank:
+			retrieval, ok := row.Retrievals[projection.SearchAlias]
+			if !ok {
+				return querylogical.Row{}, executionInvalid("project query row", fmt.Sprintf("search alias %q is not bound", projection.SearchAlias))
+			}
+			value := retrieval.Rank
+			fields[name] = querylogical.Cell{Kind: querylogical.CellRank, Rank: &value}
+		case querylogical.ProjectionEvidence:
+			retrieval, ok := row.Retrievals[projection.SearchAlias]
+			if !ok {
+				return querylogical.Row{}, executionInvalid("project query row", fmt.Sprintf("search alias %q is not bound", projection.SearchAlias))
+			}
+			value := retrieval.Evidence
+			fields[name] = querylogical.Cell{Kind: querylogical.CellEvidence, Evidence: &value}
 		case querylogical.ProjectionScalar:
 			var value querylogical.Value
 			var err error
@@ -496,6 +531,14 @@ func projectRow(row BindingRow, projections []querylogical.Projection, eval eval
 func projectionOutputName(projection querylogical.Projection) string {
 	if projection.OutputName != "" {
 		return projection.OutputName
+	}
+	switch projection.Kind {
+	case querylogical.ProjectionScore:
+		return "score"
+	case querylogical.ProjectionRank:
+		return "rank"
+	case querylogical.ProjectionEvidence:
+		return "evidence"
 	}
 	if projection.Kind == querylogical.ProjectionScalar && projection.Field != nil {
 		if projection.Field.Name == "" {

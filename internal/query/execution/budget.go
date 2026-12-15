@@ -10,24 +10,30 @@ import (
 )
 
 const (
+	defaultMaxRetrievalPaths           int64 = 8
+	defaultMaxTermExpansions           int64 = 1_000
 	defaultMaxCandidates               int64 = 50_000
-	defaultMaxIndexEntries             int64 = 50_000
+	defaultMaxIndexEntries             int64 = 1_000_000
 	defaultMaxStartNodes               int64 = 1_000
 	defaultMaxNodesLoaded              int64 = 50_000
 	defaultMaxEdgesLoaded              int64 = 50_000
 	defaultMaxAdjacencyCalls           int64 = 10_000
-	defaultMaxIntermediateRows         int64 = 10_000
+	defaultMaxIntermediateRows         int64 = 50_000
 	defaultMaxOutputRows               int64 = 10_000
 	defaultMaxSemanticCandidates       int64 = 1_000
 	defaultMaxVectorsScored            int64 = 100_000
 	defaultMaxAuthoritativeVectorBytes int64 = 512 << 20
-	defaultMaxMemoryBytes              int64 = 64 << 20
+	defaultMaxMemoryBytes              int64 = 128 << 20
 	defaultMaxTraversalDepth                 = 8
+	defaultMaxParallelWorkers                = 8
+	defaultMaxExecutionMillis          int64 = 30_000
 )
 
 // Budget is resolved before execution. Zero input fields are replaced with
 // finite defaults; no operator interprets zero as an unbounded allowance.
 type Budget struct {
+	MaxRetrievalPaths           int64
+	MaxTermExpansions           int64
 	MaxCandidates               int64
 	MaxIndexEntries             int64
 	MaxStartNodes               int64
@@ -41,6 +47,8 @@ type Budget struct {
 	MaxAuthoritativeVectorBytes int64
 	MaxMemoryBytes              int64
 	MaxTraversalDepth           int
+	MaxParallelWorkers          int
+	MaxExecutionMillis          int64
 	BatchSize                   int
 }
 
@@ -48,6 +56,8 @@ type Budget struct {
 // with static physical-plan limits. Negative limits are rejected by NewTracker.
 func ResolveBudget(requested Budget, static Budget) Budget {
 	resolved := Budget{
+		MaxRetrievalPaths:           resolveLimit(requested.MaxRetrievalPaths, defaultMaxRetrievalPaths),
+		MaxTermExpansions:           resolveLimit(requested.MaxTermExpansions, defaultMaxTermExpansions),
 		MaxCandidates:               resolveLimit(requested.MaxCandidates, defaultMaxCandidates),
 		MaxIndexEntries:             resolveLimit(requested.MaxIndexEntries, defaultMaxIndexEntries),
 		MaxStartNodes:               resolveLimit(requested.MaxStartNodes, defaultMaxStartNodes),
@@ -61,8 +71,12 @@ func ResolveBudget(requested Budget, static Budget) Budget {
 		MaxAuthoritativeVectorBytes: resolveLimit(requested.MaxAuthoritativeVectorBytes, defaultMaxAuthoritativeVectorBytes),
 		MaxMemoryBytes:              resolveLimit(requested.MaxMemoryBytes, defaultMaxMemoryBytes),
 		MaxTraversalDepth:           resolveIntLimit(requested.MaxTraversalDepth, defaultMaxTraversalDepth),
+		MaxParallelWorkers:          resolveIntLimit(requested.MaxParallelWorkers, defaultMaxParallelWorkers),
+		MaxExecutionMillis:          resolveLimit(requested.MaxExecutionMillis, defaultMaxExecutionMillis),
 		BatchSize:                   resolveIntLimit(requested.BatchSize, DefaultBatchSize),
 	}
+	resolved.MaxRetrievalPaths = tighten(resolved.MaxRetrievalPaths, static.MaxRetrievalPaths)
+	resolved.MaxTermExpansions = tighten(resolved.MaxTermExpansions, static.MaxTermExpansions)
 	resolved.MaxCandidates = tighten(resolved.MaxCandidates, static.MaxCandidates)
 	resolved.MaxIndexEntries = tighten(resolved.MaxIndexEntries, static.MaxIndexEntries)
 	resolved.MaxStartNodes = tighten(resolved.MaxStartNodes, static.MaxStartNodes)
@@ -76,6 +90,8 @@ func ResolveBudget(requested Budget, static Budget) Budget {
 	resolved.MaxAuthoritativeVectorBytes = tighten(resolved.MaxAuthoritativeVectorBytes, static.MaxAuthoritativeVectorBytes)
 	resolved.MaxMemoryBytes = tighten(resolved.MaxMemoryBytes, static.MaxMemoryBytes)
 	resolved.MaxTraversalDepth = tightenInt(resolved.MaxTraversalDepth, static.MaxTraversalDepth)
+	resolved.MaxParallelWorkers = tightenInt(resolved.MaxParallelWorkers, static.MaxParallelWorkers)
+	resolved.MaxExecutionMillis = tighten(resolved.MaxExecutionMillis, static.MaxExecutionMillis)
 	resolved.BatchSize = tightenInt(resolved.BatchSize, static.BatchSize)
 	return resolved
 }
@@ -110,6 +126,8 @@ func tightenInt(value int, cap int) int {
 
 // Usage is a deterministic snapshot of work consumed by one execution.
 type Usage struct {
+	RetrievalPaths           int64
+	TermExpansions           int64
 	CandidatesExamined       int64
 	IndexEntries             int64
 	StartNodes               int64
@@ -125,6 +143,7 @@ type Usage struct {
 	RetainedMemory           int64
 	PeakRetainedMemory       int64
 	TraversalDepth           int
+	ParallelWorkers          int
 	Truncated                bool
 	TruncationReason         string
 }
@@ -148,6 +167,8 @@ func validateBudget(b Budget) error {
 		name  string
 		value int64
 	}{
+		{"max retrieval paths", b.MaxRetrievalPaths},
+		{"max term expansions", b.MaxTermExpansions},
 		{"max candidates", b.MaxCandidates},
 		{"max index entries", b.MaxIndexEntries},
 		{"max start nodes", b.MaxStartNodes},
@@ -161,6 +182,8 @@ func validateBudget(b Budget) error {
 		{"max authoritative vector bytes", b.MaxAuthoritativeVectorBytes},
 		{"max memory bytes", b.MaxMemoryBytes},
 		{"max traversal depth", int64(b.MaxTraversalDepth)},
+		{"max parallel workers", int64(b.MaxParallelWorkers)},
+		{"max execution milliseconds", b.MaxExecutionMillis},
 		{"batch size", int64(b.BatchSize)},
 	}
 	for _, check := range checks {
@@ -216,6 +239,14 @@ func (t *Tracker) RemainingCandidates() int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return max(0, t.limits.MaxCandidates-t.usage.CandidatesExamined)
+}
+
+func (t *Tracker) UseRetrievalPaths(delta int64) error {
+	return t.add("retrieval path", delta, &t.usage.RetrievalPaths, t.limits.MaxRetrievalPaths)
+}
+
+func (t *Tracker) ExpandTerms(delta int64) error {
+	return t.add("term expansion", delta, &t.usage.TermExpansions, t.limits.MaxTermExpansions)
 }
 
 func (t *Tracker) ExamineCandidates(delta int64) error {
@@ -344,7 +375,27 @@ func exceededUsage(limit int64) int64 {
 }
 
 func exhausted(resource string, used int64, limit int64) error {
-	return querylogical.NewError(querylogical.ErrorResourceExhausted, "execute query", fmt.Sprintf("%s budget exceeded: used %d, limit %d", resource, used, limit), nil)
+	reason := map[string]string{
+		"retrieval path":            "RETRIEVAL_PATH_LIMIT_EXCEEDED",
+		"term expansion":            "TERM_EXPANSION_LIMIT_EXCEEDED",
+		"index entry":               "POSTINGS_OR_INDEX_ENTRY_LIMIT_EXCEEDED",
+		"candidate":                 "CANDIDATE_LIMIT_EXCEEDED",
+		"vector score":              "VECTOR_LIMIT_EXCEEDED",
+		"start node":                "GRAPH_START_LIMIT_EXCEEDED",
+		"node load":                 "NODE_LIMIT_EXCEEDED",
+		"edge load":                 "EDGE_LIMIT_EXCEEDED",
+		"adjacency call":            "ADJACENCY_CALL_LIMIT_EXCEEDED",
+		"intermediate row":          "INTERMEDIATE_ROW_LIMIT_EXCEEDED",
+		"output row":                "OUTPUT_ROW_LIMIT_EXCEEDED",
+		"retained memory bytes":     "RETAINED_MEMORY_LIMIT_EXCEEDED",
+		"traversal depth":           "TRAVERSAL_DEPTH_LIMIT_EXCEEDED",
+		"authoritative vector byte": "VECTOR_LIMIT_EXCEEDED",
+	}[resource]
+	if reason == "" {
+		reason = "QUERY_RESOURCE_LIMIT_EXCEEDED"
+	}
+	return querylogical.NewError(querylogical.ErrorResourceExhausted, "execute query", fmt.Sprintf("%s budget exceeded: used %d, limit %d", resource, used, limit), nil).
+		WithResourceExhaustion(resource, reason, uint64(max(used, 0)), uint64(max(limit, 0)))
 }
 
 func invalidState(operation string, message string) error {

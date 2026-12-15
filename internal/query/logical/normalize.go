@@ -37,6 +37,7 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 	case planmodel.QueryNodesOperation:
 		q := base
 		q.Start = gqlNodePattern(op.Variable, op.Labels, nil)
+		q.Search = fromGQLSearch(op.Search)
 		q.Predicate = combineGQLPredicates(
 			propertiesPredicate(op.Variable, gqlPatternProperties(op.Variable, op.Properties, op.SourceComparisons, op.SourcePatternProperties)),
 			fromGQLPredicate(op.Predicate),
@@ -45,6 +46,7 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 		q.Returns = fromGQLReturns(op.Returns, map[string]ProjectionKind{op.Variable: ProjectionNode})
 		q.Aggregates = fromGQLAggregates(op.Aggregates)
 		q.OrderBy = fromGQLOrder(op.OrderBy)
+		applyDefaultSearchOrder(&q)
 		q.Distinct = op.Distinct
 		q.Page.Offset = op.Offset
 		q.Page.Limit = normalizeLimit(op.Limit)
@@ -55,6 +57,7 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 		q := base
 		q.Start = gqlNodePattern(op.Start.Variable, op.Start.Labels, nil)
 		q.PathAlias = op.PathVariable
+		q.Search = fromGQLSearch(op.Search)
 		predicates := []*Predicate{
 			propertiesPredicate(op.Start.Variable, gqlPatternProperties(op.Start.Variable, op.Start.Properties, op.SourceComparisons, op.SourcePatternProperties)),
 			fromGQLPredicate(op.Predicate),
@@ -78,6 +81,7 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 		}
 		q.Aggregates = fromGQLAggregates(op.Aggregates)
 		q.OrderBy = fromGQLOrder(op.OrderBy)
+		applyDefaultSearchOrder(&q)
 		q.ReturnGraph = op.ReturnGraph
 		q.Distinct = op.Distinct
 		q.Page.Offset = op.Offset
@@ -88,6 +92,7 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 	case planmodel.QueryPatternOperation:
 		q := base
 		q.Start = gqlNodePattern(op.Start.Variable, op.Start.Labels, nil)
+		q.Search = fromGQLSearch(op.Search)
 		step, patternPredicates := fromGQLSegment(planmodel.PathSegment{Relationship: op.Relationship, Node: op.End}, op.SourceComparisons, op.SourcePatternProperties)
 		q.Predicate = combineGQLPredicates(append([]*Predicate{
 			propertiesPredicate(op.Start.Variable, gqlPatternProperties(op.Start.Variable, op.Start.Properties, op.SourceComparisons, op.SourcePatternProperties)),
@@ -102,6 +107,7 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 		})
 		q.Aggregates = fromGQLAggregates(op.Aggregates)
 		q.OrderBy = fromGQLOrder(op.OrderBy)
+		applyDefaultSearchOrder(&q)
 		q.Distinct = op.Distinct
 		q.Page.Offset = op.Offset
 		q.Page.Limit = normalizeLimit(op.Limit)
@@ -111,6 +117,29 @@ func FromGQLPlan(plan planmodel.Plan, options ...NormalizeOptions) (Query, bool)
 	default:
 		return base, false
 	}
+}
+
+func fromGQLSearch(search *planmodel.SearchSpec) *DirectSearch {
+	if search == nil {
+		return nil
+	}
+	parameters := map[string]string{}
+	for name, value := range search.ProfileParameters {
+		parameters[name] = value
+	}
+	return &DirectSearch{
+		TargetAlias: search.TargetAlias, Kind: SearchKind(search.Kind), IndexID: search.IndexID,
+		IndexVersionID: search.IndexVersionID, InputKind: SearchInputKind(search.InputKind),
+		QueryParameter: search.QueryParameter, TopParameter: search.TopParameter, HitAlias: search.HitAlias,
+		ProfileID: search.ProfileID, ProfileVersionID: search.ProfileVersionID, ProfileParameters: parameters,
+	}
+}
+
+func applyDefaultSearchOrder(query *Query) {
+	if query == nil || query.Search == nil || len(query.OrderBy) != 0 {
+		return
+	}
+	query.OrderBy = []Order{{Value: RetrievalValue(ValueScore, query.Search.HitAlias), Direction: SortDescending}}
 }
 
 func gqlSubtreeReturns(startAlias string, targetAlias string) []Projection {
@@ -215,6 +244,17 @@ func fromGQLReturns(returns []planmodel.ReturnItem, variableKinds map[string]Pro
 		if ret.Kind == planmodel.ReturnAggregate {
 			continue
 		}
+		if ret.Kind == planmodel.ReturnScore || ret.Kind == planmodel.ReturnRank || ret.Kind == planmodel.ReturnEvidence {
+			projectionKind := ProjectionScore
+			switch ret.Kind {
+			case planmodel.ReturnRank:
+				projectionKind = ProjectionRank
+			case planmodel.ReturnEvidence:
+				projectionKind = ProjectionEvidence
+			}
+			out = append(out, Projection{Kind: projectionKind, SearchAlias: ret.SearchAlias, OutputName: ret.OutputName})
+			continue
+		}
 		kind := variableKinds[ret.Variable]
 		if kind == "" {
 			kind = ProjectionNode
@@ -275,13 +315,21 @@ func aggregateFunction(function string) AggregateFunction {
 func fromGQLOrder(order []planmodel.OrderItem) []Order {
 	out := make([]Order, 0, len(order))
 	for _, item := range order {
-		name := item.Property
-		if namespace := namespaceOrDefault(item.Namespace); namespace != NamespaceProperties {
-			name = string(namespace) + "." + name
-		}
 		direction := SortAscending
 		if item.Direction == planmodel.SortDescending {
 			direction = SortDescending
+		}
+		if item.SearchFunction != "" {
+			kind := ValueScore
+			if item.SearchFunction == planmodel.ReturnRank {
+				kind = ValueRank
+			}
+			out = append(out, Order{Value: RetrievalValue(kind, item.Variable), Direction: direction})
+			continue
+		}
+		name := item.Property
+		if namespace := namespaceOrDefault(item.Namespace); namespace != NamespaceProperties {
+			name = string(namespace) + "." + name
 		}
 		out = append(out, Order{Value: FieldValue(item.Variable, name), Direction: direction})
 	}

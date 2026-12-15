@@ -191,6 +191,7 @@ func (c Client) CreateLocalBackupArchive(ctx context.Context, addr string, in Cr
 		InventoryName:           res.GetInventoryName(),
 		InventoryURI:            res.GetInventoryUri(),
 		InventoryChecksumSHA256: res.GetInventoryChecksumSha256(),
+		RetrievalEvidenceSHA256: res.GetRetrievalEvidenceSha256(),
 		SizeBytes:               res.GetSizeBytes(),
 		ChecksumSHA256:          res.GetChecksumSha256(),
 		AppliedIndexes:          res.GetAppliedIndexes(),

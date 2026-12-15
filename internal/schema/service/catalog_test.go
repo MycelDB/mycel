@@ -11,6 +11,7 @@ import (
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	"github.com/myceldb/mycel/internal/schema/storage"
+	lexicalanalyzer "github.com/myceldb/mycel/internal/search/lexical/analyzer"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
 	"github.com/myceldb/mycel/internal/wal"
 	"google.golang.org/grpc/codes"
@@ -241,6 +242,14 @@ func TestAnalyzerVersionsAreImmutableAndBuiltinsSeedIdempotently(t *testing.T) {
 		if !item.BuiltIn || item.ActiveVersionID == "" {
 			t.Fatalf("built-in analyzer is not active: %+v", item)
 		}
+		version, err := manager.GetAnalyzerVersion(ctx, scope, item.ActiveVersionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled, err := lexicalanalyzer.CompileVersion(version)
+		if err != nil || compiled.CompatibilityFingerprint == "" {
+			t.Fatalf("built-in analyzer is not executable: version=%+v compiled=%+v err=%v", version, compiled, err)
+		}
 	}
 	custom, err := manager.CreateAnalyzer(ctx, CreateAnalyzerInput{Scope: scope, Key: "case-sensitive", DisplayName: "Case sensitive", IdempotencyKey: "custom"})
 	if err != nil {
@@ -258,5 +267,10 @@ func TestAnalyzerVersionsAreImmutableAndBuiltinsSeedIdempotently(t *testing.T) {
 	invalid.Tokenizer.Implementation = "provider-defined-code"
 	if _, err := manager.CreateAnalyzerVersion(ctx, CreateAnalyzerVersionInput{Scope: scope, AnalyzerID: custom.ID, IndexPipeline: invalid, SearchPipeline: pipeline, AnalyzerExpectedETag: custom.ETag, IdempotencyKey: "invalid"}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("unsupported analyzer implementation code = %v, want INVALID_ARGUMENT (err=%v)", status.Code(err), err)
+	}
+	invalid = pipeline
+	invalid.Tokenizer.Parameters = map[string]catalogmodel.ParameterValue{"provider_code": {Kind: catalogmodel.ParameterString, String: "unsafe"}}
+	if _, err := manager.CreateAnalyzerVersion(ctx, CreateAnalyzerVersionInput{Scope: scope, AnalyzerID: custom.ID, IndexPipeline: invalid, SearchPipeline: pipeline, AnalyzerExpectedETag: custom.ETag, IdempotencyKey: "invalid-parameters"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("unsupported analyzer parameters code = %v, want INVALID_ARGUMENT (err=%v)", status.Code(err), err)
 	}
 }

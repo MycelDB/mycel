@@ -3,8 +3,11 @@ package analysis
 
 import (
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/myceldb/mycel/internal/query/gql/ast/model"
+	queryparameter "github.com/myceldb/mycel/internal/query/parameter"
 )
 
 type AccessMode string
@@ -401,6 +404,11 @@ func analyzeMatchStatement(stmt model.MatchStatement, schemaCtx SchemaContext, p
 			fromVar = segment.Node.Variable
 		}
 	}
+	if stmt.Search != nil {
+		if err := analyzeSearchClause(*stmt.Search, defined, params); err != nil {
+			return err
+		}
+	}
 	if len(stmt.Returns) == 0 {
 		return fmt.Errorf("match statement requires at least one return item")
 	}
@@ -413,6 +421,17 @@ func analyzeMatchStatement(stmt model.MatchStatement, schemaCtx SchemaContext, p
 		if kind == model.ReturnAggregate {
 			if err := validateAggregateReturn(ret, defined); err != nil {
 				return err
+			}
+			outputName := returnOutputName(ret)
+			if _, exists := seenOutputs[outputName]; exists {
+				return fmt.Errorf("duplicate return output name %q", outputName)
+			}
+			seenOutputs[outputName] = struct{}{}
+			continue
+		}
+		if kind == model.ReturnScore || kind == model.ReturnRank || kind == model.ReturnEvidence {
+			if stmt.Search == nil || ret.SearchAlias == "" || ret.SearchAlias != stmt.Search.HitAlias {
+				return fmt.Errorf("%s requires the active search alias", kind)
 			}
 			outputName := returnOutputName(ret)
 			if _, exists := seenOutputs[outputName]; exists {
@@ -454,6 +473,20 @@ func analyzeMatchStatement(stmt model.MatchStatement, schemaCtx SchemaContext, p
 		}
 	}
 	for _, order := range stmt.OrderBy {
+		if order.SearchFunction != "" {
+			if stmt.Search == nil || order.Variable != stmt.Search.HitAlias {
+				return fmt.Errorf("order by %s requires the active search alias", order.SearchFunction)
+			}
+			if order.SearchFunction != model.ReturnScore && order.SearchFunction != model.ReturnRank {
+				return fmt.Errorf("order by retrieval function %q is not sortable", order.SearchFunction)
+			}
+			switch order.Direction {
+			case "", model.SortAscending, model.SortDescending:
+			default:
+				return fmt.Errorf("unsupported order by direction %q", order.Direction)
+			}
+			continue
+		}
 		if order.Variable == "" || order.Property == "" {
 			return fmt.Errorf("order by item requires variable and property")
 		}
@@ -558,6 +591,102 @@ func analyzeMatchStatement(stmt model.MatchStatement, schemaCtx SchemaContext, p
 	return nil
 }
 
+func analyzeSearchClause(search model.SearchClause, defined map[string]struct{}, params map[string]any) error {
+	if _, ok := defined[search.TargetAlias]; !ok {
+		return fmt.Errorf("search target %q is not defined", search.TargetAlias)
+	}
+	if search.HitAlias == "" {
+		return fmt.Errorf("search alias is required")
+	}
+	if _, exists := defined[search.HitAlias]; exists {
+		return fmt.Errorf("search alias %q conflicts with a graph variable", search.HitAlias)
+	}
+	if search.Kind == model.SearchProfile {
+		if search.ProfileID == "" {
+			return fmt.Errorf("search profile id is required")
+		}
+		if len(search.ProfileParameters) == 0 {
+			return fmt.Errorf("search profile parameters are required")
+		}
+		for name, parameter := range search.ProfileParameters {
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(parameter) == "" {
+				return fmt.Errorf("search profile parameter binding is invalid")
+			}
+			if _, ok := params[parameter]; !ok {
+				return fmt.Errorf("missing parameter %q", parameter)
+			}
+		}
+		return nil
+	}
+	if search.IndexID == "" {
+		return fmt.Errorf("search index id is required")
+	}
+	if search.QueryParameter == "" {
+		return fmt.Errorf("search query parameter is required")
+	}
+	query, ok := params[search.QueryParameter]
+	if !ok {
+		return fmt.Errorf("missing parameter %q", search.QueryParameter)
+	}
+	switch search.Kind {
+	case model.SearchLexical:
+		if search.InputKind != model.SearchInputText {
+			return fmt.Errorf("lexical SEARCH requires QUERY TEXT")
+		}
+		if _, ok := query.(string); !ok {
+			return fmt.Errorf("lexical search parameter %q must be text", search.QueryParameter)
+		}
+	case model.SearchVector:
+		switch search.InputKind {
+		case model.SearchInputText:
+			if _, ok := query.(string); !ok {
+				return fmt.Errorf("vector text parameter %q must be text", search.QueryParameter)
+			}
+		case model.SearchInputVector:
+			if _, ok := query.(queryparameter.TypedVector); !ok {
+				return fmt.Errorf("vector search parameter %q must be a typed Float32 vector", search.QueryParameter)
+			}
+		default:
+			return fmt.Errorf("unsupported vector search input %q", search.InputKind)
+		}
+	default:
+		return fmt.Errorf("unsupported search kind %q", search.Kind)
+	}
+	if search.TopParameter != "" {
+		top, ok := params[search.TopParameter]
+		if !ok {
+			return fmt.Errorf("missing parameter %q", search.TopParameter)
+		}
+		if !positiveIntegralParameter(top) {
+			return fmt.Errorf("search TOP parameter %q must be a positive integer", search.TopParameter)
+		}
+	}
+	return nil
+}
+
+func positiveIntegralParameter(value any) bool {
+	switch typed := value.(type) {
+	case int:
+		return typed > 0
+	case int32:
+		return typed > 0
+	case int64:
+		return typed > 0
+	case uint:
+		return typed > 0
+	case uint32:
+		return typed > 0
+	case uint64:
+		return typed > 0
+	case float32:
+		return typed > 0 && typed == float32(math.Trunc(float64(typed)))
+	case float64:
+		return typed > 0 && typed == math.Trunc(typed)
+	default:
+		return false
+	}
+}
+
 func validateReturns(returns []model.ReturnItem, defined map[string]struct{}, schemaState schemaState) error {
 	if len(returns) == 0 {
 		return fmt.Errorf("statement requires at least one return item")
@@ -648,6 +777,14 @@ func returnOutputName(ret model.ReturnItem) string {
 		}
 		return "count"
 	}
+	switch ret.Kind {
+	case model.ReturnScore:
+		return "score"
+	case model.ReturnRank:
+		return "rank"
+	case model.ReturnEvidence:
+		return "evidence"
+	}
 	if ret.Kind == model.ReturnProperty {
 		if ret.Namespace != "" {
 			return ret.Variable + "." + ret.Namespace + "." + ret.Property
@@ -706,7 +843,7 @@ func analyzeValue(value model.Value, params map[string]any) error {
 			return fmt.Errorf("missing parameter %q", name)
 		}
 		switch param.(type) {
-		case nil, string, int, int32, int64, float32, float64, bool:
+		case nil, string, int, int32, int64, uint, uint32, uint64, float32, float64, bool, []any, map[string]any:
 		default:
 			return fmt.Errorf("parameter %q has unsupported value type %T", name, param)
 		}

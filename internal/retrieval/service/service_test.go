@@ -313,6 +313,14 @@ func TestMissingAuthorizedEmbeddingsRemainDistinctFromIndexLag(t *testing.T) {
 	}
 }
 
+type retrievalRevisionLagObserver struct{ lag uint64 }
+
+func (o *retrievalRevisionLagObserver) SetRevisionLag(subsystem, kind string, lag uint64) {
+	if subsystem == "retrieval" && kind == "security" {
+		o.lag = lag
+	}
+}
+
 func TestAuthorizationAndSecurityOverlayChangesAbortFinalization(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string
@@ -337,6 +345,8 @@ func TestAuthorizationAndSecurityOverlayChangesAbortFinalization(t *testing.T) {
 			controller := homogeneousController(t)
 			population.readHook = func() { testCase.change(population, controller) }
 			module := newDirectModule(t, population, typeItem, controller)
+			observer := &retrievalRevisionLagObserver{}
+			module.SetObservabilityObserver(observer)
 			_, err := module.ExecuteExact(context.Background(), ExecuteRequest{
 				Scope: indexservice.Scope{SpaceID: "space", DomainID: uuid.NewString()}, PrincipalID: "principal", DataRevision: 2,
 				DefinitionVersionIDs: []string{"definition"}, EmbeddingTypeID: string(typeItem.ID), EligibleEntities: []retrievalmodel.EntityRef{entity},
@@ -344,6 +354,9 @@ func TestAuthorizationAndSecurityOverlayChangesAbortFinalization(t *testing.T) {
 				Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete},
 			})
 			assertReason(t, err, retrievalmodel.ReasonAuthorizationChanged)
+			if observer.lag != 1 {
+				t.Fatalf("security lag=%d, want 1", observer.lag)
+			}
 		})
 	}
 }

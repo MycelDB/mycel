@@ -43,32 +43,8 @@
     {
       "from": "internal/daemon/api/admin",
       "fromZone": "daemon-api",
-      "to": "internal/search/lexical/analyzer",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
       "to": "internal/search/lexical/analyzer/catalog",
       "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
-      "to": "internal/search/lexical/index",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
-      "to": "internal/search/lexical/service",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
-      "to": "internal/semantic/backfill",
-      "toZone": "semantic"
     },
     {
       "from": "internal/daemon/api/admin",
@@ -127,6 +103,12 @@
     {
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
+      "to": "internal/graph/query",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/daemon/api/client",
+      "fromZone": "daemon-api",
       "to": "internal/graph/service",
       "toZone": "graph"
     },
@@ -175,7 +157,7 @@
     {
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
-      "to": "internal/search/lexical/index",
+      "to": "internal/search/lexical/execution",
       "toZone": "lexical"
     },
     {
@@ -187,14 +169,8 @@
     {
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
-      "to": "internal/search/lexical/service",
+      "to": "internal/search/lexical/query",
       "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/client",
-      "fromZone": "daemon-api",
-      "to": "internal/semantic/diagnostics",
-      "toZone": "semantic"
     },
     {
       "from": "internal/daemon/api/client",
@@ -251,7 +227,19 @@
       "toZone": "graph"
     },
     {
+      "from": "internal/search/lexical/acquisition",
+      "fromZone": "lexical",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
       "from": "internal/search/lexical/analyzer",
+      "fromZone": "lexical",
+      "to": "internal/graph/model",
+      "toZone": "graph"
+    },
+    {
+      "from": "internal/search/lexical/document",
       "fromZone": "lexical",
       "to": "internal/graph/model",
       "toZone": "graph"

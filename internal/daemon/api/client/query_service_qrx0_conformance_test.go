@@ -14,11 +14,8 @@ import (
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphquery "github.com/myceldb/mycel/internal/graph/query"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
-	queryengine "github.com/myceldb/mycel/internal/query/engine"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
-	semanticsearch "github.com/myceldb/mycel/internal/semantic/search"
-	semanticservice "github.com/myceldb/mycel/internal/semantic/service"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -243,7 +240,7 @@ func TestQRX9StructuredAndGQLBroadReadsBypassWholeGraphMaterialization(t *testin
 			if err != nil {
 				t.Fatalf("execute: %v", err)
 			}
-			if diagnostics.GetPlan() != "StreamingNodeScan" || diagnostics.GetPlannerVersion() != "qrx11" || !diagnostics.GetFullScan() {
+			if diagnostics.GetPlan() != "StreamingNodeScan" || diagnostics.GetPlannerVersion() != "qrx12" || !diagnostics.GetFullScan() {
 				t.Fatalf("diagnostics = %+v", diagnostics)
 			}
 			if profile.callCount("ListNodes") != 1 || profile.returnedCount("ListNodes") != 2 || profile.callCount("ListEdges") != 0 {
@@ -302,7 +299,7 @@ func TestQRX7StructuredAndGQLIndexedReadsBypassLegacyQueryExecution(t *testing.T
 			if !reflect.DeepEqual(titles, []string{"oldest", "middle"}) {
 				t.Fatalf("titles = %v", titles)
 			}
-			if diagnostics.GetPlanKind() != "indexed_order" || diagnostics.GetPlannerVersion() != "qrx11" || diagnostics.GetFullScan() {
+			if diagnostics.GetPlanKind() != "indexed_order" || diagnostics.GetPlannerVersion() != "qrx12" || diagnostics.GetFullScan() {
 				t.Fatalf("diagnostics = %+v", diagnostics)
 			}
 			if profile.callCount("ScanNodePropertyOrdered") == 0 || profile.callCount("ListNodes") != 0 || profile.callCount("ListEdges") != 0 {
@@ -370,16 +367,6 @@ func (g *qrx7BlockingLabelGraph) ScanLabel(ctx context.Context, _ sessionmodel.G
 	return nil, "", graphquery.IndexedReadStats{}, nil
 }
 
-type qrx7BlockingSemanticSearcher struct {
-	started chan struct{}
-}
-
-func (s *qrx7BlockingSemanticSearcher) Search(ctx context.Context, _ semanticservice.SearchInput) (semanticsearch.Result, error) {
-	close(s.started)
-	<-ctx.Done()
-	return semanticsearch.Result{}, nil
-}
-
 type qrx7StatusLabelGraph struct {
 	graphservice.Manager
 	err error
@@ -396,14 +383,6 @@ type qrx7StatusConfigureGraph struct {
 
 func (g *qrx7StatusConfigureGraph) ConfigureIndexes(context.Context, sessionmodel.GraphTransaction, string, []schemamodel.IndexDefinition) error {
 	return g.err
-}
-
-type qrx7StatusSemanticSearcher struct {
-	err error
-}
-
-func (s *qrx7StatusSemanticSearcher) Search(context.Context, semanticservice.SearchInput) (semanticsearch.Result, error) {
-	return semanticsearch.Result{}, s.err
 }
 
 func TestQRX7CancellationDuringIndexedDependencyCallIsPreserved(t *testing.T) {
@@ -437,45 +416,6 @@ func TestQRX7CancellationDuringIndexedDependencyCallIsPreserved(t *testing.T) {
 			t.Fatal("label cancellation did not return")
 		}
 	})
-
-	t.Run("semantic search", func(t *testing.T) {
-		fixture, manager, readTx := newQRX0JournalFixture(t)
-		blocking := &qrx7BlockingSemanticSearcher{started: make(chan struct{})}
-		engine := queryengine.New(queryengine.Ports{
-			Entities: fixture.graphs, Traversals: fixture.graphs, Indexes: fixture.graphs,
-			Catalog: manager, SemanticCandidates: NewQuerySemanticCandidateReader(blocking), Mutations: fixture.graphs,
-		})
-		service := newQRX8QueryService(fixture, nil).
-			WithSchemaManager(manager).
-			WithSemanticManager(blocking).
-			WithQueryEngine(engine)
-		ctx, cancel := context.WithCancel(fixture.ctx)
-		result := make(chan error, 1)
-		go func() {
-			_, err := service.ExecuteQuery(ctx, &clientv1.ExecuteQueryRequest{
-				TransactionId: readTx,
-				Query: &clientv1.GraphQuery{
-					Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "j", Labels: []string{"JournalEntry"}}},
-					Where: &clientv1.Expr{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "j", Query: "needle", Limit: 5}}},
-				},
-			})
-			result <- err
-		}()
-		select {
-		case <-blocking.started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("semantic search did not start")
-		}
-		cancel()
-		select {
-		case err := <-result:
-			if status.Code(err) != codes.Canceled {
-				t.Fatalf("error = %v, want Canceled", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("semantic cancellation did not return")
-		}
-	})
 }
 
 func TestQRX7StatusCodedDependencyCancellationIsPreserved(t *testing.T) {
@@ -507,29 +447,6 @@ func TestQRX7StatusCodedDependencyCancellationIsPreserved(t *testing.T) {
 			t.Fatalf("error = %v, want Canceled", err)
 		}
 	})
-
-	t.Run("semantic deadline", func(t *testing.T) {
-		fixture, manager, readTx := newQRX0JournalFixture(t)
-		failing := &qrx7StatusSemanticSearcher{err: status.Error(codes.DeadlineExceeded, "injected semantic deadline")}
-		engine := queryengine.New(queryengine.Ports{
-			Entities: fixture.graphs, Traversals: fixture.graphs, Indexes: fixture.graphs,
-			Catalog: manager, SemanticCandidates: NewQuerySemanticCandidateReader(failing), Mutations: fixture.graphs,
-		})
-		service := newQRX8QueryService(fixture, nil).
-			WithSchemaManager(manager).
-			WithSemanticManager(failing).
-			WithQueryEngine(engine)
-		_, err := service.ExecuteQuery(fixture.ctx, &clientv1.ExecuteQueryRequest{
-			TransactionId: readTx,
-			Query: &clientv1.GraphQuery{
-				Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "j", Labels: []string{"JournalEntry"}}},
-				Where: &clientv1.Expr{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "j", Query: "needle", Limit: 5}}},
-			},
-		})
-		if status.Code(err) != codes.DeadlineExceeded {
-			t.Fatalf("error = %v, want DeadlineExceeded", err)
-		}
-	})
 }
 
 func TestQRX0StructuredAndGQLGraphAndSearchErrorsFailClosed(t *testing.T) {
@@ -544,24 +461,6 @@ func TestQRX0StructuredAndGQLGraphAndSearchErrorsFailClosed(t *testing.T) {
 		_, gqlErr := querySvc.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: readTx, Query: "MATCH (n:Note) RETURN n"})
 		if status.Code(structuredErr) != codes.Unavailable || status.Code(gqlErr) != codes.Unavailable {
 			t.Fatalf("graph error codes: structured=%v (%v) GQL=%v (%v)", status.Code(structuredErr), structuredErr, status.Code(gqlErr), gqlErr)
-		}
-	})
-
-	t.Run("semantic search error", func(t *testing.T) {
-		fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{SearchMode: graphmodel.DomainSearchModeDisabled})
-		searcher := &qrx0SemanticErrorSearcher{err: errors.New("injected semantic failure")}
-		querySvc := newQRX8QueryService(fixture, nil).
-			WithSemanticManager(searcher).
-			WithQueryEngine(queryEngineForSemanticTest(fixture.graphs, nil, searcher))
-		readTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY)
-		structuredQuery := &clientv1.GraphQuery{
-			Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}},
-			Where: &clientv1.Expr{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "n", Query: "needle", Limit: 5}}},
-		}
-		_, structuredErr := querySvc.ExecuteQuery(fixture.ctx, &clientv1.ExecuteQueryRequest{TransactionId: readTx, Query: structuredQuery})
-		_, gqlErr := querySvc.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: readTx, Query: "MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'needle', TOP 5) RETURN n"})
-		if status.Code(structuredErr) == codes.OK || status.Code(structuredErr) != status.Code(gqlErr) {
-			t.Fatalf("semantic error codes: structured=%v (%v) GQL=%v (%v)", status.Code(structuredErr), structuredErr, status.Code(gqlErr), gqlErr)
 		}
 	})
 }

@@ -264,6 +264,14 @@ func buildMatchStatement(ctx generated.IMatchStatementContext) (model.Query, err
 		matchPattern.PathVariable = pathVariable
 	}
 	node := matchPattern.Start
+	var search *model.SearchClause
+	if searchCtx := matchCtx.SearchClause(); searchCtx != nil {
+		built, err := buildSearchClause(searchCtx)
+		if err != nil {
+			return model.Query{}, err
+		}
+		search = &built
+	}
 	var where *model.WhereClause
 	if whereCtx := matchCtx.WhereClause(); whereCtx != nil {
 		built, err := buildWhereClause(whereCtx)
@@ -292,11 +300,75 @@ func buildMatchStatement(ctx generated.IMatchStatementContext) (model.Query, err
 		}
 		orderBy = built
 	}
-	stmt := model.MatchStatement{Pattern: node, Where: where, Returns: returns, ReturnGraph: matchCtx.GRAPH() != nil, Distinct: matchCtx.DISTINCT() != nil, OrderBy: orderBy, Offset: offset, FetchFirst: fetchFirst}
+	stmt := model.MatchStatement{Pattern: node, Search: search, Where: where, Returns: returns, ReturnGraph: matchCtx.GRAPH() != nil, Distinct: matchCtx.DISTINCT() != nil, OrderBy: orderBy, Offset: offset, FetchFirst: fetchFirst}
 	if matchPattern.Relationship != nil || len(matchPattern.Segments) > 0 {
 		stmt.MatchPattern = matchPattern
 	}
 	return model.Query{Statement: stmt}, nil
+}
+
+func buildSearchClause(ctx generated.ISearchClauseContext) (model.SearchClause, error) {
+	searchCtx, ok := ctx.(*generated.SearchClauseContext)
+	if !ok || len(searchCtx.AllVariable()) != 2 || len(searchCtx.AllSTRING()) == 0 {
+		return model.SearchClause{}, fmt.Errorf("invalid search clause")
+	}
+	target, ok := searchCtx.Variable(0).(*generated.VariableContext)
+	if !ok || target.IDENTIFIER() == nil {
+		return model.SearchClause{}, fmt.Errorf("invalid search target")
+	}
+	hit, ok := searchCtx.Variable(1).(*generated.VariableContext)
+	if !ok || hit.IDENTIFIER() == nil {
+		return model.SearchClause{}, fmt.Errorf("invalid search alias")
+	}
+	resourceID, err := unquoteString(searchCtx.STRING(0).GetText())
+	if err != nil {
+		return model.SearchClause{}, fmt.Errorf("invalid search index: %w", err)
+	}
+	versionID := ""
+	if searchCtx.VERSION() != nil {
+		if len(searchCtx.AllSTRING()) != 2 {
+			return model.SearchClause{}, fmt.Errorf("search version literal is required")
+		}
+		versionID, err = unquoteString(searchCtx.STRING(1).GetText())
+		if err != nil {
+			return model.SearchClause{}, fmt.Errorf("invalid search version: %w", err)
+		}
+	}
+	if searchCtx.PROFILE() != nil {
+		bindings := map[string]string{}
+		for _, raw := range searchCtx.AllProfileParameterBinding() {
+			binding, ok := raw.(*generated.ProfileParameterBindingContext)
+			if !ok || binding.IdentifierName() == nil || binding.PARAMETER() == nil {
+				return model.SearchClause{}, fmt.Errorf("invalid profile parameter binding")
+			}
+			name := binding.IdentifierName().GetText()
+			if _, exists := bindings[name]; exists {
+				return model.SearchClause{}, fmt.Errorf("duplicate profile parameter %q", name)
+			}
+			bindings[name] = strings.TrimPrefix(binding.PARAMETER().GetText(), "$")
+		}
+		if len(bindings) == 0 {
+			return model.SearchClause{}, fmt.Errorf("profile parameters are required")
+		}
+		return model.SearchClause{TargetAlias: target.IDENTIFIER().GetText(), Kind: model.SearchProfile, ProfileID: resourceID, ProfileVersionID: versionID, ProfileParameters: bindings, HitAlias: hit.IDENTIFIER().GetText()}, nil
+	}
+	if searchCtx.SearchKind() == nil || searchCtx.SearchInputKind() == nil || len(searchCtx.AllPARAMETER()) == 0 {
+		return model.SearchClause{}, fmt.Errorf("invalid direct search clause")
+	}
+	parameters := searchCtx.AllPARAMETER()
+	queryParameter := strings.TrimPrefix(parameters[0].GetText(), "$")
+	topParameter := ""
+	if searchCtx.TOP() != nil {
+		if len(parameters) != 2 {
+			return model.SearchClause{}, fmt.Errorf("search TOP parameter is required")
+		}
+		topParameter = strings.TrimPrefix(parameters[1].GetText(), "$")
+	}
+	return model.SearchClause{
+		TargetAlias: target.IDENTIFIER().GetText(), Kind: model.SearchKind(strings.ToLower(searchCtx.SearchKind().GetText())),
+		IndexID: resourceID, IndexVersionID: versionID, InputKind: model.SearchInputKind(strings.ToLower(searchCtx.SearchInputKind().GetText())),
+		QueryParameter: queryParameter, TopParameter: topParameter, HitAlias: hit.IDENTIFIER().GetText(),
+	}, nil
 }
 
 func buildPathBinding(ctx generated.IPathBindingContext) (string, error) {
@@ -458,12 +530,24 @@ func buildOrderByClause(ctx generated.IOrderByClauseContext) ([]model.OrderItem,
 	items := make([]model.OrderItem, 0, len(orderCtx.AllOrderItem()))
 	for _, item := range orderCtx.AllOrderItem() {
 		itemCtx, ok := item.(*generated.OrderItemContext)
-		if !ok || itemCtx.PropertyReference() == nil {
+		if !ok {
 			return nil, fmt.Errorf("invalid order item")
 		}
-		field, err := buildFieldReference(itemCtx.PropertyReference())
-		if err != nil {
-			return nil, err
+		planned := model.OrderItem{}
+		if property := itemCtx.PropertyReference(); property != nil {
+			field, err := buildFieldReference(property)
+			if err != nil {
+				return nil, err
+			}
+			planned.Variable, planned.Namespace, planned.Property = field.Variable, field.Namespace, field.Property
+		} else if retrieval := itemCtx.RetrievalFunction(); retrieval != nil {
+			kind, alias, err := buildRetrievalFunction(retrieval)
+			if err != nil {
+				return nil, err
+			}
+			planned.Variable, planned.SearchFunction = alias, kind
+		} else {
+			return nil, fmt.Errorf("invalid order item")
 		}
 		direction := model.SortAscending
 		if sortCtx := itemCtx.SortDirection(); sortCtx != nil {
@@ -475,7 +559,8 @@ func buildOrderByClause(ctx generated.IOrderByClauseContext) ([]model.OrderItem,
 				direction = model.SortDescending
 			}
 		}
-		items = append(items, model.OrderItem{Variable: field.Variable, Namespace: field.Namespace, Property: field.Property, Direction: direction})
+		planned.Direction = direction
+		items = append(items, planned)
 	}
 	return items, nil
 }
@@ -543,6 +628,37 @@ func buildReturnProjections(items []generated.IReturnProjectionContext) ([]model
 	return returns, nil
 }
 
+func buildRetrievalFunction(ctx generated.IRetrievalFunctionContext) (model.ReturnItemKind, string, error) {
+	functionCtx, ok := ctx.(*generated.RetrievalFunctionContext)
+	if !ok || functionCtx.RetrievalFunctionName() == nil || functionCtx.Variable() == nil {
+		return "", "", fmt.Errorf("invalid retrieval function")
+	}
+	variableCtx, ok := functionCtx.Variable().(*generated.VariableContext)
+	if !ok || variableCtx.IDENTIFIER() == nil {
+		return "", "", fmt.Errorf("invalid retrieval function alias")
+	}
+	var kind model.ReturnItemKind
+	switch strings.ToLower(functionCtx.RetrievalFunctionName().GetText()) {
+	case "score":
+		kind = model.ReturnScore
+	case "rank":
+		kind = model.ReturnRank
+	case "evidence":
+		kind = model.ReturnEvidence
+	default:
+		return "", "", fmt.Errorf("unsupported retrieval function %q", functionCtx.RetrievalFunctionName().GetText())
+	}
+	return kind, variableCtx.IDENTIFIER().GetText(), nil
+}
+
+func buildRetrievalReturn(ctx generated.IRetrievalFunctionContext) (model.ReturnItem, error) {
+	kind, alias, err := buildRetrievalFunction(ctx)
+	if err != nil {
+		return model.ReturnItem{}, err
+	}
+	return model.ReturnItem{Kind: kind, SearchAlias: alias}, nil
+}
+
 func buildReturnItem(ctx *generated.ReturnItemContext) (model.ReturnItem, error) {
 	if aggregate := ctx.AggregateFunction(); aggregate != nil {
 		aggCtx, ok := aggregate.(*generated.AggregateFunctionContext)
@@ -559,16 +675,13 @@ func buildReturnItem(ctx *generated.ReturnItemContext) (model.ReturnItem, error)
 			return item, nil
 		}
 		if prop := aggCtx.PropertyReference(); prop != nil {
-			propCtx, ok := prop.(*generated.PropertyReferenceContext)
-			if !ok || len(propCtx.AllIDENTIFIER()) < 2 || len(propCtx.AllIDENTIFIER()) > 3 {
-				return model.ReturnItem{}, fmt.Errorf("invalid aggregate property")
+			field, err := buildFieldReference(prop)
+			if err != nil {
+				return model.ReturnItem{}, fmt.Errorf("invalid aggregate property: %w", err)
 			}
-			item.AggregateAlias = propCtx.IDENTIFIER(0).GetText()
-			item.AggregateProperty = propCtx.IDENTIFIER(1).GetText()
-			if len(propCtx.AllIDENTIFIER()) == 3 {
-				item.AggregateNamespace = propCtx.IDENTIFIER(1).GetText()
-				item.AggregateProperty = propCtx.IDENTIFIER(2).GetText()
-			}
+			item.AggregateAlias = field.Variable
+			item.AggregateNamespace = field.Namespace
+			item.AggregateProperty = field.Property
 			return item, nil
 		}
 		variableCtx, ok := aggCtx.Variable().(*generated.VariableContext)
@@ -578,17 +691,15 @@ func buildReturnItem(ctx *generated.ReturnItemContext) (model.ReturnItem, error)
 		item.AggregateAlias = variableCtx.IDENTIFIER().GetText()
 		return item, nil
 	}
+	if retrieval := ctx.RetrievalFunction(); retrieval != nil {
+		return buildRetrievalReturn(retrieval)
+	}
 	if prop := ctx.PropertyReference(); prop != nil {
-		propCtx, ok := prop.(*generated.PropertyReferenceContext)
-		if !ok || len(propCtx.AllIDENTIFIER()) < 2 || len(propCtx.AllIDENTIFIER()) > 3 {
-			return model.ReturnItem{}, fmt.Errorf("invalid return property")
+		field, err := buildFieldReference(prop)
+		if err != nil {
+			return model.ReturnItem{}, fmt.Errorf("invalid return property: %w", err)
 		}
-		item := model.ReturnItem{Kind: model.ReturnProperty, Variable: propCtx.IDENTIFIER(0).GetText(), Property: propCtx.IDENTIFIER(1).GetText()}
-		if len(propCtx.AllIDENTIFIER()) == 3 {
-			item.Namespace = propCtx.IDENTIFIER(1).GetText()
-			item.Property = propCtx.IDENTIFIER(2).GetText()
-		}
-		return item, nil
+		return model.ReturnItem{Kind: model.ReturnProperty, Variable: field.Variable, Namespace: field.Namespace, Property: field.Property}, nil
 	}
 	if variable := ctx.Variable(); variable != nil {
 		variableCtx, ok := variable.(*generated.VariableContext)
@@ -784,15 +895,6 @@ func buildPredicateTermExpr(ctx generated.IPredicateTermContext) (model.Predicat
 		leaf.Text = &built
 		return model.PredicateExpr{Op: model.PredicateLeaf, Leaf: &leaf}, nil
 	}
-	if semantic := termCtx.SemanticSimilarPredicate(); semantic != nil {
-		built, err := buildSemanticSimilarPredicate(semantic)
-		if err != nil {
-			return model.PredicateExpr{}, err
-		}
-		leaf.Kind = model.PredicateLeafSemantic
-		leaf.Semantic = &built
-		return model.PredicateExpr{Op: model.PredicateLeaf, Leaf: &leaf}, nil
-	}
 	return model.PredicateExpr{}, fmt.Errorf("unsupported predicate term")
 }
 
@@ -812,37 +914,17 @@ func buildTextContainsPredicate(ctx generated.ITextContainsPredicateContext) (mo
 	return model.TextContainsPredicate{Variable: field.Variable, Namespace: field.Namespace, Property: field.Property, Query: query}, nil
 }
 
-func buildSemanticSimilarPredicate(ctx generated.ISemanticSimilarPredicateContext) (model.SemanticSimilarPredicate, error) {
-	semanticCtx, ok := ctx.(*generated.SemanticSimilarPredicateContext)
-	if !ok || semanticCtx.Variable() == nil || semanticCtx.STRING() == nil || semanticCtx.INTEGER() == nil {
-		return model.SemanticSimilarPredicate{}, fmt.Errorf("invalid semantic similar predicate")
-	}
-	variableCtx, ok := semanticCtx.Variable().(*generated.VariableContext)
-	if !ok || variableCtx.IDENTIFIER() == nil {
-		return model.SemanticSimilarPredicate{}, fmt.Errorf("invalid semantic target")
-	}
-	query, err := unquoteString(semanticCtx.STRING().GetText())
-	if err != nil {
-		return model.SemanticSimilarPredicate{}, err
-	}
-	topK, err := strconv.ParseInt(semanticCtx.INTEGER().GetText(), 10, 64)
-	if err != nil {
-		return model.SemanticSimilarPredicate{}, fmt.Errorf("invalid semantic top k: %w", err)
-	}
-	return model.SemanticSimilarPredicate{Variable: variableCtx.IDENTIFIER().GetText(), Query: query, TopK: topK}, nil
-}
-
 type fieldReference struct{ Variable, Namespace, Property string }
 
 func buildFieldReference(ctx generated.IPropertyReferenceContext) (fieldReference, error) {
 	propCtx, ok := ctx.(*generated.PropertyReferenceContext)
-	if !ok || len(propCtx.AllIDENTIFIER()) < 2 || len(propCtx.AllIDENTIFIER()) > 3 {
+	if !ok || len(propCtx.AllIdentifierName()) < 2 || len(propCtx.AllIdentifierName()) > 3 {
 		return fieldReference{}, fmt.Errorf("invalid field reference")
 	}
-	field := fieldReference{Variable: propCtx.IDENTIFIER(0).GetText(), Property: propCtx.IDENTIFIER(1).GetText()}
-	if len(propCtx.AllIDENTIFIER()) == 3 {
-		field.Namespace = propCtx.IDENTIFIER(1).GetText()
-		field.Property = propCtx.IDENTIFIER(2).GetText()
+	field := fieldReference{Variable: propCtx.IdentifierName(0).GetText(), Property: propCtx.IdentifierName(1).GetText()}
+	if len(propCtx.AllIdentifierName()) == 3 {
+		field.Namespace = propCtx.IdentifierName(1).GetText()
+		field.Property = propCtx.IdentifierName(2).GetText()
 	}
 	return field, nil
 }

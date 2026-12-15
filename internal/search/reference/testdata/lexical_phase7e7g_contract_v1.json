@@ -1,0 +1,48 @@
+{
+  "contract_id": "MYCEL-SEMANTIC-LEXICAL-PHASE7E7G-V1",
+  "format_version": 1,
+  "scope": "NON_SERVING_TARGET",
+  "ranking": {
+    "algorithms": ["BM25", "BM25F"],
+    "expressions": ["TERM", "FIELD", "KEYWORD", "PHRASE", "AND", "OR", "NOT"],
+    "ordering": "SCORE_DESC_STABLE_UUID_ASC",
+    "not_requires_explicit_eligible_universe": true,
+    "phrase_requires_positions": true
+  },
+  "statistics": {
+    "incremental_operations": ["ADD", "UPDATE", "DELETE", "MOVE"],
+    "forward_inventory_authoritative_for_deltas": true,
+    "mixed_security_populations_rejected": true,
+    "flush_merge_score_invariant": true
+  },
+  "generation": {
+    "manifest_format_version": 1,
+    "conditional_predecessor_publication": true,
+    "reader_pinning": true,
+    "reclamation_after_last_pin": true,
+    "startup_discards_unpublished_files": true,
+    "atomic_current_pointer": true,
+    "size_tiered_merge": true,
+    "encryption_envelope_required_when_configured": true,
+    "segment_plaintext_checksum_retained": true,
+    "deterministic_plaintext_content_digest": true
+  },
+  "orchestration": {
+    "ready_state": "TARGET_READY_NON_SERVING",
+    "snapshot_plus_committed_replay": true,
+    "scheduler_work_class": "INDEX_BUILD",
+    "homogeneous_population_required": true,
+    "legacy_serving_authority_unchanged": true
+  },
+  "shadow": {
+    "maximum_queries": 100,
+    "maximum_eligible_documents": 10000,
+    "maximum_results_per_query": 10000,
+    "stop_on_first_mismatch": true,
+    "raw_queries_forbidden_in_reports": true,
+    "local_paths_forbidden_in_reports": true,
+    "analyzer_evidence_required": true,
+    "deterministic_generation_digest_required": true
+  },
+  "serving_cutover_phase": 8
+}

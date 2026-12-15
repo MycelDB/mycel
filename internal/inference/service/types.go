@@ -24,6 +24,11 @@ type EmbeddingTypeResolver interface {
 	GetEmbeddingType(context.Context, catalogmodel.EmbeddingTypeID) (catalogmodel.EmbeddingType, error)
 }
 
+type ObservabilityObserver interface {
+	ObserveInferenceAttempt(mode, outcome string)
+	ObserveProviderRequest(operation, outcome string)
+}
+
 type Manager interface {
 	GlobalManager() inferencestorage.GlobalManager
 	SpaceManager(ctx context.Context, spaceID string) (inferencestorage.SpaceManager, error)

@@ -7,13 +7,9 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/google/uuid"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
-	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	"github.com/myceldb/mycel/internal/schema/storage"
-	domainsemantic "github.com/myceldb/mycel/internal/semantic/model"
-	semanticsearch "github.com/myceldb/mycel/internal/semantic/search"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -314,44 +310,6 @@ func TestQRX0SubtreeTreeAndGraphProjectionEquivalence(t *testing.T) {
 		pageSize:   2,
 	}
 	assertQRX0EquivalentRead(t, fixture, querySvc, readTx, pair, "")
-}
-
-func TestQRX0SemanticPredicateEquivalenceAndSearchProfile(t *testing.T) {
-	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{SearchMode: graphmodel.DomainSearchModeDisabled})
-	graphSvc := NewGraphService(fixture.sessions, fixture.graphs)
-	txSvc := NewTransactionService(fixture.sessions, fixture.graphs, fixture.spaces)
-	writeTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE)
-	nodeID := "00000000-0000-0000-0000-000000000041"
-	if _, err := graphSvc.CreateNode(fixture.ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx, Node: &clientv1.NodeCreate{NodeId: &nodeID, Labels: []string{"Note"}, Properties: mustStruct(t, map[string]any{"title": "semantic match"})}}); err != nil {
-		t.Fatalf("CreateNode() error = %v", err)
-	}
-	if _, err := txSvc.CommitTransaction(fixture.ctx, &clientv1.CommitTransactionRequest{TransactionId: writeTx}); err != nil {
-		t.Fatalf("CommitTransaction() error = %v", err)
-	}
-
-	indexID := domainsemantic.SemanticIndexID(uuid.MustParse("00000000-0000-0000-0000-000000000051"))
-	delegate := &fakeSemanticQuerySearcher{results: []semanticsearch.SearchResult{{SemanticIndexID: indexID, NodeID: graphmodel.NodeID(uuid.MustParse(nodeID)), Score: 0.9}}}
-	profile := newQRX0AccessProfile()
-	searcher := instrumentQRX0Semantic(delegate, profile)
-	querySvc := newQRX8QueryService(fixture, nil).
-		WithSemanticManager(searcher).
-		WithQueryEngine(queryEngineForSemanticTest(fixture.graphs, nil, searcher))
-	readTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY)
-	pair := qrx0EquivalentRead{
-		name: "semantic",
-		structured: &clientv1.GraphQuery{
-			Match:   &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}},
-			Where:   &clientv1.Expr{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "n", Query: "needle", Limit: 5}}},
-			Returns: []*clientv1.ReturnProjection{{Alias: "n.title", OutputName: "title", Kind: clientv1.ReturnProjectionKind_RETURN_PROJECTION_KIND_SCALAR}},
-		},
-		gql: "MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'needle', TOP 5) RETURN n.title AS title",
-	}
-	structured, gql := assertQRX0EquivalentRead(t, fixture, querySvc, readTx, pair, "")
-	profile.recordDiagnostics(structured.GetDiagnostics())
-	profile.recordDiagnostics(gql.GetDiagnostics())
-	if profile.callCount("SemanticSearch") != 2 || profile.requestedLimits("SemanticSearch")[0] != 5 || profile.workSnapshot().CandidatesExamined != 2 {
-		t.Fatalf("semantic profile calls=%+v limits=%v work=%+v", profile.callsSnapshot(), profile.requestedLimits("SemanticSearch"), profile.workSnapshot())
-	}
 }
 
 func assertQRX0EquivalentRead(t *testing.T, fixture domainPolicyClientAPIFixture, querySvc *QueryService, txID string, pair qrx0EquivalentRead, pageToken string) (*clientv1.ExecuteQueryResponse, *clientv1.ExecuteGQLResponse) {

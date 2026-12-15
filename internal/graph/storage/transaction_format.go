@@ -29,6 +29,10 @@ const ChangeBatchKindEmbedding = "embedding.change.v1"
 // vector bytes, source values, or authorization policy contents.
 const ChangeBatchKindIndexCatalog = "index.catalog.change.v1"
 
+// ChangeBatchKindSearchProfileCatalog identifies authoritative logical Search
+// Profile catalog changes. Payloads contain bounded logical identities only.
+const ChangeBatchKindSearchProfileCatalog = "search.profile.catalog.change.v1"
+
 var preparedRecordMagic = []byte("KPREP1\n")
 
 // FamilyKind identifies one authoritative record family participating in a
@@ -69,6 +73,25 @@ type IndexCatalogChangeBatch struct {
 
 func EncodeIndexCatalogChangeBatch(batch IndexCatalogChangeBatch) ([]byte, error) {
 	if err := validateIndexCatalogChangeBatch(batch); err != nil {
+		return nil, err
+	}
+	return json.Marshal(batch)
+}
+
+// SearchProfileCatalogChangeBatch is the bounded logical intent persisted for
+// one authoritative profile mutation. It excludes parameter values, query text,
+// vectors, source values, credentials, and provider output.
+type SearchProfileCatalogChangeBatch struct {
+	Version           uint32 `json:"version"`
+	Operation         string `json:"operation"`
+	Revision          uint64 `json:"revision"`
+	ResultKind        string `json:"result_kind"`
+	ResultID          string `json:"result_id"`
+	SecondaryResultID string `json:"secondary_result_id,omitempty"`
+}
+
+func EncodeSearchProfileCatalogChangeBatch(batch SearchProfileCatalogChangeBatch) ([]byte, error) {
+	if err := validateSearchProfileCatalogChangeBatch(batch); err != nil {
 		return nil, err
 	}
 	return json.Marshal(batch)
@@ -365,8 +388,26 @@ func validateChangeBatchKind(kind string, payload []byte) error {
 			return fmt.Errorf("%w: invalid index catalog change batch payload", ErrInvalidRecord)
 		}
 		return validateIndexCatalogChangeBatch(batch)
+	case ChangeBatchKindSearchProfileCatalog:
+		var batch SearchProfileCatalogChangeBatch
+		if len(payload) == 0 || json.Unmarshal(payload, &batch) != nil {
+			return fmt.Errorf("%w: invalid search profile catalog change batch payload", ErrInvalidRecord)
+		}
+		return validateSearchProfileCatalogChangeBatch(batch)
 	default:
 		return fmt.Errorf("%w: unsupported change batch kind %q", ErrUnsupported, kind)
+	}
+}
+
+func validateSearchProfileCatalogChangeBatch(batch SearchProfileCatalogChangeBatch) error {
+	if batch.Version != 1 || batch.Revision == 0 || strings.TrimSpace(batch.ResultKind) == "" || strings.TrimSpace(batch.ResultID) == "" {
+		return fmt.Errorf("%w: incomplete search profile catalog change batch", ErrInvalidRecord)
+	}
+	switch strings.TrimSpace(batch.Operation) {
+	case "CREATE_SEARCH_PROFILE", "CREATE_SEARCH_PROFILE_VERSION", "ACTIVATE_SEARCH_PROFILE_VERSION", "REACTIVATE_SEARCH_PROFILE_VERSION", "DEPRECATE_SEARCH_PROFILE_VERSION", "RETIRE_SEARCH_PROFILE_VERSION", "DELETE_SEARCH_PROFILE":
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported search profile catalog operation %q", ErrUnsupported, batch.Operation)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/myceldb/mycel/internal/fsperm"
@@ -32,6 +33,7 @@ type storedSpace struct {
 }
 
 type defaultManager struct {
+	mu          sync.RWMutex
 	location    string
 	storePath   string
 	spaces      []storedSpace
@@ -51,6 +53,8 @@ func (m *defaultManager) Init(ctx context.Context, location string) error {
 	if strings.TrimSpace(location) == "" {
 		return fmt.Errorf("%w: location is required", ErrInvalidInput)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := os.MkdirAll(location, fsperm.SharedDir); err != nil {
 		return err
 	}
@@ -86,6 +90,8 @@ func (m *defaultManager) ExistsByID(ctx context.Context, id domainspace.SpaceID)
 	if id == uuid.Nil {
 		return false, fmt.Errorf("%w: space_id is required", ErrInvalidInput)
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	_, ok := m.indexByID[id]
 	return ok, nil
 }
@@ -97,6 +103,8 @@ func (m *defaultManager) GetByID(ctx context.Context, id domainspace.SpaceID) (d
 	if id == uuid.Nil {
 		return domainspace.Space{}, fmt.Errorf("%w: space_id is required", ErrInvalidInput)
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	idx, ok := m.indexByID[id]
 	if !ok {
 		return domainspace.Space{}, ErrSpaceNotFound
@@ -108,6 +116,8 @@ func (m *defaultManager) List(ctx context.Context) ([]domainspace.Space, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	out := make([]domainspace.Space, 0, len(m.spaces))
 	for _, s := range m.spaces {
 		out = append(out, s.toModel())
@@ -122,6 +132,8 @@ func (m *defaultManager) ListByOwner(ctx context.Context, ownerID identity.Princ
 	if strings.TrimSpace(string(ownerID)) == "" {
 		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalidInput)
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	out := []domainspace.Space{}
 	for _, s := range m.spaces {
 		if s.OwnerID == ownerID {
@@ -141,6 +153,8 @@ func (m *defaultManager) FindByOwnerAndName(ctx context.Context, ownerID identit
 	if strings.TrimSpace(name) == "" {
 		return domainspace.Space{}, fmt.Errorf("%w: name is required", ErrInvalidInput)
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	idx, ok := m.indexByName[ownerNameKey(ownerID, name)]
 	if !ok {
 		return domainspace.Space{}, ErrSpaceNotFound
@@ -158,10 +172,10 @@ func (m *defaultManager) Create(ctx context.Context, in CreateInput) (domainspac
 	if strings.TrimSpace(in.Name) == "" {
 		return domainspace.Space{}, fmt.Errorf("%w: name is required", ErrInvalidInput)
 	}
-	if existing, err := m.FindByOwnerAndName(ctx, in.OwnerID, in.Name); err == nil {
-		return existing, nil
-	} else if err != nil && err != ErrSpaceNotFound {
-		return domainspace.Space{}, err
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if idx, ok := m.indexByName[ownerNameKey(in.OwnerID, in.Name)]; ok {
+		return m.spaces[idx].toModel(), nil
 	}
 
 	status := in.Status
@@ -200,6 +214,8 @@ func (m *defaultManager) ApplyCreate(ctx context.Context, space domainspace.Spac
 	if strings.TrimSpace(space.Name) == "" {
 		return domainspace.Space{}, fmt.Errorf("%w: name is required", ErrInvalidInput)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if idx, ok := m.indexByID[space.SpaceID]; ok {
 		existing := m.spaces[idx].toModel()
 		if existing.OwnerID == space.OwnerID && strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(space.Name)) {
@@ -236,6 +252,8 @@ func (m *defaultManager) DeleteByID(ctx context.Context, id domainspace.SpaceID)
 	if id == uuid.Nil {
 		return fmt.Errorf("%w: space_id is required", ErrInvalidInput)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	idx, ok := m.indexByID[id]
 	if !ok {
 		return ErrSpaceNotFound
@@ -258,6 +276,8 @@ func (m *defaultManager) ApplyDelete(ctx context.Context, id domainspace.SpaceID
 	if id == uuid.Nil {
 		return fmt.Errorf("%w: space_id is required", ErrInvalidInput)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	idx, ok := m.indexByID[id]
 	if !ok {
 		return nil

@@ -69,6 +69,7 @@ type CreateLocalBackupArchiveResult struct {
 	InventoryName           string
 	InventoryURI            string
 	InventoryChecksumSHA256 string
+	RetrievalEvidenceSHA256 string
 	SizeBytes               int64
 	ChecksumSHA256          string
 	AppliedIndexes          map[string]uint64
@@ -217,6 +218,7 @@ func (s *Service) CreateLocalBackupArchive(ctx context.Context, req *clusterpb.C
 		InventoryName:           result.InventoryName,
 		InventoryUri:            result.InventoryURI,
 		InventoryChecksumSha256: result.InventoryChecksumSHA256,
+		RetrievalEvidenceSha256: result.RetrievalEvidenceSHA256,
 	}, nil
 }
 

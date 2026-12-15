@@ -166,6 +166,47 @@ func (fakeSpaceManager) UpdateDomain(context.Context, string, daemonspace.Update
 	return graph.Domain{}, nil
 }
 func (fakeSpaceManager) DeleteDomain(context.Context, string, string, string) error { return nil }
+func TestServerServiceListExcludesRemovedSemanticCompatibilityServices(t *testing.T) {
+	ctx := context.Background()
+	srv, err := New(testServerConfig(t, ctx))
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer srv.Stop()
+
+	services := srv.grpcServer.GetServiceInfo()
+	for _, name := range []string{
+		"mycel.client.v1.SemanticService",
+		"mycel.client.v1.SearchService",
+		"mycel.admin.v1.AdminSemanticService",
+		"mycel.admin.v1.AdminSemanticMaintenanceService",
+		"mycel.admin.v1.AdminSemanticMigrationService",
+		"mycel.admin.v1.AdminLexicalMaintenanceService",
+		"mycel.admin.v1.AdminIntelligenceAccessProfileService",
+		"mycel.admin.v1.AdminIntelligenceAccessCredentialService",
+		"mycel.admin.v1.AdminIntelligenceAccessGrantService",
+		"mycel.admin.v1.AdminIntelligenceAccessPolicyService",
+		"mycel.admin.v1.AdminIntelligenceAccessUsageService",
+	} {
+		if _, ok := services[name]; ok {
+			t.Fatalf("removed service %s is registered", name)
+		}
+	}
+	for _, name := range []string{
+		"mycel.client.v1.GraphService",
+		"mycel.client.v1.QueryService",
+		"mycel.admin.v1.AdminInferenceProfileService",
+		"mycel.admin.v1.AdminInferenceCredentialService",
+		"mycel.admin.v1.AdminInferenceAuthorizationService",
+		"mycel.admin.v1.AdminInferenceBudgetService",
+		"mycel.admin.v1.AdminInferenceAttemptService",
+	} {
+		if _, ok := services[name]; !ok {
+			t.Fatalf("replacement service %s is not registered", name)
+		}
+	}
+}
+
 func TestServerRegistersProtectedAdminPrincipalService(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

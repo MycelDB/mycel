@@ -14,6 +14,7 @@ import (
 	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
 	embeddingservice "github.com/myceldb/mycel/internal/embedding/service"
 	identity "github.com/myceldb/mycel/internal/identity/model"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
@@ -102,8 +103,9 @@ func (f *fakeEmbeddingBackfillSets) AbortEmbeddingSet(context.Context, embedding
 }
 
 type fakeEmbeddingBackfillInference struct {
-	attempt inference.InferenceAttempt
-	invokes int
+	attempt     inference.InferenceAttempt
+	invokes     int
+	lastRequest inferenceruntime.InvokeRequest
 }
 
 func (f *fakeEmbeddingBackfillInference) GetInferenceAttempt(_ context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
@@ -114,6 +116,7 @@ func (f *fakeEmbeddingBackfillInference) GetInferenceAttempt(_ context.Context, 
 }
 func (f *fakeEmbeddingBackfillInference) Invoke(ctx context.Context, input inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
 	f.invokes++
+	f.lastRequest = input
 	if input.AfterAuthorization != nil {
 		if err := input.AfterAuthorization(ctx, inferenceruntime.ResolveResult{}); err != nil {
 			return inferenceruntime.InvokeResponse{}, err
@@ -213,6 +216,10 @@ func TestSchemaEmbeddingBackfillStagesBeforeAttemptSuccessAndPublishes(t *testin
 	}
 	if !result.Complete || result.ProcessedDelta != 1 || result.FailedDelta != 0 || inferenceManager.invokes != 1 || sets.puts != 1 || sets.finals != 1 || sets.publishes != 1 || actions.checkpoints < 2 {
 		t.Fatalf("result=%+v invokes=%d puts=%d finals=%d publishes=%d checkpoints=%d", result, inferenceManager.invokes, sets.puts, sets.finals, sets.publishes, actions.checkpoints)
+	}
+	ownerID := executor.spaces.(fakeEmbeddingBackfillSpaces).owner
+	if inferenceManager.lastRequest.Resolve.ActorPrincipalID != principalservice.ServicePrincipalManagedGeneration || inferenceManager.lastRequest.Resolve.OnBehalfOfPrincipalID != ownerID {
+		t.Fatalf("managed inference identity actor=%q on_behalf_of=%q, want actor=%q on_behalf_of=%q", inferenceManager.lastRequest.Resolve.ActorPrincipalID, inferenceManager.lastRequest.Resolve.OnBehalfOfPrincipalID, principalservice.ServicePrincipalManagedGeneration, ownerID)
 	}
 }
 

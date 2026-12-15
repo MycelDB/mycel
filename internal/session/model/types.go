@@ -152,6 +152,11 @@ type ContinuationBinding struct {
 	SecurityPopulationVersionID string
 	MembershipPolicyFingerprint string
 	SecurityClass               string
+	RequestDigest               string
+	IndexVersionID              string
+	AccessPathID                string
+	RankingDigest               string
+	PlanDigest                  string
 	SnapshotExpireTime          time.Time
 }
 

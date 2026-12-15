@@ -1,151 +1,49 @@
-# Projection materialization operations
+# Projection and derived-data materialization
 
-This procedure covers read-only inspection and explicit rebuild actions for
-common graph, lexical, and semantic materializations. Graph and user-visible
-records remain authoritative; a local derived artifact is never promoted by
-its existence alone.
+MycelDB projections are derived from authoritative graph and catalog state.
+Phase 12 removes obsolete semantic/search adapters but does not remove the
+persisted readers, recovery records or startup fences required to recognize old
+state safely.
 
-## Safety rules
+## Ownership
 
-- Do not edit projection metadata, checkpoint files, Raft state, or manifests by
-  hand.
-- Do not decode or replay opaque graph-change cursors.
-- Do not delete graph data to repair a derived index.
-- Missing, corrupt, stale, or generation-mismatched artifacts must remain
-  unavailable until the owning subsystem rebuilds and republishes a checkpoint.
-- Use dry-run or read-only inspection first. Rebuilds are explicit maintenance
-  operations and may hold the subsystem's quiesce gate.
+- graph and catalog commits own authoritative state;
+- embedding generation owns durable stored embeddings;
+- index workers own vector index generations;
+- lexical workers own lexical derived generations;
+- `AdminRetrievalMaintenanceService` owns qualified maintenance operations;
+- `AdminRetrievalStorageService` owns read-only inventory and guarded plans.
 
-## Cluster and readiness inspection
+No deterministic Raft apply path may invoke a provider or wait for physical
+maintenance.
 
-Start with cluster-level readiness:
+## Readiness workflow
 
-```sh
-mycel cluster status
-mycel cluster readiness check
-```
+1. Identify the exact embedding definition, index and Search Profile versions.
+2. Inspect the authoritative graph revision.
+3. Inspect projection/read-view evidence for the requested retrieval path.
+4. If derived state is unavailable, validate a maintenance action.
+5. Start the qualified operation and watch or poll its durable state.
+6. Re-run retrieval only after the daemon reports terminal success and current
+   searchable revision evidence.
 
-If readiness is blocked, record only the bounded blocker names, node/leader
-identities, term, and revision values. Do not copy graph payloads, provider
-bodies, credentials, or local filesystem paths into incident artifacts.
+## Recovery
 
-For a backup or restore qualification, validate the repository-backed backup set
-before extracting or restoring any ordinal:
+- replay and restart must preserve deterministic ordering;
+- interrupted maintenance becomes explicit `DAEMON_RESTARTED` evidence;
+- retries reconstruct only a qualified operation owner;
+- corrupt or unknown derived storage fails closed;
+- operators must not repair projection files directly.
 
-```sh
-mycel admin backup validate --repository-id <repo> --backup-set-id <backup-set-id>
-mycel admin backup restore-plan --repository-id <repo> --backup-set-id <backup-set-id>
-```
+## Compatibility boundary
 
-The restore preflight must reject mismatched projection generations, source
-revisions, configuration epochs, materializer versions, fencing epochs, or
-artifact checksums. A missing local artifact is rebuildable; it must not be
-reported ready.
+Legacy semantic/vector readers and record handlers remain where needed for
+inspection, restore and startup fencing. Their presence does not re-enable the
+removed public services. Ambiguous archive, authoritative embedding reset and
+silent deletion remain unsupported.
 
-## Graph checkpoint and persisted query indexes
+## Related docs
 
-Inspect the local graph checkpoint for one scope:
-
-```sh
-mycel cluster graph-checkpoint status \
-  --space-id <space-id> \
-  --domain-id <domain-id>
-```
-
-A graph checkpoint or persisted query-index artifact is local and rebuildable.
-Create a checkpoint only as an explicit maintenance action after cluster
-readiness is healthy:
-
-```sh
-mycel cluster graph-checkpoint create \
-  --space-id <space-id> \
-  --domain-id <domain-id>
-```
-
-Do not infer query-index readiness from a file listing. The common registry
-checkpoint, local index validation, source revision, configuration generation,
-and current fencing term must agree.
-
-## Lexical projection
-
-Inspect one scope:
-
-```sh
-mycel search lexical status --space-id <space-id> --domain <domain-id>
-```
-
-Check `state`, `indexed_graph_revision`, `latest_graph_revision`,
-`revision_lag`, and segment/tombstone counts. Rebuild only after confirming
-that graph data and the owning partition are healthy:
-
-```sh
-mycel search lexical rebuild \
-  --space-id <space-id> \
-  --domain <domain-id> \
-  --dry-run
-
-mycel search lexical rebuild \
-  --space-id <space-id> \
-  --domain <domain-id>
-```
-
-Use `--force` only when intentionally replacing an otherwise fresh local
-artifact. A rebuild must finish its local validation before the common
-checkpoint can advance.
-
-## Semantic projection
-
-Inspect reliability and retained work without triggering provider calls:
-
-```sh
-mycel semantic maintenance status --space-id <space-id>
-mycel semantic maintenance list \
-  --space-id <space-id> \
-  --rule <rule-key> \
-  --binding <binding-key>
-```
-
-A semantic search readiness failure should be classified using the bounded
-readiness metadata: leader node/term, semantic generation, rebuild epoch,
-fresh-through revision, rebuild state, and enumerated reasons. Do not treat
-queue depth or a node-local vector file as readiness evidence.
-
-Use explicit maintenance only after checking the rule, binding, model/vector
-configuration, and owning leader:
-
-```sh
-mycel semantic rule backfill <rule-key> \
-  --space-id <space-id> \
-  --binding <binding-key> \
-  --limit <bounded-limit>
-```
-
-Use `--force` only for an intentional regeneration. If the readiness state is
-`rebuild_required` or `failed`, preserve the diagnostic evidence and perform a
-complete rebuild/backfill through the admin maintenance path rather than
-retrying an opaque cursor.
-
-## Backup and restore evidence
-
-Projection backup catalogs are evidence, not a second authority. During
-inspection, verify that each artifact entry agrees with its projection
-checkpoint on:
-
-- stable projection identity and scope;
-- configuration hash and epoch;
-- source revision;
-- materializer version;
-- fencing epoch;
-- artifact generation and checksum.
-
-After restore, wait for the owning partition leader and local materializer to
-validate the physical artifact. If any comparison fails, expect a bounded
-rebuild-required/unavailable state and use the subsystem-specific rebuild
-procedure above.
-
-## Qualification evidence
-
-Retain sanitized suite results, readiness diagnostics, backup/restore manifest
-validation, image/source identities, and cleanup/redaction outcomes. Do not
-retain raw provider payloads, graph contents, credentials, tokens, or host
-paths in release evidence.
+- [Lexical retrieval operations](lexical-search.md)
+- [Retrieval projection readiness](semantic-projection-readiness.md)
+- [Phase 12 removal plan](../../implementation/unreleased/semantic-refactoring/phase-12-obsolete-semantic-surface-removal-implementation-plan.md)

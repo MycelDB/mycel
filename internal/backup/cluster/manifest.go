@@ -59,6 +59,7 @@ type NodeArtifact struct {
 	InventoryName           string             `json:"inventory_name,omitempty"`
 	InventoryURI            string             `json:"inventory_uri,omitempty"`
 	InventoryChecksumSHA256 string             `json:"inventory_checksum_sha256,omitempty"`
+	RetrievalEvidenceSHA256 string             `json:"retrieval_evidence_sha256,omitempty"`
 	SizeBytes               int64              `json:"size_bytes"`
 	ChecksumSHA256          string             `json:"checksum_sha256"`
 	AppliedIndexes          map[string]uint64  `json:"applied_indexes,omitempty"`

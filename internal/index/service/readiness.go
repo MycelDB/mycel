@@ -10,10 +10,15 @@ import (
 	"github.com/myceldb/mycel/internal/projection"
 )
 
+type LexicalActivationReadiness interface {
+	ReadyForLexicalActivation(context.Context, Scope, indexmodel.Version) (bool, error)
+}
+
 type ProjectionActivationReadiness struct {
 	source    BuildSource
 	control   ProjectionControl
 	scheduler *maintenancescheduler.Scheduler
+	lexical   LexicalActivationReadiness
 }
 
 func NewProjectionActivationReadiness(source BuildSource, control ProjectionControl, schedulers ...*maintenancescheduler.Scheduler) *ProjectionActivationReadiness {
@@ -30,12 +35,24 @@ func (r *ProjectionActivationReadiness) SetScheduler(scheduler *maintenancesched
 	}
 }
 
+func (r *ProjectionActivationReadiness) SetLexicalReadiness(readiness LexicalActivationReadiness) {
+	if r != nil {
+		r.lexical = readiness
+	}
+}
+
 func (r *ProjectionActivationReadiness) ReadyForActivation(ctx context.Context, scope Scope, version indexmodel.Version) (bool, error) {
 	if r == nil || r.source == nil || r.control == nil || r.scheduler == nil {
 		return false, errors.New("index activation readiness dependencies are unavailable")
 	}
 	if scope.SpaceID != version.SpaceID || scope.DomainID != version.DomainID {
 		return false, errors.New("index activation readiness scope does not match the version")
+	}
+	if version.Kind == indexmodel.KindLexical {
+		if r.lexical == nil {
+			return false, nil
+		}
+		return r.lexical.ReadyForLexicalActivation(ctx, scope, version)
 	}
 	permit, err := r.scheduler.Acquire(ctx, maintenancescheduler.Request{Class: maintenancescheduler.WorkIndexValidation, SpaceID: version.SpaceID, DomainID: version.DomainID, CPUUnits: 1, MemoryBytes: 1 << 20, IOBytes: 1 << 20})
 	if err != nil {

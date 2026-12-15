@@ -84,6 +84,14 @@ the port or making one peer's startup depend on another peer's health.
 | --- | --- |
 | `GET /health/live` | `200` while the HTTP server is serving; independent of Raft and ingress quiesce. |
 | `GET /health/ready` | `200` with `status: ready` and `ready: true`; otherwise `503` with `ready: false`, a `degraded` or `unknown` status, and a machine-readable `reason`. |
+| `GET /metrics` | `200` with Prometheus text exposition for the bounded Phase 13 registry. `mycel_daemon_readiness` is `1` when the application readiness gate is satisfied and `0` otherwise. |
+
+Metrics share the same numeric-loopback-only listener and are disabled when the
+listener is disabled. Metric labels are closed enumerations; they do not expose
+principal, space, domain or operation IDs, credentials, paths, digests, source
+or query text, provider bodies, confirmation evidence or raw vectors. The
+versioned registry is
+[`phase-13-metric-registry.json`](../../implementation/unreleased/semantic-refactoring/phase-13-metric-registry.json).
 
 For example, an open listener with a partition still electing a leader returns
 `{"status":"degraded","ready":false,"reason":"RAFT_GROUP_NO_KNOWN_LEADER"}`.

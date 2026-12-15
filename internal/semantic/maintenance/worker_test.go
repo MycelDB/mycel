@@ -66,11 +66,18 @@ func TestWorkerReauthorizesBeforeDurableCompletion(t *testing.T) {
 	}
 }
 
+type workerTestObserver struct{ retries []string }
+
+func (o *workerTestObserver) ObserveManagedGenerationRetry(reason string) {
+	o.retries = append(o.retries, reason)
+}
+
 func TestWorkerRetryableFailureUsesBackoff(t *testing.T) {
 	ctx := context.Background()
 	_, _, _, _, spaceMgr, maintenanceMgr, item := newWorkerTestItem(t, ctx, domainsemantic.SemanticDirtyWorkActionRefresh)
 	runner := &fakeBackfillRunner{err: errors.New("rate limit exceeded")}
-	res, err := (Worker{SpaceManager: spaceMgr, MaintenanceManager: maintenanceMgr, Backfill: runner, Config: WorkerConfig{RetryBaseDelay: time.Minute, RetryMaxDelay: time.Hour}}).ProcessOnce(ctx, 1)
+	observer := &workerTestObserver{}
+	res, err := (Worker{SpaceManager: spaceMgr, MaintenanceManager: maintenanceMgr, Backfill: runner, Config: WorkerConfig{RetryBaseDelay: time.Minute, RetryMaxDelay: time.Hour}, Observer: observer}).ProcessOnce(ctx, 1)
 	if err != nil {
 		t.Fatalf("process: %v", err)
 	}
@@ -81,6 +88,9 @@ func TestWorkerRetryableFailureUsesBackoff(t *testing.T) {
 	got := findWorkItem(items, item.ID)
 	if got.Status != domainsemantic.SemanticDirtyWorkStatusPending || got.LastErrorCategory != "rate_limited" || got.EarliestRunAt == nil || got.Attempts != 1 {
 		t.Fatalf("unexpected retry item: %+v", got)
+	}
+	if len(observer.retries) != 1 || observer.retries[0] != "rate_limited" {
+		t.Fatalf("retry observations=%v", observer.retries)
 	}
 }
 

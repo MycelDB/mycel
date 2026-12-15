@@ -403,6 +403,7 @@ func TestRepositoryClusterBackupPublishesManifestAndComplete(t *testing.T) {
 		t.Fatalf("PutBytes(archive) error = %v", err)
 	}
 	nodeArtifact := clusterbackup.NodeArtifact{PodName: "myceld-0", NodeID: "node-1", Ordinal: 0, RaftNodeID: 1, ArchiveName: archiveName, ArchiveURI: repositoryObjectURI(repo, archiveKey), ManifestName: manifestName, ManifestURI: repositoryObjectURI(repo, joinRepositoryKey(nodePrefix, manifestName)), InventoryName: inventoryName, InventoryURI: repositoryObjectURI(repo, joinRepositoryKey(nodePrefix, inventoryName)), InventoryChecksumSHA256: shaHex("inventory"), SizeBytes: int64(len(archiveBytes)), ChecksumSHA256: hashBytes(archiveBytes), AppliedIndexes: map[string]uint64{"system": 10}, RaftFreeze: clusterbackup.RaftFreezeEvidence{LeaseID: "lease-1", AcquiredAt: createdAt, ReleasedAt: completedAt, ExpiresAt: completedAt.Add(time.Minute), Groups: map[string]clusterbackup.RaftFreezeGroup{"system": {GroupID: "system", BarrierIndex: 10, AppliedIndex: 10, CommitIndex: 10, Term: 1, LastIndex: 10, SnapshotIndex: 0, Leader: 1}}}}
+	nodeArtifact.RetrievalEvidenceSHA256 = shaHex("retrieval-evidence")
 	m.restoreClusterBackupState(backupSetID, map[string]clusterBackupRun{backupSetID: {BackupSetID: backupSetID, ClusterID: "cluster-test", RepositoryID: repo.RepositoryID, RepositoryPrefix: prefix, CaptureProvider: "filesystem_immutable_copy", Phase: clusterBackupPhaseValidating, CreatedAt: createdAt, UpdatedAt: createdAt, Expected: []clusterBackupExpectedNode{{PodName: "myceld-0", NodeID: "node-1", Ordinal: 0, RaftNodeID: 1}}, Barriers: map[string]uint64{"system": 10}, NodeResults: map[string]clusterbackup.NodeArtifact{"myceld-0": nodeArtifact}}})
 	input := StartClusterBackupInput{Reason: "phase 6 test", ArchiveFormat: backupcore.ArchiveFormatTar, ClusterID: "cluster-test", ClusterName: "cluster-test", RepositoryID: repo.RepositoryID, RepositoryPrefix: prefix, CaptureProvider: "filesystem_immutable_copy", QuiesceReadProfile: backupcore.DefaultProductionQuiesceReadProfile}
 	summary, err := m.publishRepositoryClusterBackupSet(ctx, input, repo, backupSetID, "cluster-test", createdAt, completedAt)
@@ -424,7 +425,7 @@ func TestRepositoryClusterBackupPublishesManifestAndComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListRepositoryClusterBackupSets() error = %v", err)
 	}
-	if len(listed) != 1 || listed[0].Manifest.BackupSetID != backupSetID || listed[0].ProductionReport == nil || !listed[0].ProductionReport.Valid() {
+	if len(listed) != 1 || listed[0].Manifest.BackupSetID != backupSetID || listed[0].ProductionReport == nil || !listed[0].ProductionReport.Valid() || listed[0].ProductionManifest.Artifacts.Nodes[0].RetrievalEvidenceSHA256 != shaHex("retrieval-evidence") {
 		t.Fatalf("listed repository backup sets = %#v, want one valid backup set", listed)
 	}
 	validated, err := m.ValidateRepositoryClusterBackupSet(ctx, repo.RepositoryID, backupSetID, clusterbackup.BackupSetValidationOptions{RequireCompleteMarker: true, AllowS3ArtifactURIs: true})
@@ -462,7 +463,7 @@ func TestRepositoryClusterBackupPublishesManifestAndComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanClusterRestore(execution target) error = %v", err)
 	}
-	op, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: execPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: target, Staging: staging, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: ClusterRestoreSourceFencingEvidence{SourceClusterFenced: true}}})
+	op, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: execPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: target, Staging: staging, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: testSourceFencingEvidence(execPlan)}})
 	if err != nil {
 		t.Fatalf("StartClusterRestore() error = %v", err)
 	}
@@ -521,7 +522,7 @@ func TestRepositoryClusterBackupPublishesManifestAndComplete(t *testing.T) {
 	if err != nil || !pvcPlan.Restorable {
 		t.Fatalf("PlanClusterRestore(PVC mapping)=(%#v,%v), want restorable", pvcPlan, err)
 	}
-	pvcOp, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: pvcPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: pvcTarget, Staging: pvcStaging, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: ClusterRestoreSourceFencingEvidence{SourceClusterFenced: true}}})
+	pvcOp, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: pvcPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: pvcTarget, Staging: pvcStaging, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: testSourceFencingEvidence(pvcPlan)}})
 	if err != nil {
 		t.Fatalf("StartClusterRestore(PVC mapping) error = %v", err)
 	}
@@ -543,7 +544,7 @@ func TestRepositoryClusterBackupPublishesManifestAndComplete(t *testing.T) {
 	if err != nil || !purePVCPlan.Restorable {
 		t.Fatalf("PlanClusterRestore(pure PVC mapping)=(%#v,%v), want restorable", purePVCPlan, err)
 	}
-	purePVCBlocked, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: purePVCPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: purePVCTarget, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: ClusterRestoreSourceFencingEvidence{SourceClusterFenced: true}}})
+	purePVCBlocked, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: purePVCPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: purePVCTarget, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: testSourceFencingEvidence(purePVCPlan)}})
 	if err != nil {
 		t.Fatalf("StartClusterRestore(pure PVC without helper) error = %v", err)
 	}
@@ -553,7 +554,7 @@ func TestRepositoryClusterBackupPublishesManifestAndComplete(t *testing.T) {
 
 	helperTargetDir := filepath.Join(t.TempDir(), "helper-pvc")
 	m.WithClusterRestorePVCHelper(fakePVCRestoreHelper{targetDirs: map[string]string{"data-myceld-helper-0": helperTargetDir}})
-	helperOp, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: purePVCPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: purePVCTarget, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: ClusterRestoreSourceFencingEvidence{SourceClusterFenced: true}}})
+	helperOp, err := m.StartClusterRestore(ctx, StartClusterRestoreInput{RestorePlanID: purePVCPlan.RestorePlanID, RepositoryID: repo.RepositoryID, BackupSetID: backupSetID, TargetMode: ClusterRestoreTargetModeNewClusterBootstrap, IdentityMode: ClusterRestoreIdentityModePreserveBackupID, Target: purePVCTarget, Preconditions: ClusterRestorePreconditionEvidence{CleanTarget: ClusterRestoreCleanTargetProof{TargetEmpty: true}, SourceFencing: testSourceFencingEvidence(purePVCPlan)}})
 	if err != nil {
 		t.Fatalf("StartClusterRestore(pure PVC with helper) error = %v", err)
 	}
@@ -726,6 +727,20 @@ func validPrecheckInput() ClusterBackupPrecheckInput {
 			{PodName: "myceld-1", Path: "/mnt/backups/myceld-1", Writable: true, OutsideDataDir: true},
 		},
 	}
+}
+
+func testSourceFencingEvidence(plan ClusterRestorePlan) ClusterRestoreSourceFencingEvidence {
+	completedAt := time.Now().UTC().Add(-time.Minute)
+	clusterID := "test-source-cluster"
+	if plan.ProductionManifest != nil {
+		if !plan.ProductionManifest.CompletedAt.IsZero() {
+			completedAt = plan.ProductionManifest.CompletedAt
+		}
+		if strings.TrimSpace(plan.ProductionManifest.Source.ClusterID) != "" {
+			clusterID = plan.ProductionManifest.Source.ClusterID
+		}
+	}
+	return ClusterRestoreSourceFencingEvidence{SourceClusterFenced: true, SourceClusterID: clusterID, FencedAt: completedAt.Add(time.Second), FenceTokenRef: "test-fence-token", FencedEndpoints: []string{"test://source-cluster"}}
 }
 
 func hasBlockerReason(blockers []ValidationBlocker, reason string) bool {

@@ -44,8 +44,13 @@ type VectorContract struct {
 	Dependencies             []catalogmodel.ResolvedDependency
 }
 
-type VectorContractResolver interface {
+type LexicalContract struct {
+	Dependencies []catalogmodel.ResolvedDependency
+}
+
+type ContractResolver interface {
 	ResolveVectorContract(context.Context, Scope, []string, string) (VectorContract, error)
+	ResolveLexicalContract(context.Context, Scope, []indexmodel.LexicalDocumentProjection) (LexicalContract, error)
 }
 
 type PopulationClassification struct {
@@ -79,17 +84,18 @@ type CreateIndexInput struct {
 }
 
 type CreateVersionInput struct {
-	Scope               Scope
-	PrincipalID         string
-	IndexID             indexmodel.IndexID
-	VersionID           indexmodel.IndexVersionID
-	Membership          indexmodel.MembershipDefinition
-	Partitioning        indexmodel.PartitionDefinition
-	EmbeddingTypeID     string
-	PermittedAlgorithms []indexmodel.Algorithm
-	HNSW                *indexmodel.HNSWConstructionConfiguration
-	IndexETag           string
-	IdempotencyKey      string
+	Scope                Scope
+	PrincipalID          string
+	IndexID              indexmodel.IndexID
+	VersionID            indexmodel.IndexVersionID
+	Membership           indexmodel.MembershipDefinition
+	Partitioning         indexmodel.PartitionDefinition
+	EmbeddingTypeID      string
+	LexicalConfiguration *indexmodel.LexicalConfiguration
+	PermittedAlgorithms  []indexmodel.Algorithm
+	HNSW                 *indexmodel.HNSWConstructionConfiguration
+	IndexETag            string
+	IdempotencyKey       string
 }
 
 type MutateVersionInput struct {

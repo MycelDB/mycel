@@ -168,13 +168,17 @@ func (f fakeTypeResolver) GetEmbeddingType(context.Context, catalogmodel.Embeddi
 }
 
 func lifecycleFixture(t *testing.T) (*Module, *fakeAuthority, string, string, definitionmodel.VersionID, time.Time) {
+	return lifecycleFixtureWithMode(t, definitionmodel.GenerationExternal)
+}
+
+func lifecycleFixtureWithMode(t *testing.T, mode definitionmodel.GenerationMode) (*Module, *fakeAuthority, string, string, definitionmodel.VersionID, time.Time) {
 	t.Helper()
 	spaceID, domainID := uuid.NewString(), uuid.NewString()
 	versionID := definitionmodel.VersionID(uuid.NewString())
 	typeID := catalogmodel.EmbeddingTypeID(uuid.NewString())
 	fingerprint := sha256.Sum256([]byte("phase-4e-type"))
 	fingerprintText := hex.EncodeToString(fingerprint[:])
-	definition := definitionmodel.Version{ID: versionID, SpaceID: spaceID, DomainID: domainID, EmbeddingTypeID: string(typeID), EmbeddingTypeFingerprint: fingerprintText, GenerationMode: definitionmodel.GenerationExternal, FieldBindings: []definitionmodel.FieldBinding{{OutputName: "text", Source: definitionmodel.SourceSelector{ValueKind: definitionmodel.SourceDynamicPath, DynamicPath: "payload.text", Cardinality: definitionmodel.SourceSingle}}}, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady, ClaimBindingState: catalogmodel.LocalClaimBound}
+	definition := definitionmodel.Version{ID: versionID, SpaceID: spaceID, DomainID: domainID, EmbeddingTypeID: string(typeID), EmbeddingTypeFingerprint: fingerprintText, GenerationMode: mode, FieldBindings: []definitionmodel.FieldBinding{{OutputName: "text", Source: definitionmodel.SourceSelector{ValueKind: definitionmodel.SourceDynamicPath, DynamicPath: "payload.text", Cardinality: definitionmodel.SourceSingle}}}, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady, ClaimBindingState: catalogmodel.LocalClaimBound}
 	embeddingType := catalogmodel.EmbeddingType{ID: typeID, Dimensions: 2, StructuralFingerprint: fingerprintText, Lifecycle: catalogmodel.LifecycleActive, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true}}
 	authority := newFakeAuthority()
 	module, err := NewModule(authority, fakeDefinitionResolver{definition}, fakeTypeResolver{embeddingType}, []byte("0123456789abcdef0123456789abcdef"))
@@ -397,5 +401,67 @@ func TestEmbeddingFinalizeRejectsDigestMismatch(t *testing.T) {
 	_, err := module.FinalizeEmbeddingSet(context.Background(), FinalizeSetInput{SpaceID: spaceID, DomainID: domainID, SetID: ready.Set.ID, Precondition: ready.RevisionToken, ExpectedSetDigest: sha256.Sum256([]byte("wrong")), IdempotencyKey: "digest-again"})
 	if status.Code(err) != codes.FailedPrecondition && !errors.Is(err, ErrInvalidPrecondition) {
 		t.Fatalf("finalize error=%v", err)
+	}
+}
+
+func TestGenerationModesEnforceOriginAndEitherEpochFirstPublicationWins(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mode   definitionmodel.GenerationMode
+		origin embeddingmodel.SetOrigin
+		ok     bool
+	}{
+		{name: "managed accepts managed", mode: definitionmodel.GenerationMycelManaged, origin: embeddingmodel.SetOriginMycelManaged, ok: true},
+		{name: "managed rejects external", mode: definitionmodel.GenerationMycelManaged, origin: embeddingmodel.SetOriginCallerUpload},
+		{name: "external accepts external", mode: definitionmodel.GenerationExternal, origin: embeddingmodel.SetOriginExternalWorker, ok: true},
+		{name: "external rejects managed", mode: definitionmodel.GenerationExternal, origin: embeddingmodel.SetOriginMycelManaged},
+		{name: "either accepts managed", mode: definitionmodel.GenerationEither, origin: embeddingmodel.SetOriginMycelManaged, ok: true},
+		{name: "either accepts external", mode: definitionmodel.GenerationEither, origin: embeddingmodel.SetOriginCallerUpload, ok: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			module, _, spaceID, domainID, versionID, _ := lifecycleFixtureWithMode(t, test.mode)
+			_, err := module.CreateEmbeddingSet(context.Background(), CreateSetInput{SpaceID: spaceID, DomainID: domainID, Owner: embeddingmodel.Owner{EntityKind: derivedmodel.EntityKindNode, EntityID: uuid.NewString()}, DefinitionVersionID: versionID, Origin: test.origin, WorkEpochID: embeddingmodel.WorkEpochID(uuid.NewString()), IdempotencyKey: "origin"})
+			if test.ok && err != nil {
+				t.Fatal(err)
+			}
+			if !test.ok && status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("expected generation mode rejection, got %v", err)
+			}
+		})
+	}
+
+	module, authority, spaceID, domainID, versionID, _ := lifecycleFixtureWithMode(t, definitionmodel.GenerationEither)
+	owner := embeddingmodel.Owner{EntityKind: derivedmodel.EntityKindNode, EntityID: uuid.NewString()}
+	workEpoch := embeddingmodel.WorkEpochID(uuid.NewString())
+	makeReady := func(key string, origin embeddingmodel.SetOrigin) SetView {
+		created, err := module.CreateEmbeddingSet(context.Background(), CreateSetInput{SpaceID: spaceID, DomainID: domainID, Owner: owner, DefinitionVersionID: versionID, Origin: origin, WorkEpochID: workEpoch, IdempotencyKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		instance := embeddingmodel.Instance{ID: embeddingmodel.EmbeddingID(uuid.NewString()), SetID: created.Set.ID, InstanceKey: "only", VectorFloat32LE: []byte{0, 0, 128, 63, 0, 0, 0, 0}}
+		batchDigest, _ := embeddingmodel.CanonicalBatchDigest(created.Set.ID, []embeddingmodel.Instance{instance})
+		batched, _, err := module.PutEmbeddingBatch(context.Background(), PutBatchInput{SpaceID: spaceID, DomainID: domainID, SetID: created.Set.ID, Precondition: created.RevisionToken, BatchID: embeddingmodel.BatchID(uuid.NewString()), ContentDigest: batchDigest, Instances: []embeddingmodel.Instance{instance}, IdempotencyKey: key + "-batch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setDigest, _ := embeddingmodel.CanonicalSetDigest(created.Set.ID, []embeddingmodel.Instance{instance})
+		ready, err := module.FinalizeEmbeddingSet(context.Background(), FinalizeSetInput{SpaceID: spaceID, DomainID: domainID, SetID: created.Set.ID, Precondition: batched.RevisionToken, ExpectedSetDigest: setDigest, IdempotencyKey: key + "-finalize"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ready
+	}
+	managed := makeReady("managed", embeddingmodel.SetOriginMycelManaged)
+	external := makeReady("external", embeddingmodel.SetOriginExternalWorker)
+	published, err := module.PublishEmbeddingSet(context.Background(), PublishSetInput{SpaceID: spaceID, DomainID: domainID, SetID: managed.Set.ID, Precondition: managed.RevisionToken, PublicationToken: managed.PublicationToken, IdempotencyKey: "managed-publish"})
+	if err != nil || published.Set.Set.State != embeddingmodel.SetStatePublished {
+		t.Fatalf("managed publication=%+v err=%v", published, err)
+	}
+	before := authority.revision
+	if _, err := module.PublishEmbeddingSet(context.Background(), PublishSetInput{SpaceID: spaceID, DomainID: domainID, SetID: external.Set.ID, Precondition: external.RevisionToken, PublicationToken: external.PublicationToken, IdempotencyKey: "external-publish"}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected duplicate work epoch rejection, got %v", err)
+	}
+	if authority.revision != before || authority.sets[managed.Set.ID].State != embeddingmodel.SetStatePublished || authority.sets[external.Set.ID].State != embeddingmodel.SetStateReady {
+		t.Fatalf("duplicate origin changed authority: revision=%d managed=%s external=%s", authority.revision, authority.sets[managed.Set.ID].State, authority.sets[external.Set.ID].State)
 	}
 }

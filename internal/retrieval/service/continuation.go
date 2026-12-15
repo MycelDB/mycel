@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,11 +40,16 @@ type ContinuationBinding struct {
 	AuthSessionID      string
 	DataRevision       uint64
 	Security           retrievalmodel.SecurityBinding
+	RequestDigest      string
+	IndexVersionID     string
+	AccessPathID       string
+	RankingDigest      string
+	PlanDigest         string
 	SnapshotExpireTime time.Time
 }
 
 func (b ContinuationBinding) validate() error {
-	if strings.TrimSpace(b.Scope.SpaceID) == "" || strings.TrimSpace(b.Scope.DomainID) == "" || b.DataRevision == 0 || strings.TrimSpace(b.PrincipalID) == "" || strings.TrimSpace(b.PrincipalID) != strings.TrimSpace(b.Security.PrincipalID) || b.SnapshotExpireTime.IsZero() {
+	if strings.TrimSpace(b.Scope.SpaceID) == "" || strings.TrimSpace(b.Scope.DomainID) == "" || b.DataRevision == 0 || strings.TrimSpace(b.PrincipalID) == "" || strings.TrimSpace(b.PrincipalID) != strings.TrimSpace(b.Security.PrincipalID) || b.SnapshotExpireTime.IsZero() || !validContinuationEvidence(b) {
 		return retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "bind retrieval continuation", "continuation scope, principal, snapshot and security are required", nil)
 	}
 	if err := b.Security.Validate(); err != nil {
@@ -52,13 +58,36 @@ func (b ContinuationBinding) validate() error {
 	return nil
 }
 
+func validContinuationEvidence(value ContinuationBinding) bool {
+	values := []string{value.RequestDigest, value.IndexVersionID, value.AccessPathID, value.RankingDigest, value.PlanDigest}
+	present := 0
+	for _, candidate := range values {
+		if strings.TrimSpace(candidate) != "" {
+			present++
+		}
+	}
+	if present == 0 {
+		return true
+	}
+	if present != len(values) {
+		return false
+	}
+	for _, digest := range []string{value.RequestDigest, value.RankingDigest, value.PlanDigest} {
+		decoded, err := hex.DecodeString(strings.TrimSpace(digest))
+		if err != nil || len(decoded) != 32 {
+			return false
+		}
+	}
+	return len(value.IndexVersionID) <= 1024 && len(value.AccessPathID) <= 1024
+}
+
 func (b ContinuationBinding) sessionBinding() sessionmodel.ContinuationBinding {
 	return sessionmodel.ContinuationBinding{
 		PrincipalID: strings.TrimSpace(b.PrincipalID), AuthSessionID: strings.TrimSpace(b.AuthSessionID),
 		SpaceID: strings.TrimSpace(b.Scope.SpaceID), DomainID: strings.TrimSpace(b.Scope.DomainID), DataRevision: b.DataRevision,
 		AuthorizationRevision: b.Security.AuthorizationRevision, SecurityPopulationID: string(b.Security.SecurityPopulationID),
 		SecurityPopulationVersionID: string(b.Security.SecurityPopulationVersionID), MembershipPolicyFingerprint: b.Security.MembershipPolicyFingerprint,
-		SecurityClass: string(b.Security.Class), SnapshotExpireTime: b.SnapshotExpireTime.UTC(),
+		SecurityClass: string(b.Security.Class), RequestDigest: strings.TrimSpace(b.RequestDigest), IndexVersionID: strings.TrimSpace(b.IndexVersionID), AccessPathID: strings.TrimSpace(b.AccessPathID), RankingDigest: strings.TrimSpace(b.RankingDigest), PlanDigest: strings.TrimSpace(b.PlanDigest), SnapshotExpireTime: b.SnapshotExpireTime.UTC(),
 	}
 }
 
@@ -130,6 +159,7 @@ func (m *RetrievalContinuationManager) InspectBinding(ctx context.Context, token
 			MembershipPolicyFingerprint: state.Binding.MembershipPolicyFingerprint,
 			Class:                       indexmodel.SecurityPopulationClass(state.Binding.SecurityClass),
 		},
+		RequestDigest: state.Binding.RequestDigest, IndexVersionID: state.Binding.IndexVersionID, AccessPathID: state.Binding.AccessPathID, RankingDigest: state.Binding.RankingDigest, PlanDigest: state.Binding.PlanDigest,
 		SnapshotExpireTime: state.Binding.SnapshotExpireTime,
 	}
 	if err := binding.validate(); err != nil {
@@ -271,6 +301,11 @@ func cloneSearchResults(values []retrievalmodel.SearchResult) []retrievalmodel.S
 	out := make([]retrievalmodel.SearchResult, len(values))
 	for index, value := range values {
 		value.Evidence = append([]retrievalmodel.VectorEvidence(nil), value.Evidence...)
+		if value.LexicalEvidence != nil {
+			copy := *value.LexicalEvidence
+			copy.MatchedLexicalFields = append([]string(nil), value.LexicalEvidence.MatchedLexicalFields...)
+			value.LexicalEvidence = &copy
+		}
 		out[index] = value
 	}
 	return out

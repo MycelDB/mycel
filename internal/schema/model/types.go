@@ -10,6 +10,7 @@ import (
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
+	profilemodel "github.com/myceldb/mycel/internal/search/profile/model"
 )
 
 // SchemaID identifies a domain schema version.
@@ -83,11 +84,14 @@ type DomainCatalog struct {
 	SecurityPopulationVersions  map[indexmodel.SecurityPopulationVersionID]indexmodel.SecurityPopulationVersion
 	IndexOperations             map[indexmodel.OperationID]indexmodel.OperationIntent
 	IndexIdempotency            map[string]indexmodel.IdempotencyRecord
+	SearchProfiles              map[profilemodel.ProfileID]profilemodel.Profile
+	SearchProfileVersions       map[profilemodel.VersionID]profilemodel.Version
+	SearchProfileIdempotency    map[string]profilemodel.IdempotencyRecord
 	Idempotency                 map[string]string
 }
 
 func (c DomainCatalog) Empty() bool {
-	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.BackfillActions) == 0 && len(c.ClaimTombstones) == 0 && len(c.Indexes) == 0 && len(c.IndexVersions) == 0 && len(c.SecurityPopulations) == 0 && len(c.SecurityPopulationVersions) == 0 && len(c.IndexOperations) == 0 && len(c.IndexIdempotency) == 0 && len(c.Idempotency) == 0
+	return len(c.EmbeddingDefinitions) == 0 && len(c.EmbeddingDefinitionVersions) == 0 && len(c.Analyzers) == 0 && len(c.AnalyzerVersions) == 0 && len(c.Usage) == 0 && len(c.ReverseDependencies) == 0 && len(c.AffectedIndexes) == 0 && len(c.AppliedSchemaPlans) == 0 && len(c.BackfillActions) == 0 && len(c.ClaimTombstones) == 0 && len(c.Indexes) == 0 && len(c.IndexVersions) == 0 && len(c.SecurityPopulations) == 0 && len(c.SecurityPopulationVersions) == 0 && len(c.IndexOperations) == 0 && len(c.IndexIdempotency) == 0 && len(c.SearchProfiles) == 0 && len(c.SearchProfileVersions) == 0 && len(c.SearchProfileIdempotency) == 0 && len(c.Idempotency) == 0
 }
 
 func (c DomainCatalog) Normalize() DomainCatalog {
@@ -147,6 +151,15 @@ func (c DomainCatalog) Normalize() DomainCatalog {
 	}
 	if c.IndexIdempotency == nil {
 		c.IndexIdempotency = map[string]indexmodel.IdempotencyRecord{}
+	}
+	if c.SearchProfiles == nil {
+		c.SearchProfiles = map[profilemodel.ProfileID]profilemodel.Profile{}
+	}
+	if c.SearchProfileVersions == nil {
+		c.SearchProfileVersions = map[profilemodel.VersionID]profilemodel.Version{}
+	}
+	if c.SearchProfileIdempotency == nil {
+		c.SearchProfileIdempotency = map[string]profilemodel.IdempotencyRecord{}
 	}
 	if c.Idempotency == nil {
 		c.Idempotency = map[string]string{}

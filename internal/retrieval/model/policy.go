@@ -30,33 +30,42 @@ const (
 )
 
 type CoverageBudget struct {
-	MaximumPendingRevisionSpan      uint64
-	MaximumPendingExactVectors      uint64
-	MaximumFullFallbackPopulation   uint64
-	MaximumAuthoritativeVectorBytes uint64
-	MaximumWorkingMemoryBytes       uint64
-	MaximumWait                     time.Duration
+	MaximumPendingRevisionSpan        uint64
+	MaximumPendingExactVectors        uint64
+	MaximumFullFallbackPopulation     uint64
+	MaximumAuthoritativeVectorBytes   uint64
+	MaximumWorkingMemoryBytes         uint64
+	MaximumWait                       time.Duration
+	MaximumQueryLocalLexicalDocuments uint64
+	MaximumLexicalSourceBytes         uint64
+	MaximumLexicalFallbackDocuments   uint64
 }
 
 func DefaultCoverageBudget() CoverageBudget {
 	return CoverageBudget{
-		MaximumPendingRevisionSpan:      10_000,
-		MaximumPendingExactVectors:      50_000,
-		MaximumFullFallbackPopulation:   100_000,
-		MaximumAuthoritativeVectorBytes: 512 << 20,
-		MaximumWorkingMemoryBytes:       128 << 20,
-		MaximumWait:                     2 * time.Second,
+		MaximumPendingRevisionSpan:        10_000,
+		MaximumPendingExactVectors:        50_000,
+		MaximumFullFallbackPopulation:     100_000,
+		MaximumAuthoritativeVectorBytes:   512 << 20,
+		MaximumWorkingMemoryBytes:         128 << 20,
+		MaximumWait:                       2 * time.Second,
+		MaximumQueryLocalLexicalDocuments: 10_000,
+		MaximumLexicalSourceBytes:         64 << 20,
+		MaximumLexicalFallbackDocuments:   50_000,
 	}
 }
 
 func HardCoverageBudget() CoverageBudget {
 	return CoverageBudget{
-		MaximumPendingRevisionSpan:      100_000,
-		MaximumPendingExactVectors:      200_000,
-		MaximumFullFallbackPopulation:   500_000,
-		MaximumAuthoritativeVectorBytes: 2 << 30,
-		MaximumWorkingMemoryBytes:       512 << 20,
-		MaximumWait:                     30 * time.Second,
+		MaximumPendingRevisionSpan:        100_000,
+		MaximumPendingExactVectors:        200_000,
+		MaximumFullFallbackPopulation:     500_000,
+		MaximumAuthoritativeVectorBytes:   2 << 30,
+		MaximumWorkingMemoryBytes:         512 << 20,
+		MaximumWait:                       30 * time.Second,
+		MaximumQueryLocalLexicalDocuments: 50_000,
+		MaximumLexicalSourceBytes:         256 << 20,
+		MaximumLexicalFallbackDocuments:   200_000,
 	}
 }
 
@@ -99,6 +108,15 @@ func overlayCoverageBudget(base CoverageBudget, override *CoverageBudget) Covera
 	if override.MaximumWait != 0 {
 		base.MaximumWait = override.MaximumWait
 	}
+	if override.MaximumQueryLocalLexicalDocuments != 0 {
+		base.MaximumQueryLocalLexicalDocuments = override.MaximumQueryLocalLexicalDocuments
+	}
+	if override.MaximumLexicalSourceBytes != 0 {
+		base.MaximumLexicalSourceBytes = override.MaximumLexicalSourceBytes
+	}
+	if override.MaximumLexicalFallbackDocuments != 0 {
+		base.MaximumLexicalFallbackDocuments = override.MaximumLexicalFallbackDocuments
+	}
 	return base
 }
 
@@ -113,6 +131,9 @@ func validateCoverageBudget(value, maximum CoverageBudget, source string) error 
 		{"maximum full fallback population", value.MaximumFullFallbackPopulation, maximum.MaximumFullFallbackPopulation},
 		{"maximum authoritative vector bytes", value.MaximumAuthoritativeVectorBytes, maximum.MaximumAuthoritativeVectorBytes},
 		{"maximum working memory bytes", value.MaximumWorkingMemoryBytes, maximum.MaximumWorkingMemoryBytes},
+		{"maximum query-local lexical documents", value.MaximumQueryLocalLexicalDocuments, maximum.MaximumQueryLocalLexicalDocuments},
+		{"maximum lexical source bytes", value.MaximumLexicalSourceBytes, maximum.MaximumLexicalSourceBytes},
+		{"maximum lexical fallback documents", value.MaximumLexicalFallbackDocuments, maximum.MaximumLexicalFallbackDocuments},
 	}
 	for _, check := range checks {
 		if check.value == 0 || check.value > check.maximum {

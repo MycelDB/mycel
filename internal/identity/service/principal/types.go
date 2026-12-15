@@ -33,6 +33,7 @@ const (
 	RoleSpaceEditor         = "space.editor"
 	RoleSpaceViewer         = "space.viewer"
 	RoleAutomationWorker    = "automation.worker"
+	RoleManagedGeneration   = "managed-generation.worker"
 	RoleSemanticMaintenance = "semantic.maintenance"
 	RoleImportWorker        = "import.worker"
 )

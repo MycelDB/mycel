@@ -26,6 +26,7 @@ type MatchStatement struct {
 	// MatchPattern contains the full matched graph pattern, including an
 	// optional relationship pattern and target node.
 	MatchPattern MatchPattern
+	Search       *SearchClause
 	Where        *WhereClause
 	Returns      []ReturnItem
 	ReturnGraph  bool
@@ -36,6 +37,37 @@ type MatchStatement struct {
 }
 
 func (MatchStatement) statement() {}
+
+type SearchKind string
+
+const (
+	SearchLexical SearchKind = "lexical"
+	SearchVector  SearchKind = "vector"
+	SearchProfile SearchKind = "profile"
+)
+
+type SearchInputKind string
+
+const (
+	SearchInputText   SearchInputKind = "text"
+	SearchInputVector SearchInputKind = "vector"
+)
+
+// SearchClause is one direct structural retrieval path. Resource identities are
+// literals; query and TOP inputs retain parameter names without values.
+type SearchClause struct {
+	TargetAlias       string
+	Kind              SearchKind
+	IndexID           string
+	IndexVersionID    string
+	InputKind         SearchInputKind
+	QueryParameter    string
+	TopParameter      string
+	HitAlias          string
+	ProfileID         string
+	ProfileVersionID  string
+	ProfileParameters map[string]string
+}
 
 // MatchCreateStatement represents MATCH ..., ... CREATE relationship.
 type MatchCreateStatement struct {
@@ -222,6 +254,9 @@ const (
 	ReturnVariable  ReturnItemKind = "variable"
 	ReturnProperty  ReturnItemKind = "property"
 	ReturnAggregate ReturnItemKind = "aggregate"
+	ReturnScore     ReturnItemKind = "score"
+	ReturnRank      ReturnItemKind = "rank"
+	ReturnEvidence  ReturnItemKind = "evidence"
 )
 
 // ReturnItem represents one returned variable or property expression.
@@ -236,6 +271,7 @@ type ReturnItem struct {
 	AggregateAlias     string
 	AggregateNamespace string
 	AggregateProperty  string
+	SearchAlias        string
 }
 
 type SortDirection string
@@ -246,10 +282,11 @@ const (
 )
 
 type OrderItem struct {
-	Variable  string
-	Namespace string
-	Property  string
-	Direction SortDirection
+	Variable       string
+	Namespace      string
+	Property       string
+	SearchFunction ReturnItemKind
+	Direction      SortDirection
 }
 
 // MatchPattern represents a GQL graph pattern. The initial edge-capable shape

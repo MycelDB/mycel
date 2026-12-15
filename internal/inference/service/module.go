@@ -33,6 +33,7 @@ type Module struct {
 	budgetApplyMu        sync.Mutex
 	controlMu            sync.RWMutex
 	controlApplyMu       sync.Mutex
+	observabilityMu      sync.Mutex
 	controlPath          string
 	controlState         inferenceControlState
 	budgetPersistenceErr error
@@ -59,10 +60,12 @@ type Module struct {
 	gate                 *quiesce.Gate
 	raftGroups           *consensus.MultiGroup
 	startedAt            time.Time
+	observer             ObservabilityObserver
+	observedTerminals    map[string]struct{}
 }
 
 func NewModule() *Module {
-	return &Module{spaces: map[string]inferencestorage.SpaceManager{}, connectors: defaultConnectors(), secretResolver: EnvelopeSecretResolver{}, gate: quiesce.NewGate(ModuleName), controlState: newInferenceControlState()}
+	return &Module{spaces: map[string]inferencestorage.SpaceManager{}, connectors: defaultConnectors(), secretResolver: EnvelopeSecretResolver{}, gate: quiesce.NewGate(ModuleName), controlState: newInferenceControlState(), observedTerminals: map[string]struct{}{}}
 }
 
 func (m *Module) Name() string { return ModuleName }
@@ -78,6 +81,12 @@ func (m *Module) SetEmbeddingTypeResolver(resolver EmbeddingTypeResolver) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.embeddingTypes = resolver
+}
+
+func (m *Module) SetObservabilityObserver(observer ObservabilityObserver) {
+	m.observabilityMu.Lock()
+	defer m.observabilityMu.Unlock()
+	m.observer = observer
 }
 
 func (m *Module) embeddingTypeResolver() EmbeddingTypeResolver {

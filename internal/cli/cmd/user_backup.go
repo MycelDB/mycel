@@ -77,7 +77,7 @@ func NewAdminUserBackupExportCommand(a *app.App) *cobra.Command {
 				}
 				dataPath := fmt.Sprintf("domains/%s/%s.json", sp.GetSpaceId(), domain.GetDomainId())
 				entries = append(entries, archive.Entry{Path: dataPath, Data: data, ContentType: "application/json"})
-				domainEntry := archive.Domain{SourceDomainID: domain.GetDomainId(), Key: domain.GetKey(), Name: domain.GetName(), Description: domain.GetDescription(), Default: domain.GetDefault(), System: domain.GetSystem(), DiscoveryMode: domain.GetDiscoveryMode().String(), SearchMode: domain.GetSearchMode().String(), SemanticMode: domain.GetSemanticMode().String(), ReadOnly: domain.GetReadOnly(), DataPath: dataPath}
+				domainEntry := archive.Domain{SourceDomainID: domain.GetDomainId(), Key: domain.GetKey(), Name: domain.GetName(), Description: domain.GetDescription(), Default: domain.GetDefault(), System: domain.GetSystem(), DiscoveryMode: domain.GetDiscoveryMode().String(), SearchMode: domain.GetSearchMode().String(), ReadOnly: domain.GetReadOnly(), DataPath: dataPath}
 				if schema, err := clientv1.NewSchemaServiceClient(conn).GetDomainSchema(userCtx, &clientv1.GetDomainSchemaRequest{DomainId: domain.GetDomainId()}); err == nil && strings.TrimSpace(schema.GetGwl()) != "" {
 					schemaPath := fmt.Sprintf("schemas/%s/%s.gwl", sp.GetSpaceId(), domain.GetDomainId())
 					entries = append(entries, archive.Entry{Path: schemaPath, Data: []byte(schema.GetGwl()), ContentType: "text/plain"})
@@ -122,6 +122,9 @@ func NewAdminUserBackupValidateCommand(a *app.App) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if err := validateRemovedDomainSemanticModes(backup); err != nil {
+			return err
+		}
 		return a.Print(backup.Manifest, fmt.Sprintf("principal backup valid: %s (%d spaces, %d files)\n", backup.Manifest.SubjectUser.Username, len(backup.Manifest.Spaces), len(backup.Manifest.Files)))
 	}}
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "input archive path")
@@ -136,6 +139,9 @@ func NewAdminUserBackupImportCommand(a *app.App) *cobra.Command {
 	cmd := &cobra.Command{Use: "import", Short: "Plan or restore a principal backup into a target principal", RunE: func(cmd *cobra.Command, args []string) error {
 		backup, err := readUserBackupArchive(filePath, compression)
 		if err != nil {
+			return err
+		}
+		if err := validateRemovedDomainSemanticModes(backup); err != nil {
 			return err
 		}
 		if mode != "append" && mode != "upsert" {
@@ -196,6 +202,21 @@ func NewAdminUserBackupImportCommand(a *app.App) *cobra.Command {
 	cmd.Flags().StringVar(&mode, "domain-import-mode", "append", "domain import mode: append or upsert")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd
+}
+
+func validateRemovedDomainSemanticModes(backup *archive.Archive) error {
+	if backup == nil {
+		return fmt.Errorf("principal backup archive is required")
+	}
+	for _, space := range backup.Manifest.Spaces {
+		for _, domain := range space.Domains {
+			mode := strings.TrimSpace(domain.SemanticMode)
+			if mode != "" && mode != "DOMAIN_SEMANTIC_MODE_NORMAL" && mode != "normal" {
+				return fmt.Errorf("restore archive domain %q contains removed semantic mode %q; recreate equivalent embedding definitions, indexes, and search profiles before restore", domain.Key, domain.SemanticMode)
+			}
+		}
+	}
+	return nil
 }
 
 func readUserBackupArchive(filePath, compression string) (*archive.Archive, error) {
@@ -449,7 +470,7 @@ func executeUserBackupImport(ctx context.Context, conn grpc.ClientConnInterface,
 					return result, err
 				}
 			} else {
-				createdDomain, err := domainClient.CreateDomain(userCtx, &clientv1.CreateDomainRequest{SpaceId: targetSpaceID, Key: sourceDomain.Key, Name: sourceDomain.Name, Description: sourceDomain.Description, DiscoveryMode: parseDiscoveryMode(sourceDomain.DiscoveryMode), SearchMode: parseSearchMode(sourceDomain.SearchMode), SemanticMode: parseSemanticMode(sourceDomain.SemanticMode), ReadOnly: false})
+				createdDomain, err := domainClient.CreateDomain(userCtx, &clientv1.CreateDomainRequest{SpaceId: targetSpaceID, Key: sourceDomain.Key, Name: sourceDomain.Name, Description: sourceDomain.Description, DiscoveryMode: parseDiscoveryMode(sourceDomain.DiscoveryMode), SearchMode: parseSearchMode(sourceDomain.SearchMode), ReadOnly: false})
 				if err != nil {
 					return result, fmt.Errorf("create target domain %s/%s: %w", sourceSpace.Name, sourceDomain.Name, err)
 				}
@@ -521,9 +542,8 @@ func updateRestoredDomainMetadata(ctx context.Context, client clientv1.DomainSer
 		d.SearchMode = parseSearchMode(source.SearchMode)
 		paths = append(paths, "search_mode")
 	}
-	if source.SemanticMode != "" {
-		d.SemanticMode = parseSemanticMode(source.SemanticMode)
-		paths = append(paths, "semantic_mode")
+	if mode := strings.TrimSpace(source.SemanticMode); mode != "" && mode != "DOMAIN_SEMANTIC_MODE_NORMAL" && mode != "normal" {
+		return fmt.Errorf("restore archive contains removed domain semantic mode %q; recreate equivalent embedding definitions, indexes, and search profiles before restore", source.SemanticMode)
 	}
 	if includeReadOnly && source.ReadOnly {
 		d.ReadOnly = true
@@ -622,16 +642,5 @@ func parseSearchMode(raw string) clientv1.DomainSearchMode {
 		return clientv1.DomainSearchMode_DOMAIN_SEARCH_MODE_DISABLED
 	default:
 		return clientv1.DomainSearchMode_DOMAIN_SEARCH_MODE_NORMAL
-	}
-}
-
-func parseSemanticMode(raw string) clientv1.DomainSemanticMode {
-	switch raw {
-	case clientv1.DomainSemanticMode_DOMAIN_SEMANTIC_MODE_EXPLICIT_ONLY.String(), "explicit-only", "explicit_only":
-		return clientv1.DomainSemanticMode_DOMAIN_SEMANTIC_MODE_EXPLICIT_ONLY
-	case clientv1.DomainSemanticMode_DOMAIN_SEMANTIC_MODE_DISABLED.String(), "disabled":
-		return clientv1.DomainSemanticMode_DOMAIN_SEMANTIC_MODE_DISABLED
-	default:
-		return clientv1.DomainSemanticMode_DOMAIN_SEMANTIC_MODE_NORMAL
 	}
 }

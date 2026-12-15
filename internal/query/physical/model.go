@@ -20,6 +20,9 @@ const (
 	FamilyIndexedAdjacency Family = "indexed_adjacency"
 	FamilyIndexedEquality  Family = "indexed_equality"
 	FamilySemantic         Family = "semantic_vector"
+	FamilyLexicalRetrieval Family = "lexical_retrieval"
+	FamilyVectorRetrieval  Family = "vector_retrieval"
+	FamilyProfileRetrieval Family = "profile_retrieval"
 	FamilyIndexedPredicate Family = "indexed_predicate"
 	FamilyIndexedOrder     Family = "indexed_order"
 	FamilyIndexedSubtree   Family = "indexed_subtree"
@@ -39,6 +42,7 @@ const (
 	OperatorOrderedIndex       OperatorKind = "ordered_node_property_index_scan"
 	OperatorCompoundIndex      OperatorKind = "compound_ordered_index_scan"
 	OperatorSemanticCandidates OperatorKind = "semantic_candidate_scan"
+	OperatorLexicalAccess      OperatorKind = "lexical_access"
 	OperatorResolveEmbeddings  OperatorKind = "resolve_embeddings"
 	OperatorVectorExactSearch  OperatorKind = "vector_exact_search"
 	OperatorVectorDeltaSearch  OperatorKind = "vector_delta_search"
@@ -47,6 +51,7 @@ const (
 	OperatorCandidateUnion     OperatorKind = "candidate_union"
 	OperatorEntityAggregate    OperatorKind = "entity_aggregate"
 	OperatorRetrievalTopK      OperatorKind = "retrieval_top_k"
+	OperatorProfileAccess      OperatorKind = "profile_access"
 	OperatorSubtree            OperatorKind = "bounded_subtree_scan"
 	OperatorNodeScan           OperatorKind = "node_scan"
 	OperatorCollectTraversal   OperatorKind = "bounded_collect_traversal"
@@ -85,6 +90,9 @@ const (
 	AccessOrderedProperty  AccessKind = "ordered_property_index"
 	AccessCompoundProperty AccessKind = "compound_ordered_property_indexes"
 	AccessSemantic         AccessKind = "semantic_candidates"
+	AccessLexicalRetrieval AccessKind = "lexical_retrieval"
+	AccessVectorRetrieval  AccessKind = "vector_retrieval"
+	AccessProfileRetrieval AccessKind = "profile_retrieval"
 	AccessAdjacency        AccessKind = "adjacency_index"
 	AccessNodeScan         AccessKind = "node_scan"
 	AccessFullGraph        AccessKind = "full_graph"
@@ -121,6 +129,27 @@ type SemanticAccess struct {
 	MinScore            float64 `json:"min_score,omitempty"`
 }
 
+type RetrievalAccess struct {
+	TargetAlias                   string                              `json:"target_alias"`
+	Kind                          querylogical.SearchKind             `json:"kind"`
+	IndexID                       string                              `json:"index_id"`
+	IndexVersionID                string                              `json:"index_version_id,omitempty"`
+	IndexStructuralFingerprint    string                              `json:"index_structural_fingerprint,omitempty"`
+	SecurityPopulationVersionID   string                              `json:"security_population_version_id,omitempty"`
+	MembershipPolicyFingerprint   string                              `json:"membership_policy_fingerprint,omitempty"`
+	InputKind                     querylogical.SearchInputKind        `json:"input_kind"`
+	QueryParameter                string                              `json:"query_parameter"`
+	TopParameter                  string                              `json:"top_parameter,omitempty"`
+	HitAlias                      string                              `json:"hit_alias"`
+	ProfileID                     string                              `json:"profile_id,omitempty"`
+	ProfileVersionID              string                              `json:"profile_version_id,omitempty"`
+	ProfileStructuralFingerprint  string                              `json:"profile_structural_fingerprint,omitempty"`
+	ProfileParameters             map[string]string                   `json:"profile_parameters,omitempty"`
+	ProfileDependencyFingerprints []string                            `json:"profile_dependency_fingerprints,omitempty"`
+	ProfileExecutionLimits        querylogical.ProfileExecutionLimits `json:"profile_execution_limits,omitempty"`
+	ProfilePlanOperators          []querylogical.ProfilePlanOperator  `json:"profile_plan_operators,omitempty"`
+}
+
 type TraversalStep struct {
 	EdgeAlias    string                 `json:"edge_alias,omitempty"`
 	Labels       []string               `json:"labels"`
@@ -146,6 +175,7 @@ type AccessPath struct {
 	Low         *Bound                 `json:"low,omitempty"`
 	High        *Bound                 `json:"high,omitempty"`
 	Semantic    *SemanticAccess        `json:"semantic,omitempty"`
+	Retrieval   *RetrievalAccess       `json:"retrieval,omitempty"`
 }
 
 // IndexUse describes one concrete or built-in index identity.
@@ -176,6 +206,8 @@ type CursorStrategy struct {
 
 // ResourceLimits bound future physical execution independently of page size.
 type ResourceLimits struct {
+	MaxRetrievalPaths           int64 `json:"max_retrieval_paths,omitempty"`
+	MaxTermExpansions           int64 `json:"max_term_expansions,omitempty"`
 	MaxCandidates               int64 `json:"max_candidates,omitempty"`
 	MaxIndexEntries             int64 `json:"max_index_entries,omitempty"`
 	MaxStartNodes               int64 `json:"max_start_nodes,omitempty"`
@@ -189,6 +221,8 @@ type ResourceLimits struct {
 	MaxVectorsScored            int64 `json:"max_vectors_scored,omitempty"`
 	MaxAuthoritativeVectorBytes int64 `json:"max_authoritative_vector_bytes,omitempty"`
 	MaxTraversalDepth           int   `json:"max_traversal_depth,omitempty"`
+	MaxParallelWorkers          int   `json:"max_parallel_workers,omitempty"`
+	MaxExecutionMillis          int64 `json:"max_execution_millis,omitempty"`
 }
 
 // Plan is the stable side-effect-free output of QRX4 planning.
@@ -215,6 +249,7 @@ type Capabilities struct {
 	Traversals         bool
 	Indexes            bool
 	SemanticCandidates bool
+	Retrievals         bool
 	Mutations          bool
 }
 
