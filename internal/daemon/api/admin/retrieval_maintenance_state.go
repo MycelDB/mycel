@@ -1,9 +1,12 @@
 package admin
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,10 +74,16 @@ func (s *retrievalMaintenanceFileStateStore) Load() (retrievalMaintenanceStateSn
 		return retrievalMaintenanceStateSnapshot{}, fmt.Errorf("%w: read state", errRetrievalMaintenanceState)
 	}
 	var value retrievalMaintenanceFileState
-	if err := json.Unmarshal(raw, &value); err != nil || value.Version != 1 {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil || value.Version != 1 {
 		return retrievalMaintenanceStateSnapshot{}, fmt.Errorf("%w: decode state", errRetrievalMaintenanceState)
 	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return retrievalMaintenanceStateSnapshot{}, fmt.Errorf("%w: trailing state content", errRetrievalMaintenanceState)
+	}
 	out := retrievalMaintenanceStateSnapshot{Operations: make([]retrievalMaintenanceStateRecord, 0, len(value.Operations))}
+	seen := make(map[string]struct{}, len(value.Operations))
 	for _, record := range value.Operations {
 		operation := &commonv1.LongRunningOperation{}
 		if err := proto.Unmarshal(record.Operation, operation); err != nil {
@@ -86,17 +95,31 @@ func (s *retrievalMaintenanceFileStateStore) Load() (retrievalMaintenanceStateSn
 				return retrievalMaintenanceStateSnapshot{}, fmt.Errorf("%w: decode target", errRetrievalMaintenanceState)
 			}
 		}
-		kind := adminv1.RetrievalMaintenanceKind(record.Kind)
-		if strings.TrimSpace(operation.GetOperationId()) == "" || operation.GetScope() == nil || strings.TrimSpace(operation.GetScope().GetSpaceId()) == "" || strings.TrimSpace(operation.GetScope().GetDomainId()) == "" || kind == adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_UNSPECIFIED || record.Sequence == 0 {
-			return retrievalMaintenanceStateSnapshot{}, fmt.Errorf("%w: invalid operation", errRetrievalMaintenanceState)
+		value := retrievalMaintenanceStateRecord{Operation: operation, Digest: record.Digest, Kind: adminv1.RetrievalMaintenanceKind(record.Kind), Target: target, Sequence: record.Sequence}
+		if err := validateRetrievalMaintenanceStateRecord(value); err != nil {
+			return retrievalMaintenanceStateSnapshot{}, err
 		}
-		out.Operations = append(out.Operations, retrievalMaintenanceStateRecord{Operation: operation, Digest: record.Digest, Kind: kind, Target: target, Sequence: record.Sequence})
+		if _, duplicate := seen[operation.GetOperationId()]; duplicate {
+			return retrievalMaintenanceStateSnapshot{}, fmt.Errorf("%w: duplicate operation", errRetrievalMaintenanceState)
+		}
+		seen[operation.GetOperationId()] = struct{}{}
+		out.Operations = append(out.Operations, value)
 	}
 	return out, nil
 }
 
 func (s *retrievalMaintenanceFileStateStore) Save(snapshot retrievalMaintenanceStateSnapshot) error {
 	records := append([]retrievalMaintenanceStateRecord(nil), snapshot.Operations...)
+	seen := make(map[string]struct{}, len(records))
+	for _, record := range records {
+		if err := validateRetrievalMaintenanceStateRecord(record); err != nil {
+			return err
+		}
+		if _, duplicate := seen[record.Operation.GetOperationId()]; duplicate {
+			return fmt.Errorf("%w: duplicate operation", errRetrievalMaintenanceState)
+		}
+		seen[record.Operation.GetOperationId()] = struct{}{}
+	}
 	sort.Slice(records, func(i, j int) bool {
 		return records[i].Operation.GetOperationId() < records[j].Operation.GetOperationId()
 	})
@@ -142,6 +165,57 @@ func (s *retrievalMaintenanceFileStateStore) Save(snapshot retrievalMaintenanceS
 	}
 	if err := os.Rename(temporaryPath, s.path); err != nil {
 		return fmt.Errorf("%w: publish state", errRetrievalMaintenanceState)
+	}
+	return nil
+}
+
+func validateRetrievalMaintenanceStateRecord(record retrievalMaintenanceStateRecord) error {
+	operation := record.Operation
+	if operation == nil || len(operation.ProtoReflect().GetUnknown()) != 0 || record.Target != nil && len(record.Target.ProtoReflect().GetUnknown()) != 0 {
+		return fmt.Errorf("%w: invalid operation encoding", errRetrievalMaintenanceState)
+	}
+	operationID := operation.GetOperationId()
+	scope := operation.GetScope()
+	if operationID == "" || operationID != strings.TrimSpace(operationID) || scope == nil || scope.GetSpaceId() == "" || scope.GetSpaceId() != strings.TrimSpace(scope.GetSpaceId()) || scope.GetDomainId() == "" || scope.GetDomainId() != strings.TrimSpace(scope.GetDomainId()) || operation.GetTarget() == nil || record.Sequence == 0 {
+		return fmt.Errorf("%w: invalid operation identity", errRetrievalMaintenanceState)
+	}
+	switch record.Kind {
+	case adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_REBUILD,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_COMPACTION,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_VECTOR_COMPACTION,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_EMBEDDING_BACKFILL,
+		adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION:
+	default:
+		return fmt.Errorf("%w: unsupported operation kind", errRetrievalMaintenanceState)
+	}
+	if operation.GetOperationType() != record.Kind.String() || !proto.Equal(operation.GetTarget(), maintenanceTargetToOperationTarget(record.Target)) {
+		return fmt.Errorf("%w: operation target binding mismatch", errRetrievalMaintenanceState)
+	}
+	if len(record.Digest) != 64 || record.Digest != strings.ToLower(record.Digest) {
+		return fmt.Errorf("%w: invalid operation digest", errRetrievalMaintenanceState)
+	}
+	if _, err := hex.DecodeString(record.Digest); err != nil || record.Digest != retrievalMaintenanceOperationDigest(scope.GetSpaceId(), scope.GetDomainId(), record.Kind, record.Target) {
+		return fmt.Errorf("%w: operation digest mismatch", errRetrievalMaintenanceState)
+	}
+	if operation.GetCreateTime() == nil || operation.GetCreateTime().CheckValid() != nil || operation.GetUpdateTime() == nil || operation.GetUpdateTime().CheckValid() != nil || operation.GetUpdateTime().AsTime().Before(operation.GetCreateTime().AsTime()) {
+		return fmt.Errorf("%w: invalid operation timestamps", errRetrievalMaintenanceState)
+	}
+	switch operation.GetState() {
+	case commonv1.OperationState_OPERATION_STATE_PENDING, commonv1.OperationState_OPERATION_STATE_RUNNING:
+		if !operation.GetCancellable() || operation.GetTerminalError() != nil {
+			return fmt.Errorf("%w: invalid active operation state", errRetrievalMaintenanceState)
+		}
+	case commonv1.OperationState_OPERATION_STATE_SUCCEEDED, commonv1.OperationState_OPERATION_STATE_CANCELLED:
+		if operation.GetCancellable() || operation.GetTerminalError() != nil {
+			return fmt.Errorf("%w: invalid terminal operation state", errRetrievalMaintenanceState)
+		}
+	case commonv1.OperationState_OPERATION_STATE_FAILED:
+		if operation.GetCancellable() || operation.GetTerminalError() == nil || strings.TrimSpace(operation.GetTerminalError().GetReason()) == "" {
+			return fmt.Errorf("%w: invalid failed operation state", errRetrievalMaintenanceState)
+		}
+	default:
+		return fmt.Errorf("%w: unsupported operation state", errRetrievalMaintenanceState)
 	}
 	return nil
 }

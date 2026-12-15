@@ -30,6 +30,16 @@
       "id": "reference-workload-contracts",
       "status": "implemented-source-contract",
       "evidence": "retrieval_reference_v1.json exact, lexical, weighted-RRF, graph-assisted and mixed cases plus the Lab phase13 retrieval workload schema with deterministic mutation, continuation, invalid-token, security-churn and cold/warm dimensions"
+    },
+    {
+      "id": "sdk-continuation-error-interoperability",
+      "status": "implemented-source-contract",
+      "evidence": "API-canonical binary fixture plus byte-identical Go/Rust tests for opaque continuation preservation, first-page input omission, typed structured errors and string-safe uint64 evidence"
+    },
+    {
+      "id": "maintenance-state-integrity",
+      "status": "implemented-source-contract",
+      "evidence": "strict unknown-field rejection, digest and target rebinding, duplicate rejection, lifecycle validation, atomic persistence and restart terminalization tests"
     }
   ],
   "open": [
@@ -42,7 +52,7 @@
     {
       "id": "maintenance-failover-integrity",
       "status": "open",
-      "required": ["restart terminalization matrices", "leader-change ownership fencing", "authoritative-vector integrity validation", "derived generation quarantine and rebuild evidence"],
+      "required": ["multi-kind restart terminalization matrices", "leader-change ownership fencing", "authoritative-vector integrity validation", "derived generation quarantine and rebuild evidence"],
       "boundary": "authoritative state must not be silently repaired or deleted"
     },
     {
@@ -59,8 +69,8 @@
     },
     {
       "id": "sdk-interoperability",
-      "status": "open",
-      "required": ["Go to Rust continuation compatibility", "Rust to Go continuation compatibility", "structured error parity", "maintenance and storage evidence parity"],
+      "status": "open-partial",
+      "required": ["maintenance and storage evidence parity"],
       "boundary": "SDKs must not synthesize daemon evidence"
     },
     {

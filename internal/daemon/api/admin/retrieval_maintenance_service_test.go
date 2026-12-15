@@ -229,7 +229,9 @@ func TestRetrievalMaintenanceRestartRetainsFailureAndRetryOwner(t *testing.T) {
 		CreateTime:    timestamppb.New(now),
 		UpdateTime:    timestamppb.New(now),
 	}
-	if err := store.Save(retrievalMaintenanceStateSnapshot{Operations: []retrievalMaintenanceStateRecord{{Operation: operation, Digest: "digest-1", Kind: adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, Target: &adminv1.RetrievalMaintenanceTarget{EmbeddingDefinitionVersionId: "definition-1"}, Sequence: 4}}}); err != nil {
+	target := &adminv1.RetrievalMaintenanceTarget{EmbeddingDefinitionVersionId: "definition-1"}
+	digest := retrievalMaintenanceOperationDigest("space-1", "domain-1", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, target)
+	if err := store.Save(retrievalMaintenanceStateSnapshot{Operations: []retrievalMaintenanceStateRecord{{Operation: operation, Digest: digest, Kind: adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, Target: target, Sequence: 4}}}); err != nil {
 		t.Fatal(err)
 	}
 	option := func(options *retrievalMaintenanceServiceOptions) { options.stateStore = store }

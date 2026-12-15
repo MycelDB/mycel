@@ -583,14 +583,7 @@ func (s *AdminRetrievalMaintenanceService) start(ctx context.Context, scope inde
 	if run == nil {
 		return nil, structured.Error(codes.FailedPrecondition, "RETRIEVAL_MAINTENANCE_UNSUPPORTED", "maintenance operation owner is unavailable", commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, nil)
 	}
-	material := struct {
-		Scope  indexservice.Scope
-		Kind   adminv1.RetrievalMaintenanceKind
-		Target *adminv1.RetrievalMaintenanceTarget
-	}{scope, kind, target}
-	raw, _ := json.Marshal(material)
-	digestBytes := sha256.Sum256(raw)
-	digest := hex.EncodeToString(digestBytes[:])
+	digest := retrievalMaintenanceOperationDigest(scope.SpaceID, scope.DomainID, kind, target)
 	id := uuid.NewSHA1(retrievalMaintenanceNamespace, []byte(strings.Join([]string{principalID, scope.SpaceID, scope.DomainID, idempotencyKey}, "\x00"))).String()
 	s.mu.Lock()
 	if existing := s.operations[id]; existing != nil {
@@ -868,6 +861,17 @@ func (s *AdminRetrievalMaintenanceService) pageOffset(token string, scope indexs
 		return 0, status.Error(codes.InvalidArgument, "page_token is invalid")
 	}
 	return value.Offset, nil
+}
+
+func retrievalMaintenanceOperationDigest(spaceID, domainID string, kind adminv1.RetrievalMaintenanceKind, target *adminv1.RetrievalMaintenanceTarget) string {
+	material := struct {
+		Scope  indexservice.Scope
+		Kind   adminv1.RetrievalMaintenanceKind
+		Target *adminv1.RetrievalMaintenanceTarget
+	}{indexservice.Scope{SpaceID: strings.TrimSpace(spaceID), DomainID: strings.TrimSpace(domainID)}, kind, cloneMaintenanceTarget(target)}
+	raw, _ := json.Marshal(material)
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 func maintenanceDigest(value any) string {
