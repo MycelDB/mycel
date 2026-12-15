@@ -45,22 +45,21 @@
       "id": "maintenance-failover-integrity",
       "status": "implemented-source-contract",
       "evidence": "all executable maintenance kinds fail closed as DAEMON_RESTARTED after restart; index and semantic publication are leader/term fenced; corrupt derived generations are quarantined and rebuilt while predecessors remain serving; authoritative vector mappings are checksum-validated and rebound to the graph revision through read-only maintenance validation and storage inspection"
-    }
-  ],
-  "open": [
+    },
     {
       "id": "backup-manifest-hardening",
-      "status": "open-partial",
-      "required": ["authoritative vector pool identity", "embedding-set publication evidence", "rebuildable generation provenance", "restore fence validation"],
-      "evidence": "production backup-set and COMPLETE documents reject unknown fields and trailing JSON content",
-      "boundary": "no destructive restore, retained-volume mutation or reset is authorized"
+      "status": "implemented-source-contract",
+      "evidence": "node backup manifests bind checksummed authoritative vector-pool identities, published/superseded embedding-set digests, and rebuildable projection-generation provenance; production backup-set node artifacts carry the retrieval-evidence checksum; restore revalidates node evidence and preserved-identity fencing is bound to the source cluster, backup completion time, opaque fence token and non-empty unique endpoints; production backup-set and COMPLETE documents reject unknown fields and trailing JSON content",
+      "boundary": "no destructive restore, retained-volume mutation or reset was executed"
     },
     {
       "id": "reference-workload-execution",
-      "status": "open",
-      "required": ["execute deterministic exact, lexical, weighted-RRF, graph-assisted and mixed workloads against a disposable daemon", "capture cross-protocol expected IDs, scores and tie-breaking", "run mutation, continuation, invalid-token, security-churn and cold/warm matrices"],
-      "boundary": "source contracts make correctness-only claims; existing historical semantic reports cannot be relabeled as replacement evidence"
-    },
+      "status": "implemented-disposable-daemon-contract",
+      "evidence": "a disposable in-process gRPC daemon runs the production RetrievalService and QueryService adapters for exact vector, lexical, weighted-RRF hybrid, graph-assisted and mixed workloads; Retrieval RPC and GQL IDs, scores, ranks and tie-breaking match the pinned reference under cold/warm repetitions; every workload executes opaque continuation paging; tampered, expired/unavailable, cross-scope and cross-query tokens fail closed; authorization-revision churn fails closed; insert, update and delete phases are committed and the post-mutation result is revalidated under the race detector",
+      "boundary": "fixture-backed index boundaries make correctness-only claims and do not establish latency, throughput, capacity, destructive, live-cluster or ANN evidence"
+    }
+  ],
+  "open": [
     {
       "id": "console-live-contract",
       "status": "open-approval-bound",

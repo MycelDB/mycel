@@ -11,18 +11,19 @@ import (
 
 func TestCreateLocalBackupArchiveForwardsToProvider(t *testing.T) {
 	provider := &captureClusterBackupProvider{result: CreateLocalBackupArchiveResult{
-		ClusterID:      "cluster-a",
-		PodName:        "myceld-0",
-		NodeID:         "node-a",
-		RaftNodeID:     1,
-		Ordinal:        0,
-		ArchiveName:    "archive.tar.zst",
-		ArchiveURI:     "file:///backups/archive.tar.zst",
-		ManifestName:   "archive.manifest.json",
-		ManifestURI:    "file:///backups/archive.manifest.json",
-		SizeBytes:      123,
-		ChecksumSHA256: "abc",
-		AppliedIndexes: map[string]uint64{"system": 7},
+		ClusterID:               "cluster-a",
+		PodName:                 "myceld-0",
+		NodeID:                  "node-a",
+		RaftNodeID:              1,
+		Ordinal:                 0,
+		ArchiveName:             "archive.tar.zst",
+		ArchiveURI:              "file:///backups/archive.tar.zst",
+		ManifestName:            "archive.manifest.json",
+		ManifestURI:             "file:///backups/archive.manifest.json",
+		SizeBytes:               123,
+		ChecksumSHA256:          "abc",
+		RetrievalEvidenceSHA256: "def",
+		AppliedIndexes:          map[string]uint64{"system": 7},
 	}}
 	svc := NewService(model.NodeIdentity{Version: model.NodeIdentityVersion, NodeID: "node-a", ClusterID: "cluster-a", ClusterAdmitted: true}, model.NodeStateClustered, nil).WithClusterBackupProvider(provider)
 	res, err := svc.CreateLocalBackupArchive(context.Background(), &clusterpb.CreateLocalBackupArchiveRequest{
@@ -46,7 +47,7 @@ func TestCreateLocalBackupArchiveForwardsToProvider(t *testing.T) {
 	if provider.input.BackupSetID != "backup-set-1" || provider.input.Barriers[0].Index != 7 {
 		t.Fatalf("provider input=%#v", provider.input)
 	}
-	if res.GetArchiveUri() != provider.result.ArchiveURI || res.GetAppliedIndexes()["system"] != 7 {
+	if res.GetArchiveUri() != provider.result.ArchiveURI || res.GetAppliedIndexes()["system"] != 7 || res.GetRetrievalEvidenceSha256() != "def" {
 		t.Fatalf("response=%#v", res)
 	}
 }

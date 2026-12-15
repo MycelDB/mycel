@@ -21,6 +21,10 @@ type EmbeddingVectorIntegrityResult struct {
 func (s *LocalStore) ValidateEmbeddingVectors(ctx context.Context) (EmbeddingVectorIntegrityResult, error) {
 	s.vectorMaintenanceMu.Lock()
 	defer s.vectorMaintenanceMu.Unlock()
+	return s.validateEmbeddingVectors(ctx)
+}
+
+func (s *LocalStore) validateEmbeddingVectors(ctx context.Context) (EmbeddingVectorIntegrityResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EmbeddingVectorIntegrityResult{}, err
 	}

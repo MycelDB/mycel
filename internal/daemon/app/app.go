@@ -14,6 +14,7 @@ import (
 	activitymodel "github.com/myceldb/mycel/internal/activity/model"
 	activityservice "github.com/myceldb/mycel/internal/activity/service"
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
+	backupcore "github.com/myceldb/mycel/internal/backup"
 	backupservice "github.com/myceldb/mycel/internal/backup/service"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
@@ -551,6 +552,21 @@ func Initialize(ctx context.Context, cfg config.Config) (*daemonruntime.Runtime,
 		backupService.WithClusterRestorePVCHelper(helper)
 		logger.Info("Kubernetes PVC restore helper enabled", "namespace", cfg.Backup.KubernetesRestoreHelperNamespace, "service_account", cfg.Backup.KubernetesRestoreHelperServiceAccount)
 	}
+	backupService.WithRetrievalEvidenceProvider(func(ctx context.Context) ([]backupcore.RetrievalVectorPoolEvidence, error) {
+		graphEvidence, err := graphService.BackupEmbeddingEvidence(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]backupcore.RetrievalVectorPoolEvidence, 0, len(graphEvidence))
+		for _, pool := range graphEvidence {
+			mapped := backupcore.RetrievalVectorPoolEvidence{SpaceID: pool.SpaceID, DomainID: pool.DomainID, Revision: pool.Revision, PoolIdentitySHA256: pool.PoolIdentitySHA256, MappingCount: pool.MappingCount, ReferencedSegments: pool.ReferencedSegments, PublishedSets: make([]backupcore.EmbeddingSetPublicationEvidence, 0, len(pool.PublishedSets))}
+			for _, set := range pool.PublishedSets {
+				mapped.PublishedSets = append(mapped.PublishedSets, backupcore.EmbeddingSetPublicationEvidence{SetID: set.SetID, DefinitionVersionID: set.DefinitionVersionID, Generation: set.Generation, State: set.State, SetDigestSHA256: set.SetDigestSHA256, Revision: set.Revision})
+			}
+			out = append(out, mapped)
+		}
+		return out, nil
+	})
 	if rt.ProjectionRegistries != nil {
 		backupService.WithProjectionRegistryManager(rt.ProjectionRegistries)
 		backupService.WithProjectionArtifactProvider(func(ctx context.Context) ([]projection.ArtifactManifest, error) {

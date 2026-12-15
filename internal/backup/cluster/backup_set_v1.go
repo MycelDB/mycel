@@ -326,6 +326,7 @@ type BackupSetNodeArtifact struct {
 	ManifestURI             string                  `json:"manifest_uri"`
 	InventoryURI            string                  `json:"inventory_uri"`
 	InventoryChecksumSHA256 string                  `json:"inventory_checksum_sha256"`
+	RetrievalEvidenceSHA256 string                  `json:"retrieval_evidence_sha256,omitempty"`
 	SizeBytes               string                  `json:"size_bytes"`
 	ChecksumSHA256          string                  `json:"checksum_sha256"`
 	CaptureSource           json.RawMessage         `json:"capture_source"`
@@ -1048,6 +1049,9 @@ func (r *BackupSetValidationReport) validateArtifacts(m BackupSetManifestV1, opt
 		}
 		if !validSHA256(node.InventoryChecksumSHA256) {
 			r.addError("inventory_checksum_invalid", "inventory_checksum_sha256 must be lowercase hex SHA-256", false, path+".inventory_checksum_sha256")
+		}
+		if node.RetrievalEvidenceSHA256 != "" && !validSHA256(node.RetrievalEvidenceSHA256) {
+			r.addError("retrieval_evidence_checksum_invalid", "retrieval_evidence_sha256 must be lowercase hex SHA-256", false, path+".retrieval_evidence_sha256")
 		}
 		if len(node.AppliedIndexes) == 0 {
 			if !backupSetManifestIsStandalone(m) {

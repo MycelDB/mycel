@@ -559,6 +559,13 @@ func TestEmbeddingPublicationSwitchesCurrentSetAtomically(t *testing.T) {
 	if firstAfter.State != embeddingmodel.SetStateSuperseded || secondAfter.State != embeddingmodel.SetStatePublished || firstAfter.Revision != info.NextRevision || secondAfter.Revision != info.NextRevision {
 		t.Fatalf("first=%+v second=%+v", firstAfter, secondAfter)
 	}
+	evidence, err := store.BackupEmbeddingEvidence(ctx, spaceID, domainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.Revision != info.NextRevision || evidence.MappingCount != 2 || evidence.PoolIdentitySHA256 == "" || len(evidence.PublishedSets) != 2 || evidence.PublishedSets[0].SetDigestSHA256 == "" || evidence.PublishedSets[1].SetDigestSHA256 == "" {
+		t.Fatalf("backup evidence=%+v", evidence)
+	}
 }
 
 func TestEmbeddingPublicationRejectsStaleBaseWithoutRevision(t *testing.T) {
