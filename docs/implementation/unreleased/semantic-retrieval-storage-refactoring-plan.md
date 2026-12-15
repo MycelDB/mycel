@@ -10,10 +10,13 @@ only production-vetted vector path, HNSW remains explicit experimental opt-in,
 and Vamana plus IVF variants remain qualification-only. Further ANN work
 requires a new architecture review.
 
-Phase 12 is the active implementation phase on the coordinated
-`refactor_retrieval_phase12` branches. Phase 13 remains planned. Phase 11's
-ambiguous archive, authoritative reset and destructive operational-cutover
-boundaries remain closed during Phase 12 unless separately approved.
+Phase 12 is complete and approved within its recorded public/client removal
+boundary. Phase 13 is the active implementation phase on the coordinated
+`refactor_retrieval_phase13` branches under
+[`semantic-refactoring/phase-13-distributed-hardening-release-evidence-implementation-plan.md`](semantic-refactoring/phase-13-distributed-hardening-release-evidence-implementation-plan.md).
+Ambiguous archive, authoritative reset, destructive operational cutover,
+dedicated-host performance qualification and production release claims remain
+closed unless separately approved.
 
 Repositories:
 
@@ -2060,6 +2063,13 @@ Lab acceptance operations remain functional.
 
 Complete correctness, recovery, operational, and performance evidence for the
 new architecture.
+
+The accepted Phase 6 closure supersedes the older ANN assumptions in this
+section: Phase 13 does not reopen HNSW, Vamana, IVF-Flat or IVF-PQ, emits no ANN
+production claim and treats ANN-specific release fields as not applicable unless
+a future architecture review explicitly authorizes new work. The detailed
+active sequencing and approval boundary are recorded in the
+[Phase 13 implementation plan](semantic-refactoring/phase-13-distributed-hardening-release-evidence-implementation-plan.md).
 
 ### Work
 
