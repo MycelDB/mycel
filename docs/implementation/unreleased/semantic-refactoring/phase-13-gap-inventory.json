@@ -24,7 +24,12 @@
     {
       "id": "lab-initial-source-qualification",
       "status": "implemented",
-      "evidence": "SR-PHASE13-EVIDENCE-CONTRACT-001, SR-PHASE13-METRICS-001 and SR-PHASE13-CONSOLE-DETERMINISTIC-001"
+      "evidence": "SR-PHASE13-EVIDENCE-CONTRACT-001, SR-PHASE13-METRICS-001, SR-PHASE13-REFERENCE-WORKLOAD-001 and SR-PHASE13-CONSOLE-DETERMINISTIC-001"
+    },
+    {
+      "id": "reference-workload-contracts",
+      "status": "implemented-source-contract",
+      "evidence": "retrieval_reference_v1.json exact, lexical, weighted-RRF, graph-assisted and mixed cases plus the Lab phase13 retrieval workload schema with deterministic mutation, continuation, invalid-token, security-churn and cold/warm dimensions"
     }
   ],
   "open": [
@@ -47,10 +52,10 @@
       "boundary": "no destructive restore, retained-volume mutation or reset is authorized"
     },
     {
-      "id": "reference-and-workload-schemas",
+      "id": "reference-workload-execution",
       "status": "open",
-      "required": ["exact vector reference equivalence", "lexical reference equivalence", "hybrid weighted-RRF equivalence", "graph-assisted equivalence", "mixed workload report schema"],
-      "boundary": "existing historical semantic reports cannot be relabeled as replacement evidence"
+      "required": ["execute deterministic exact, lexical, weighted-RRF, graph-assisted and mixed workloads against a disposable daemon", "capture cross-protocol expected IDs, scores and tie-breaking", "run mutation, continuation, invalid-token, security-churn and cold/warm matrices"],
+      "boundary": "source contracts make correctness-only claims; existing historical semantic reports cannot be relabeled as replacement evidence"
     },
     {
       "id": "sdk-interoperability",

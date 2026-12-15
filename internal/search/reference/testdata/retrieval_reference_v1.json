@@ -122,5 +122,26 @@
       "D": 0.0064516129032258064
     },
     "expected_order": ["B", "A", "C", "D"]
+  },
+  "mixed": {
+    "name": "graph_filtered_weighted_rrf",
+    "rank_constant": 60,
+    "paths": [
+      {"name": "vector", "weight": 0.55, "ids": ["A", "B", "C", "D"]},
+      {"name": "lexical", "weight": 0.45, "ids": ["B", "C", "A", "D"]}
+    ],
+    "entities": [
+      {"id": "A", "labels": ["Note"], "properties": {"owner": "alice", "archived": "false"}},
+      {"id": "B", "labels": ["Note"], "properties": {"owner": "bob", "archived": "false"}},
+      {"id": "C", "labels": ["Note", "Important"], "properties": {"owner": "alice", "archived": "true"}},
+      {"id": "D", "labels": ["Page"], "properties": {"owner": "alice", "archived": "false"}}
+    ],
+    "required_label": "Note",
+    "property_equals": {"owner": "alice"},
+    "expected_scores": {
+      "A": 0.016159250585480095,
+      "C": 0.015988223246287764
+    },
+    "expected_order": ["A", "C"]
   }
 }
