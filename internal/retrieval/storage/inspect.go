@@ -27,6 +27,10 @@ type Inspector interface {
 	Inspect(context.Context, Scope) (Inspection, error)
 }
 
+type AuthoritativeIntegritySource interface {
+	ValidateAuthoritativeVectors(context.Context, Scope) error
+}
+
 type FileInspector struct {
 	dataDir   string
 	revisions RevisionSource
@@ -71,6 +75,18 @@ func (i *FileInspector) Inspect(ctx context.Context, scope Scope) (Inspection, e
 	}
 	if err := appendPath(filepath.Join(domainRelative, "vectors"), ClassificationAuthoritative, ItemKindAuthoritativeVectorSegment, "embedding-segment-v1", false); err != nil {
 		return Inspection{}, err
+	}
+	if integrity, ok := i.revisions.(AuthoritativeIntegritySource); ok {
+		for index := range items {
+			if items[index].Kind != ItemKindAuthoritativeVectorSegment {
+				continue
+			}
+			if err := integrity.ValidateAuthoritativeVectors(ctx, scope); err != nil {
+				items[index].State = ItemStateCorrupt
+				items[index].Diagnostics = append(items[index].Diagnostics, Diagnostic{Code: "AUTHORITATIVE_VECTOR_INTEGRITY_FAILED", Severity: DiagnosticSeverityError, Field: "item_id", Message: "authoritative vector integrity validation failed; restore is required"})
+			}
+			break
+		}
 	}
 	if err := appendPath(filepath.Join("search", "lexical", scope.SpaceID, scope.DomainID), ClassificationRebuildableDerived, ItemKindLexicalGeneration, "lexical-generation-v1", true); err != nil {
 		return Inspection{}, err

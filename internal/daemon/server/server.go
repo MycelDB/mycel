@@ -61,6 +61,7 @@ import (
 type retrievalMaintenanceGraph interface {
 	IndexBuildCurrentRevision(context.Context, string, string) (uint64, error)
 	CompactEmbeddingVectors(context.Context, string, string) (graphstorage.EmbeddingVectorCompactionResult, error)
+	ValidateEmbeddingVectors(context.Context, string, string) (graphstorage.EmbeddingVectorIntegrityResult, error)
 }
 
 type retrievalMaintenanceGraphAdapter struct {
@@ -73,6 +74,11 @@ func (a retrievalMaintenanceGraphAdapter) IndexBuildCurrentRevision(ctx context.
 
 func (a retrievalMaintenanceGraphAdapter) CompactEmbeddingVectors(ctx context.Context, spaceID, domainID string) error {
 	_, err := a.graph.CompactEmbeddingVectors(ctx, spaceID, domainID)
+	return err
+}
+
+func (a retrievalMaintenanceGraphAdapter) ValidateEmbeddingVectors(ctx context.Context, spaceID, domainID string) error {
+	_, err := a.graph.ValidateEmbeddingVectors(ctx, spaceID, domainID)
 	return err
 }
 

@@ -47,6 +47,10 @@ type retrievalMaintenanceRevisionSource interface {
 	CompactEmbeddingVectors(context.Context, string, string) error
 }
 
+type retrievalMaintenanceVectorValidator interface {
+	ValidateEmbeddingVectors(context.Context, string, string) error
+}
+
 type retrievalMaintenanceIndexWorker interface {
 	RunScope(context.Context, indexservice.Scope) error
 }
@@ -213,6 +217,14 @@ func (s *AdminRetrievalMaintenanceService) ValidateRetrievalMaintenance(ctx cont
 		if generation.State == indexmodel.GenerationStateFailed {
 			valid = false
 			diagnostics = append(diagnostics, &commonv1.ValidationDiagnostic{Code: "INDEX_GENERATION_FAILED", Severity: commonv1.DiagnosticSeverity_DIAGNOSTIC_SEVERITY_ERROR, Message: "a matching index generation is failed"})
+		}
+	}
+	if !maintenanceTargetSpecifiesIndex(req.GetTarget()) {
+		if validator, ok := s.revisions.(retrievalMaintenanceVectorValidator); ok {
+			if err := validator.ValidateEmbeddingVectors(ctx, scope.SpaceID, scope.DomainID); err != nil {
+				valid = false
+				diagnostics = append(diagnostics, &commonv1.ValidationDiagnostic{Code: "AUTHORITATIVE_VECTOR_INTEGRITY_FAILED", Severity: commonv1.DiagnosticSeverity_DIAGNOSTIC_SEVERITY_ERROR, Message: "authoritative vector integrity validation failed; restore is required before retrieval can continue"})
+			}
 		}
 	}
 	return &adminv1.ValidateRetrievalMaintenanceResponse{Valid: valid, Diagnostics: diagnostics, ValidatedRevision: domainRevision(scope.DomainID, revision)}, nil

@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
+	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	retrievalstorage "github.com/myceldb/mycel/internal/retrieval/storage"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 )
 
 type retrievalStorageRevisionGraph interface {
 	IndexBuildCurrentRevision(context.Context, string, string) (uint64, error)
+	ValidateEmbeddingVectors(context.Context, string, string) (graphstorage.EmbeddingVectorIntegrityResult, error)
 }
 
 type retrievalStorageRevisionSource struct {
@@ -20,6 +22,11 @@ type retrievalStorageRevisionSource struct {
 
 func (s retrievalStorageRevisionSource) CurrentRevision(ctx context.Context, scope retrievalstorage.Scope) (uint64, error) {
 	return s.graph.IndexBuildCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
+}
+
+func (s retrievalStorageRevisionSource) ValidateAuthoritativeVectors(ctx context.Context, scope retrievalstorage.Scope) error {
+	_, err := s.graph.ValidateEmbeddingVectors(ctx, scope.SpaceID, scope.DomainID)
+	return err
 }
 
 type retrievalStorageDerivedRebuilder struct {

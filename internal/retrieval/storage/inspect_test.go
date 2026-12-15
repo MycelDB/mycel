@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,12 @@ import (
 type fixedRevision uint64
 
 func (r fixedRevision) CurrentRevision(context.Context, Scope) (uint64, error) { return uint64(r), nil }
+
+type corruptIntegrityRevision struct{ fixedRevision }
+
+func (corruptIntegrityRevision) ValidateAuthoritativeVectors(context.Context, Scope) error {
+	return errors.New("secret vector path")
+}
 
 func TestFileInspectorClassifiesWithoutExposingPaths(t *testing.T) {
 	root := t.TempDir()
@@ -52,6 +59,34 @@ func TestFileInspectorClassifiesWithoutExposingPaths(t *testing.T) {
 				t.Fatalf("diagnostic exposed local path: %+v", diagnostic)
 			}
 		}
+	}
+}
+
+func TestFileInspectorClassifiesAuthoritativeVectorIntegrityFailureWithoutDetails(t *testing.T) {
+	root := t.TempDir()
+	scope := Scope{SpaceID: "space-1", DomainID: "domain-1"}
+	if err := os.MkdirAll(filepath.Join(root, "graphs", scope.SpaceID, "domains", scope.DomainID, "vectors"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inspector, err := NewFileInspector(root, corruptIntegrityRevision{fixedRevision(7)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := inspector.Inspect(context.Background(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectorItem *InventoryItem
+	for index := range inspection.Items {
+		if inspection.Items[index].Kind == ItemKindAuthoritativeVectorSegment {
+			vectorItem = &inspection.Items[index]
+		}
+	}
+	if !inspection.ReadinessBlocked || vectorItem == nil || vectorItem.State != ItemStateCorrupt || len(vectorItem.Diagnostics) != 1 || vectorItem.Diagnostics[0].Code != "AUTHORITATIVE_VECTOR_INTEGRITY_FAILED" {
+		t.Fatalf("inspection=%+v", inspection)
+	}
+	if strings.Contains(vectorItem.Diagnostics[0].Message, "secret") {
+		t.Fatal("integrity diagnostic exposed underlying storage details")
 	}
 }
 

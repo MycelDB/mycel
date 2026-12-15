@@ -34,25 +34,25 @@
     {
       "id": "sdk-continuation-error-interoperability",
       "status": "implemented-source-contract",
-      "evidence": "API-canonical binary fixture plus byte-identical Go/Rust tests for opaque continuation preservation, first-page input omission, typed structured errors and string-safe uint64 evidence"
+      "evidence": "API-canonical binary fixture plus byte-identical Go/Rust tests for opaque retrieval and maintenance cursors, first-page input omission, typed structured errors, string-safe uint64 values, and exact storage inventory, plan and confirmation evidence without SDK synthesis"
     },
     {
       "id": "maintenance-state-integrity",
       "status": "implemented-source-contract",
-      "evidence": "strict unknown-field rejection, digest and target rebinding, duplicate rejection, lifecycle validation, atomic persistence and restart terminalization tests"
+      "evidence": "strict unknown-field rejection, digest and target rebinding, duplicate rejection, lifecycle validation, atomic persistence and all-kind restart terminalization tests"
+    },
+    {
+      "id": "maintenance-failover-integrity",
+      "status": "implemented-source-contract",
+      "evidence": "all executable maintenance kinds fail closed as DAEMON_RESTARTED after restart; index and semantic publication are leader/term fenced; corrupt derived generations are quarantined and rebuilt while predecessors remain serving; authoritative vector mappings are checksum-validated and rebound to the graph revision through read-only maintenance validation and storage inspection"
     }
   ],
   "open": [
     {
-      "id": "maintenance-failover-integrity",
-      "status": "open",
-      "required": ["multi-kind restart terminalization matrices", "leader-change ownership fencing", "authoritative-vector integrity validation", "derived generation quarantine and rebuild evidence"],
-      "boundary": "authoritative state must not be silently repaired or deleted"
-    },
-    {
       "id": "backup-manifest-hardening",
-      "status": "open",
+      "status": "open-partial",
       "required": ["authoritative vector pool identity", "embedding-set publication evidence", "rebuildable generation provenance", "restore fence validation"],
+      "evidence": "production backup-set and COMPLETE documents reject unknown fields and trailing JSON content",
       "boundary": "no destructive restore, retained-volume mutation or reset is authorized"
     },
     {
@@ -60,12 +60,6 @@
       "status": "open",
       "required": ["execute deterministic exact, lexical, weighted-RRF, graph-assisted and mixed workloads against a disposable daemon", "capture cross-protocol expected IDs, scores and tie-breaking", "run mutation, continuation, invalid-token, security-churn and cold/warm matrices"],
       "boundary": "source contracts make correctness-only claims; existing historical semantic reports cannot be relabeled as replacement evidence"
-    },
-    {
-      "id": "sdk-interoperability",
-      "status": "open-partial",
-      "required": ["maintenance and storage evidence parity"],
-      "boundary": "SDKs must not synthesize daemon evidence"
     },
     {
       "id": "console-live-contract",

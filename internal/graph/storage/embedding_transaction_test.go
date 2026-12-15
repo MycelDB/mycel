@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,42 @@ func commitEmbeddingBatchForTest(t *testing.T, ctx context.Context, store *Local
 		return CommitInfo{}, err
 	}
 	return tx.CommitWithInfo()
+}
+
+func TestEmbeddingVectorIntegrityBindsPhysicalMappingsToGraphRevision(t *testing.T) {
+	ctx := context.Background()
+	directory := t.TempDir()
+	store, err := Open(ctx, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	spaceID, domainID := uuid.NewString(), uuid.NewString()
+	set, descriptor := testEmbeddingSet(spaceID, domainID)
+	commitEmbeddingSetForTest(t, ctx, store, set, descriptor, "integrity-set")
+	batch, instances := embeddingBatchForTest(t, set, exactVector(0x3f800000, 0x40000000, 0x40400000))
+	if _, err := commitEmbeddingBatchForTest(t, ctx, store, descriptor, batch, instances, "integrity-batch"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.ValidateEmbeddingVectors(ctx)
+	if err != nil || result.Revision != store.Revision() || result.MappingCount != 1 || result.ReferencedSegments != 1 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	location := store.embeddingMappings[instances[0].ID]
+	file, err := os.OpenFile(filepath.Join(directory, "vectors", string(location.SegmentID)+".vec"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{1}, int64(embeddingstorage.HeaderSize)+int64(location.Slot)*embeddingstorage.SlotAlignment); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ValidateEmbeddingVectors(ctx); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("integrity error=%v", err)
+	}
 }
 
 func TestEmbeddingBatchCommitsMetadataVectorsMappingsAndChangeBatchAtomically(t *testing.T) {
