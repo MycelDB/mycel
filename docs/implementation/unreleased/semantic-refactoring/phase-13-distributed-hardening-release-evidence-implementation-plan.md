@@ -1,6 +1,6 @@
 # Phase 13 distributed hardening, benchmarks and release evidence implementation plan
 
-Status: Active — non-destructive implementation and qualification infrastructure authorized; destructive environments and production performance claims remain separately approval-bound
+Status: Complete for the authorized non-destructive hardening, correctness and release-evidence scope under [Phase 13 exit review](phase-13-exit-review.md); destructive environments, live contracts, production performance, publication and v0.27 metadata remain separately approval-bound or deferred
 
 Branch: `refactor_retrieval_phase13`
 
@@ -285,3 +285,8 @@ For public changes:
 Internal metrics/evidence work with no public API delta may land in its owning
 repository, but cross-repository claims still follow the order above and are not
 accepted until the synchronized Lab manifest passes.
+
+The authorized non-destructive scope is complete under
+[`phase-13-exit-review.md`](phase-13-exit-review.md). That review does not approve
+destructive execution, live-cluster or Console live-contract qualification,
+dedicated-host performance, release publication or v0.27 metadata.

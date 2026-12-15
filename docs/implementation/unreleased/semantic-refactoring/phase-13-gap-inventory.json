@@ -57,6 +57,12 @@
       "status": "implemented-disposable-daemon-contract",
       "evidence": "a disposable in-process gRPC daemon runs the production RetrievalService and QueryService adapters for exact vector, lexical, weighted-RRF hybrid, graph-assisted and mixed workloads; Retrieval RPC and GQL IDs, scores, ranks and tie-breaking match the pinned reference under cold/warm repetitions; every workload executes opaque continuation paging; tampered, expired/unavailable, cross-scope and cross-query tokens fail closed; authorization-revision churn fails closed; insert, update and delete phases are committed and the post-mutation result is revalidated under the race detector",
       "boundary": "fixture-backed index boundaries make correctness-only claims and do not establish latency, throughput, capacity, destructive, live-cluster or ANN evidence"
+    },
+    {
+      "id": "ann-production-selection",
+      "status": "closed-not-selected",
+      "evidence": "Phase 13 preserved the accepted Phase 6 closure and emitted no ANN qualification or production claim",
+      "boundary": "HNSW, Vamana, IVF-Flat and IVF-PQ remain closed pending a new architecture review"
     }
   ],
   "open": [
@@ -77,12 +83,6 @@
       "status": "open-approval-bound",
       "required": ["isolated amd64 AVX2 profile", "isolated arm64 NEON profile", "cluster performance profile", "five repetitions", "120-second warmup", "600-second measurement", "concurrency 1/8/32"],
       "boundary": "correctness CI cannot establish latency, throughput or capacity claims"
-    },
-    {
-      "id": "ann-production-selection",
-      "status": "closed-not-selected",
-      "required": [],
-      "boundary": "HNSW, Vamana, IVF-Flat and IVF-PQ remain closed under the Phase 6 decision"
     },
     {
       "id": "coordinated-v027-release-line",
