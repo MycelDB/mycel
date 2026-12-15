@@ -1,6 +1,6 @@
 # Phase 11 managed inference, generation cutover and replacement qualification implementation plan
 
-Status: Active
+Status: Complete; approved for the non-destructive replacement scope under [Phase 11 exit review](phase-11-exit-review.md)
 
 Branch: `refactor_retrieval_phase11`
 
