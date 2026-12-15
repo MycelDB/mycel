@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -76,6 +77,29 @@ func TestUnaryServerInterceptorRecordsSuccessAndRejectionWithoutMethodLabels(t *
 		if strings.Contains(output, forbidden) {
 			t.Fatalf("metrics leaked %q:\n%s", forbidden, output)
 		}
+	}
+}
+
+func TestUnaryServerInterceptorClassifiesStructuredCoverageFailures(t *testing.T) {
+	metrics := NewPhase13()
+	interceptor := metrics.UnaryServerInterceptor()
+	info := &grpc.UnaryServerInfo{FullMethod: "/mycel.client.v1.QueryService/ExecuteQuery"}
+	structured, err := status.New(codes.ResourceExhausted, "bounded retrieval fallback rejected").WithDetails(&errdetails.ErrorInfo{Reason: "AUTHORIZED_FALLBACK_MEMORY_LIMIT_EXCEEDED", Domain: "myceldb.io"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got := interceptor(context.Background(), struct{}{}, info, func(context.Context, any) (any, error) {
+		return nil, structured.Err()
+	})
+	if status.Code(got) != codes.ResourceExhausted {
+		t.Fatalf("error = %v", got)
+	}
+	output := string(metrics.Registry().Gather())
+	if !strings.Contains(output, "mycel_retrieval_coverage_failures_total{reason=\"fallback_rejected\",policy=\"unknown\"} 1") {
+		t.Fatalf("metrics = %s", output)
+	}
+	if strings.Contains(output, "AUTHORIZED_FALLBACK_MEMORY_LIMIT_EXCEEDED") || strings.Contains(output, "bounded retrieval fallback rejected") {
+		t.Fatalf("metrics leaked structured error contents: %s", output)
 	}
 }
 

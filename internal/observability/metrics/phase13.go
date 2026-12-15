@@ -55,7 +55,7 @@ func phase13Definitions() []Definition {
 		},
 		{
 			Name: RetrievalCoverageFailuresMetric, Help: "Retrieval requests that failed or degraded because complete coverage was unavailable.", Type: Counter,
-			Labels: []Label{{Name: "reason", AllowedValues: []string{"missing_generation", "stale_generation", "retention_expired", "budget_exhausted", "fallback_rejected", "security_fence"}}, {Name: "policy", AllowedValues: []string{"strict", "bounded_wait", "allow_partial", "fallback"}}},
+			Labels: []Label{{Name: "reason", AllowedValues: []string{"missing_generation", "stale_generation", "retention_expired", "budget_exhausted", "fallback_rejected", "security_fence"}}, {Name: "policy", AllowedValues: []string{"strict", "bounded_wait", "allow_partial", "fallback", "unknown"}}},
 		},
 		{
 			Name: MaintenanceOperationsMetric, Help: "Retrieval maintenance operation terminal outcomes.", Type: Counter,

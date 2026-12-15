@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -34,6 +35,45 @@ func (m *Phase13) observeRPC(fullMethod string, elapsed time.Duration, err error
 	_ = m.registry.Observe(RequestDurationSecondsMetric, labels, elapsed.Seconds())
 	labels["outcome"] = classifyOutcome(status.Code(err))
 	_ = m.registry.Add(RequestsTotalMetric, labels, 1)
+	m.observeCoverageFailure(err)
+}
+
+func (m *Phase13) observeCoverageFailure(err error) {
+	reason := structuredErrorReason(err)
+	coverageReason := ""
+	switch {
+	case reason == "MISSING_DERIVED_DATA" || reason == "INDEX_GENERATION_LOST":
+		coverageReason = "missing_generation"
+	case reason == "INDEX_COVERAGE_UNAVAILABLE" || reason == "INDEX_NOT_READY" || reason == "INDEX_WAIT_TIMEOUT":
+		coverageReason = "stale_generation"
+	case reason == "SNAPSHOT_EXPIRED" || reason == "CURSOR_EXPIRED":
+		coverageReason = "retention_expired"
+	case strings.Contains(reason, "FALLBACK"):
+		coverageReason = "fallback_rejected"
+	case reason == "INFERENCE_BUDGET_EXHAUSTED" || reason == "QUERY_RESOURCE_LIMIT_EXCEEDED" || strings.Contains(reason, "MEMORY_LIMIT_EXCEEDED") || strings.Contains(reason, "SPAN_LIMIT_EXCEEDED") || strings.Contains(reason, "VECTOR_LIMIT_EXCEEDED") || strings.Contains(reason, "BYTE_LIMIT_EXCEEDED") || strings.Contains(reason, "BYTES_LIMIT_EXCEEDED"):
+		coverageReason = "budget_exhausted"
+	case reason == "AUTHORIZATION_CHANGED" || reason == "SECURITY_POPULATION_UNSUPPORTED" || reason == "INFERENCE_DENIED":
+		coverageReason = "security_fence"
+	}
+	if coverageReason != "" {
+		_ = m.registry.Add(RetrievalCoverageFailuresMetric, map[string]string{"reason": coverageReason, "policy": "unknown"}, 1)
+	}
+}
+
+func structuredErrorReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	statusValue, ok := status.FromError(err)
+	if !ok {
+		return ""
+	}
+	for _, detail := range statusValue.Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok {
+			return strings.TrimSpace(info.Reason)
+		}
+	}
+	return ""
 }
 
 func classifyRPC(fullMethod string) (string, string) {

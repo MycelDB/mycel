@@ -93,13 +93,13 @@
       "name": "mycel_retrieval_coverage_failures_total",
       "type": "counter",
       "labels": {
-        "policy": ["allow_partial", "bounded_wait", "fallback", "strict"],
+        "policy": ["allow_partial", "bounded_wait", "fallback", "strict", "unknown"],
         "reason": ["budget_exhausted", "fallback_rejected", "missing_generation", "retention_expired", "security_fence", "stale_generation"]
       },
       "unit": "requests",
       "owner": "retrieval.service",
       "privacy": "bounded-diagnostic",
-      "delivery": "registered-unwired",
+      "delivery": "implemented",
       "purpose": "Retrieval requests that failed or degraded because complete coverage was unavailable."
     },
     {
