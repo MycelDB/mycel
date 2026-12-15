@@ -33,7 +33,7 @@
       "unit": "attempts",
       "owner": "inference.service",
       "privacy": "bounded-diagnostic",
-      "delivery": "registered-unwired",
+      "delivery": "implemented",
       "purpose": "Authoritative inference attempt outcomes without resource or principal identity."
     },
     {
@@ -59,7 +59,7 @@
       "unit": "requests",
       "owner": "inference.connectors",
       "privacy": "bounded-diagnostic",
-      "delivery": "registered-unwired",
+      "delivery": "implemented",
       "purpose": "Provider request outcomes and bounded rate-limit evidence."
     },
     {

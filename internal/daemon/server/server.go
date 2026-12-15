@@ -225,6 +225,11 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		diagnostics = observabilitymetrics.NewPhase13()
 		unaryInterceptors = append(unaryInterceptors, diagnostics.UnaryServerInterceptor())
 		streamInterceptors = append(streamInterceptors, diagnostics.StreamServerInterceptor())
+		if setter, ok := cfg.InferenceManager.(interface {
+			SetObservabilityObserver(daemoninference.ObservabilityObserver)
+		}); ok {
+			setter.SetObservabilityObserver(diagnostics)
+		}
 	}
 	unaryInterceptors = append(unaryInterceptors, clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
 	streamInterceptors = append(streamInterceptors, clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))

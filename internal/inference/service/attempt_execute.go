@@ -138,6 +138,7 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 		err = fmt.Errorf("unsupported inference operation %q", attempt.Operation)
 	}
 	providerCompleted := time.Now().UTC()
+	m.observeProviderRequest(inference.Operation(attempt.Operation), err)
 	if err == nil && inference.Operation(attempt.Operation) == inference.OperationEmbeddings && input.BeforeEmbeddingCompletion != nil {
 		if persistErr := input.BeforeEmbeddingCompletion(ctx, append([]float64(nil), response.Embedding...)); persistErr != nil {
 			completion := managedInferencePersistenceFailureCompletion(attempt, connectorType, response, providerStarted, providerCompleted, input.EmbeddingCompletionFailureReason)

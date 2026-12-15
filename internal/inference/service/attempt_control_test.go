@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -171,6 +172,8 @@ func managedAttemptInput(f managedAttemptFixture, attemptID, requestID string, p
 func TestAuthoritativeInferenceAttemptAdmissionStartCompletionReplayAndSnapshot(t *testing.T) {
 	ctx := context.Background()
 	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	observer := &inferenceTestObserver{}
+	fixture.module.SetObservabilityObserver(observer)
 	input := managedAttemptInput(fixture, uuid.NewString(), uuid.NewString(), 2000)
 	input.DataClasses = []string{"confidential", "customer_content"}
 	attempt, duplicate, err := fixture.module.AdmitInferenceAttempt(ctx, input)
@@ -199,6 +202,9 @@ func TestAuthoritativeInferenceAttemptAdmissionStartCompletionReplayAndSnapshot(
 	replayed, duplicate, err := fixture.module.AdmitInferenceAttempt(ctx, input)
 	if err != nil || !duplicate || replayed.State != inference.InferenceAttemptSucceeded || replayed.Sequence != completed.Sequence {
 		t.Fatalf("admission replay = %+v, duplicate=%v, err=%v", replayed, duplicate, err)
+	}
+	if attempts, _ := observer.snapshot(); !reflect.DeepEqual(attempts, []string{"query:succeeded"}) {
+		t.Fatalf("attempt observations=%v", attempts)
 	}
 	usage, err = fixture.module.GetInferenceBudgetUsage(ctx, fixture.scope, fixture.budget.ID, input.WorkloadScope)
 	if err != nil || usage.Usage.ActiveProviderCalls != 0 || usage.Usage.InputTokens != 12 || usage.Usage.OutputTokens != 4 || usage.Usage.ProviderMillis != 125 {

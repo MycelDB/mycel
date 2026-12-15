@@ -14,7 +14,7 @@
     {
       "id": "bounded-metric-registry",
       "status": "implemented-partial-instrumentation",
-      "evidence": "phase-13-metric-registry.json plus readiness, bounded gRPC outcome/duration, structured retrieval coverage-failure, and maintenance terminal instruments"
+      "evidence": "phase-13-metric-registry.json plus readiness, bounded gRPC outcome/duration, structured retrieval coverage-failure, maintenance terminal, authoritative inference-attempt terminal, and provider-request instruments"
     },
     {
       "id": "console-deterministic-browser",
@@ -31,7 +31,7 @@
     {
       "id": "subsystem-metric-adapters",
       "status": "open",
-      "required": ["revision and security lag", "retrieval success-side coverage and execution budgets", "managed generation", "inference attempts", "provider outcomes"],
+      "required": ["revision and security lag", "retrieval success-side coverage and execution budgets", "managed generation backlog and retry state"],
       "boundary": "adapters must remain bounded and must not run in deterministic Raft apply"
     },
     {
