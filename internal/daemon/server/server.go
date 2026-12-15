@@ -149,6 +149,9 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.Addr == "" {
 		return nil, fmt.Errorf("grpc address is required")
 	}
+	if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
+		return nil, err
+	}
 	if cfg.PrincipalManager == nil {
 		return nil, fmt.Errorf("principal manager is required")
 	}
@@ -215,11 +218,21 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			return nil, err
 		}
 	}
+	var diagnostics *observabilitymetrics.Phase13
+	unaryInterceptors := []grpc.UnaryServerInterceptor{}
+	streamInterceptors := []grpc.StreamServerInterceptor{}
+	if cfg.HealthAddr != "" {
+		diagnostics = observabilitymetrics.NewPhase13()
+		unaryInterceptors = append(unaryInterceptors, diagnostics.UnaryServerInterceptor())
+		streamInterceptors = append(streamInterceptors, diagnostics.StreamServerInterceptor())
+	}
+	unaryInterceptors = append(unaryInterceptors, clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
+	streamInterceptors = append(streamInterceptors, clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
 	baseOptions := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(16 * 1024 * 1024),
 		grpc.MaxSendMsgSize(16 * 1024 * 1024),
-		grpc.ChainUnaryInterceptor(clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
-		grpc.ChainStreamInterceptor(clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly)),
+		grpc.ChainUnaryInterceptor(unaryInterceptors...),
+		grpc.ChainStreamInterceptor(streamInterceptors...),
 	}
 	if cfg.TLSConfig != nil {
 		baseOptions = append(baseOptions, grpc.Creds(credentials.NewTLS(cfg.TLSConfig)))
@@ -450,20 +463,16 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
 	}
 	clientv1.RegisterGraphChangeServiceServer(grpcServer, graphChangeAPI)
-	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor}
+	srv := &Server{grpcServer: grpcServer, transactions: transactionAPI, raftGroups: cfg.RaftGroups, listener: listener, logger: cfg.Logger, readiness: monitor, metrics: diagnostics}
 	if semantic, ok := cfg.SemanticManager.(interface{ StopDirtyWork() }); ok {
 		srv.stopSemanticDirtyWork = semantic.StopDirtyWork
 	}
 	if cfg.HealthAddr != "" {
-		if err := daemonconfig.ValidateHealthAddr(cfg.HealthAddr); err != nil {
-			return nil, err
-		}
 		healthListener, err := net.Listen("tcp", cfg.HealthAddr)
 		if err != nil {
 			return nil, fmt.Errorf("listen health %s: %w", cfg.HealthAddr, err)
 		}
 		srv.healthListener = healthListener
-		srv.metrics = observabilitymetrics.NewPhase13()
 		metricsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			srv.metrics.SetDaemonReadiness(monitor.Snapshot().Ready)
 			srv.metrics.Handler().ServeHTTP(w, r)

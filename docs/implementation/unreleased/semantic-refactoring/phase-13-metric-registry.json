@@ -20,6 +20,7 @@
       "unit": "boolean",
       "owner": "daemon.server",
       "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
       "purpose": "Application readiness gate state; 1 is ready and 0 is not ready."
     },
     {
@@ -32,6 +33,7 @@
       "unit": "attempts",
       "owner": "inference.service",
       "privacy": "bounded-diagnostic",
+      "delivery": "registered-unwired",
       "purpose": "Authoritative inference attempt outcomes without resource or principal identity."
     },
     {
@@ -44,6 +46,7 @@
       "unit": "operations",
       "owner": "retrieval.maintenance",
       "privacy": "bounded-diagnostic",
+      "delivery": "registered-unwired",
       "purpose": "Retrieval maintenance terminal outcomes."
     },
     {
@@ -56,6 +59,7 @@
       "unit": "requests",
       "owner": "inference.connectors",
       "privacy": "bounded-diagnostic",
+      "delivery": "registered-unwired",
       "purpose": "Provider request outcomes and bounded rate-limit evidence."
     },
     {
@@ -68,6 +72,7 @@
       "unit": "seconds",
       "owner": "daemon.server",
       "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
       "purpose": "Request latency for bounded subsystem and operation classes."
     },
     {
@@ -81,6 +86,7 @@
       "unit": "requests",
       "owner": "daemon.server",
       "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
       "purpose": "Request outcomes for bounded subsystem and operation classes."
     },
     {
@@ -93,6 +99,7 @@
       "unit": "requests",
       "owner": "retrieval.service",
       "privacy": "bounded-diagnostic",
+      "delivery": "registered-unwired",
       "purpose": "Retrieval requests that failed or degraded because complete coverage was unavailable."
     },
     {
@@ -105,6 +112,7 @@
       "unit": "revisions",
       "owner": "retrieval.platform",
       "privacy": "bounded-diagnostic",
+      "delivery": "registered-unwired",
       "purpose": "Diagnostic lag between authoritative and local subsystem revisions."
     }
   ]

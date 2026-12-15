@@ -15,12 +15,13 @@ type metricRegistryContract struct {
 		AllowedLabelNames      []string `json:"allowedLabelNames"`
 	} `json:"privacy"`
 	Metrics []struct {
-		Name    string              `json:"name"`
-		Type    Type                `json:"type"`
-		Labels  map[string][]string `json:"labels"`
-		Unit    string              `json:"unit"`
-		Owner   string              `json:"owner"`
-		Privacy string              `json:"privacy"`
+		Name     string              `json:"name"`
+		Type     Type                `json:"type"`
+		Labels   map[string][]string `json:"labels"`
+		Unit     string              `json:"unit"`
+		Owner    string              `json:"owner"`
+		Privacy  string              `json:"privacy"`
+		Delivery string              `json:"delivery"`
 	} `json:"metrics"`
 }
 
@@ -65,6 +66,9 @@ func TestPhase13MetricRegistryMatchesDocumentedContract(t *testing.T) {
 		}
 		if documented.Unit == "" || documented.Owner == "" || documented.Privacy != "bounded-diagnostic" {
 			t.Fatalf("metric %s has incomplete unit/owner/privacy classification", documented.Name)
+		}
+		if documented.Delivery != "implemented" && documented.Delivery != "registered-unwired" {
+			t.Fatalf("metric %s has invalid delivery status %q", documented.Name, documented.Delivery)
 		}
 		actualLabels := map[string][]string{}
 		for _, label := range definition.Labels {

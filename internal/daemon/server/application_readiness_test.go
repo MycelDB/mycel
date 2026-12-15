@@ -196,6 +196,9 @@ func TestApplicationReadinessRequiresRaftQuorumAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if body := getMetrics(); !strings.Contains(body, "mycel_requests_total{subsystem=\"daemon\",operation=\"execute\",outcome=\"succeeded\"} 1") {
+		t.Fatalf("request metrics = %s", body)
+	}
 	authCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+login.GetAccessToken())
 	assertPartition := func(wantReason string, wantLeader uint64) {
 		t.Helper()
