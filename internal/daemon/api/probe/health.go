@@ -16,7 +16,7 @@ type result struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-func NewServer(snapshot func() readiness.Snapshot) *http.Server {
+func NewServer(snapshot func() readiness.Snapshot, metrics ...http.Handler) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, result{Status: "live"})
@@ -29,6 +29,9 @@ func NewServer(snapshot func() readiness.Snapshot) *http.Server {
 		}
 		respond(w, code, result{Status: s.Status, Ready: &s.Ready, Reason: s.Reason})
 	})
+	if len(metrics) > 0 && metrics[0] != nil {
+		mux.Handle("GET /metrics", metrics[0])
+	}
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8 << 10}
 }
 

@@ -88,6 +88,13 @@ another profile.
   E2E and Lab scenario gaps before implementation;
 - prepare, but do not publish, the coordinated v0.27 compatibility/package line.
 
+The bounded metric contract is frozen in
+[`phase-13-metric-registry.json`](phase-13-metric-registry.json). The coordinated
+release-evidence schema and semantic validator are owned by Mycel Lab under
+`tests/reliability/release-evidence/v1.schema.json` and
+`internal/reliability/releaseevidence`; schema validation alone does not approve
+any destructive run, dedicated-host performance claim or publication.
+
 ### Gate
 
 - schemas and registries are deterministic, versioned and validated;

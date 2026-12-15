@@ -41,6 +41,7 @@ import (
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
+	observabilitymetrics "github.com/myceldb/mycel/internal/observability/metrics"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
 	retrievalservice "github.com/myceldb/mycel/internal/retrieval/service"
 	retrievalstorage "github.com/myceldb/mycel/internal/retrieval/storage"
@@ -141,6 +142,7 @@ type Server struct {
 	readiness             *readiness.Monitor
 	healthHTTP            *http.Server
 	healthListener        net.Listener
+	metrics               *observabilitymetrics.Phase13
 }
 
 func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
@@ -461,7 +463,12 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			return nil, fmt.Errorf("listen health %s: %w", cfg.HealthAddr, err)
 		}
 		srv.healthListener = healthListener
-		srv.healthHTTP = probeapi.NewServer(monitor.Snapshot)
+		srv.metrics = observabilitymetrics.NewPhase13()
+		metricsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv.metrics.SetDaemonReadiness(monitor.Snapshot().Ready)
+			srv.metrics.Handler().ServeHTTP(w, r)
+		})
+		srv.healthHTTP = probeapi.NewServer(monitor.Snapshot, metricsHandler)
 	}
 	started = true
 	return srv, nil
