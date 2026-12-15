@@ -142,12 +142,20 @@ func TestPhase13MaximumExpositionIsBounded(t *testing.T) {
 
 func TestPhase13ObserversUseClosedBoundedLabels(t *testing.T) {
 	metrics := NewPhase13()
+	metrics.ObserveRetrievalCoverage("fallback", "fallback")
+	metrics.ObserveRetrievalBudget("vectors", "within")
+	metrics.SetManagedGenerationWork("retry_wait", 3)
+	metrics.ObserveManagedGenerationRetry("rate_limited")
 	metrics.ObserveMaintenanceOperation("compact", "succeeded")
 	metrics.ObserveInferenceAttempt("managed_generation", "rate_limited")
 	metrics.ObserveProviderRequest("embed", "timeout")
 	metrics.SetRevisionLag("embedding", "security", 7)
 	output := string(metrics.Registry().Gather())
 	for _, want := range []string{
+		"mycel_retrieval_coverage_total{policy=\"fallback\",state=\"fallback\"} 1",
+		"mycel_retrieval_budget_outcomes_total{kind=\"vectors\",outcome=\"within\"} 1",
+		"mycel_managed_generation_work{state=\"retry_wait\"} 3",
+		"mycel_managed_generation_retries_total{reason=\"rate_limited\"} 1",
 		"mycel_maintenance_operations_total{operation=\"compact\",outcome=\"succeeded\"} 1",
 		"mycel_inference_attempts_total{mode=\"managed_generation\",outcome=\"rate_limited\"} 1",
 		"mycel_provider_requests_total{operation=\"embed\",outcome=\"timeout\"} 1",

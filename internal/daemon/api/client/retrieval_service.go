@@ -76,6 +76,12 @@ type composedSchemaResolver interface {
 	GetDomainSchema(context.Context, graphmodel.DomainID) (schemamodel.DomainSchema, error)
 }
 
+type retrievalObservabilityObserver interface {
+	ObserveRetrievalCoverage(policy, state string)
+	ObserveRetrievalBudget(kind, outcome string)
+	SetRevisionLag(subsystem, kind string, lag uint64)
+}
+
 type RetrievalService struct {
 	clientv1.UnimplementedRetrievalServiceServer
 	retrieval       exactRetrievalExecutor
@@ -88,6 +94,7 @@ type RetrievalService struct {
 	profiles        searchProfileResolver
 	profileGraph    searchProfileGraphReader
 	composedSchemas composedSchemaResolver
+	observer        retrievalObservabilityObserver
 }
 
 func NewRetrievalService(retrieval exactRetrievalExecutor, queries retrievalQueryResolver, continuation retrievalContinuationManager, indexes retrievalIndexCatalog, spaces retrievalDomainAuthorizer, sessions sessionservice.Manager) (*RetrievalService, error) {
@@ -97,6 +104,13 @@ func NewRetrievalService(retrieval exactRetrievalExecutor, queries retrievalQuer
 	service := &RetrievalService{retrieval: retrieval, queries: queries, continuation: continuation, indexes: indexes, spaces: spaces, sessions: sessions}
 	service.lexical, _ = retrieval.(lexicalRetrievalExecutor)
 	return service, nil
+}
+
+func (s *RetrievalService) WithObservabilityObserver(observer retrievalObservabilityObserver) *RetrievalService {
+	if s != nil {
+		s.observer = observer
+	}
+	return s
 }
 
 func (s *RetrievalService) WithComposedRetrieval(schemas composedSchemaResolver, graph searchProfileGraphReader) *RetrievalService {
@@ -301,7 +315,91 @@ func (s *RetrievalService) firstPage(ctx context.Context, result retrievalmodel.
 	if cursor != nil {
 		response.NextPage = &clientv1.RetrievalCursorEvidence{Token: cursor.Token, ExpireTime: timestamppb.New(cursor.ExpireTime)}
 	}
+	s.observeRetrievalSuccess(result)
 	return response, nil
+}
+
+func (s *RetrievalService) observeRetrievalSuccess(result retrievalmodel.ExecuteResult) {
+	if s == nil || s.observer == nil {
+		return
+	}
+	policy, state := "strict", "complete"
+	if result.Evidence.Partial {
+		policy, state = "allow_partial", "partial"
+	} else if retrievalUsedFallback(result.Evidence.AccessPaths) {
+		policy, state = "fallback", "fallback"
+	} else if result.Evidence.RequestedPolicy.Coverage == retrievalmodel.CoverageWaitForIndex {
+		policy = "bounded_wait"
+	}
+	s.observer.ObserveRetrievalCoverage(policy, state)
+	budgetOutcome := "within"
+	if result.Evidence.Truncated {
+		budgetOutcome = "partial"
+	}
+	budgetKinds := map[string]struct{}{"candidates": {}}
+	lagBySubsystem := map[string]map[string]uint64{}
+	authoritative := result.Evidence.VisibleRevision
+	if result.Evidence.ServedRevision > authoritative {
+		authoritative = result.Evidence.ServedRevision
+	}
+	for _, path := range result.Evidence.AccessPaths {
+		subsystem := "index"
+		if path.Kind == retrievalmodel.AccessPathLexical {
+			subsystem = "lexical"
+			budgetKinds["lexical_documents"] = struct{}{}
+			budgetKinds["lexical_bytes"] = struct{}{}
+			budgetKinds["postings"] = struct{}{}
+			budgetKinds["term_expansions"] = struct{}{}
+		} else {
+			budgetKinds["vectors"] = struct{}{}
+			budgetKinds["vector_bytes"] = struct{}{}
+		}
+		setObservedRevisionLag(lagBySubsystem, subsystem, "data", authoritative, path.BaseRevision)
+		setObservedRevisionLag(lagBySubsystem, subsystem, "searchable", authoritative, path.SearchableRevision)
+		setObservedRevisionLag(lagBySubsystem, subsystem, "durable", authoritative, path.DurableRevision)
+		setObservedRevisionLag(lagBySubsystem, subsystem, "statistics", authoritative, path.StatisticsRevision)
+	}
+	for kind := range budgetKinds {
+		s.observer.ObserveRetrievalBudget(kind, budgetOutcome)
+	}
+	retrievalLag := map[string]uint64{}
+	for subsystem, kinds := range lagBySubsystem {
+		for kind, lag := range kinds {
+			s.observer.SetRevisionLag(subsystem, kind, lag)
+			if lag > retrievalLag[kind] {
+				retrievalLag[kind] = lag
+			}
+		}
+	}
+	for kind, lag := range retrievalLag {
+		s.observer.SetRevisionLag("retrieval", kind, lag)
+	}
+	s.observer.SetRevisionLag("retrieval", "security", 0)
+}
+
+func retrievalUsedFallback(paths []retrievalmodel.PathEvidence) bool {
+	for _, path := range paths {
+		if path.Fallback != "" && path.Fallback != retrievalmodel.FallbackNone {
+			return true
+		}
+	}
+	return false
+}
+
+func setObservedRevisionLag(observed map[string]map[string]uint64, subsystem, kind string, authoritative, local uint64) {
+	if local == 0 {
+		return
+	}
+	lag := uint64(0)
+	if authoritative > local {
+		lag = authoritative - local
+	}
+	if observed[subsystem] == nil {
+		observed[subsystem] = map[string]uint64{}
+	}
+	if current, exists := observed[subsystem][kind]; !exists || lag > current {
+		observed[subsystem][kind] = lag
+	}
 }
 
 func (s *RetrievalService) ExplainRetrieval(ctx context.Context, req *clientv1.ExplainRetrievalRequest) (*clientv1.ExplainRetrievalResponse, error) {

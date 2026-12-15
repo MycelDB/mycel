@@ -152,6 +152,7 @@ func (s *RetrievalService) ExecuteSearchProfile(ctx context.Context, req *client
 	if cursor != nil {
 		response.NextPage = &clientv1.RetrievalCursorEvidence{Token: cursor.Token, ExpireTime: timestamppb.New(cursor.ExpireTime)}
 	}
+	s.observeRetrievalSuccess(executed)
 	return response, nil
 }
 

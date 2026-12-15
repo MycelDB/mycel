@@ -36,6 +36,7 @@ func (m *Phase13) observeRPC(fullMethod string, elapsed time.Duration, err error
 	labels["outcome"] = classifyOutcome(status.Code(err))
 	_ = m.registry.Add(RequestsTotalMetric, labels, 1)
 	m.observeCoverageFailure(err)
+	m.observeRetrievalBudgetFailure(err)
 }
 
 func (m *Phase13) observeCoverageFailure(err error) {
@@ -57,6 +58,34 @@ func (m *Phase13) observeCoverageFailure(err error) {
 	}
 	if coverageReason != "" {
 		_ = m.registry.Add(RetrievalCoverageFailuresMetric, map[string]string{"reason": coverageReason, "policy": "unknown"}, 1)
+	}
+}
+
+func (m *Phase13) observeRetrievalBudgetFailure(err error) {
+	reason := structuredErrorReason(err)
+	kind := ""
+	switch {
+	case reason == "QUERY_RESOURCE_LIMIT_EXCEEDED" || reason == "PENDING_REVISION_SPAN_LIMIT_EXCEEDED":
+		kind = "unknown"
+	case reason == "PENDING_EXACT_VECTOR_LIMIT_EXCEEDED":
+		kind = "vectors"
+	case strings.Contains(reason, "MEMORY_LIMIT_EXCEEDED"):
+		kind = "retained_memory"
+	case strings.Contains(reason, "LEXICAL") && strings.Contains(reason, "DOCUMENT_LIMIT_EXCEEDED"):
+		kind = "lexical_documents"
+	case strings.Contains(reason, "POPULATION_LIMIT_EXCEEDED"):
+		kind = "candidates"
+	case strings.Contains(reason, "VECTOR_BYTES") || strings.Contains(reason, "AUTHORITATIVE_VECTOR_BYTES"):
+		kind = "vector_bytes"
+	case strings.Contains(reason, "LEXICAL") && strings.Contains(reason, "BYTE_LIMIT_EXCEEDED"):
+		kind = "lexical_bytes"
+	case strings.Contains(reason, "TERM_EXPANSION"):
+		kind = "term_expansions"
+	case strings.Contains(reason, "POSTINGS"):
+		kind = "postings"
+	}
+	if kind != "" {
+		m.ObserveRetrievalBudget(kind, "exhausted")
 	}
 }
 

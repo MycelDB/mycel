@@ -95,8 +95,13 @@ func TestUnaryServerInterceptorClassifiesStructuredCoverageFailures(t *testing.T
 		t.Fatalf("error = %v", got)
 	}
 	output := string(metrics.Registry().Gather())
-	if !strings.Contains(output, "mycel_retrieval_coverage_failures_total{reason=\"fallback_rejected\",policy=\"unknown\"} 1") {
-		t.Fatalf("metrics = %s", output)
+	for _, want := range []string{
+		"mycel_retrieval_coverage_failures_total{reason=\"fallback_rejected\",policy=\"unknown\"} 1",
+		"mycel_retrieval_budget_outcomes_total{kind=\"retained_memory\",outcome=\"exhausted\"} 1",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("metrics missing %q: %s", want, output)
+		}
 	}
 	if strings.Contains(output, "AUTHORIZED_FALLBACK_MEMORY_LIMIT_EXCEEDED") || strings.Contains(output, "bounded retrieval fallback rejected") {
 		t.Fatalf("metrics leaked structured error contents: %s", output)

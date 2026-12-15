@@ -90,6 +90,56 @@
       "purpose": "Request outcomes for bounded subsystem and operation classes."
     },
     {
+      "name": "mycel_managed_generation_retries_total",
+      "type": "counter",
+      "labels": {
+        "reason": ["authorization", "configuration", "internal", "provider", "rate_limited", "storage"]
+      },
+      "unit": "retries",
+      "owner": "semantic.maintenance",
+      "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
+      "purpose": "Durably recorded managed-generation retries by bounded reason class."
+    },
+    {
+      "name": "mycel_managed_generation_work",
+      "type": "gauge",
+      "labels": {
+        "state": ["failed", "pending", "retry_wait", "running"]
+      },
+      "unit": "work_items",
+      "owner": "semantic.maintenance",
+      "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
+      "purpose": "Current managed-generation work items by bounded lifecycle state."
+    },
+    {
+      "name": "mycel_retrieval_budget_outcomes_total",
+      "type": "counter",
+      "labels": {
+        "kind": ["candidates", "lexical_bytes", "lexical_documents", "postings", "retained_memory", "term_expansions", "unknown", "vector_bytes", "vectors"],
+        "outcome": ["exhausted", "partial", "within"]
+      },
+      "unit": "requests",
+      "owner": "retrieval.service",
+      "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
+      "purpose": "Retrieval request outcomes at bounded execution-budget dimensions."
+    },
+    {
+      "name": "mycel_retrieval_coverage_total",
+      "type": "counter",
+      "labels": {
+        "policy": ["allow_partial", "bounded_wait", "fallback", "strict"],
+        "state": ["complete", "fallback", "partial"]
+      },
+      "unit": "requests",
+      "owner": "retrieval.service",
+      "privacy": "bounded-diagnostic",
+      "delivery": "implemented",
+      "purpose": "Successful retrieval coverage outcomes by bounded policy class."
+    },
+    {
       "name": "mycel_retrieval_coverage_failures_total",
       "type": "counter",
       "labels": {
@@ -112,7 +162,7 @@
       "unit": "revisions",
       "owner": "retrieval.platform",
       "privacy": "bounded-diagnostic",
-      "delivery": "registered-unwired",
+      "delivery": "implemented",
       "purpose": "Diagnostic lag between authoritative and local subsystem revisions."
     }
   ]

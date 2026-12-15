@@ -122,6 +122,29 @@ func (f *retrievalAPITestLexicalExecutor) ExplainLexical(_ context.Context, requ
 	return retrievalservice.LexicalExplainResult{Operators: []retrievalservice.LexicalPlanOperator{{ID: "term", Kind: retrievalservice.LexicalOperatorTermScan}, {ID: "score", Kind: retrievalservice.LexicalOperatorScore, InputIDs: []string{"term"}}}, RequestedPolicy: request.Policy, ResolvedIndexID: request.IndexID, ResolvedIndexVersionID: request.IndexVersionID, ResolvedRanking: indexmodel.LexicalRankingConfiguration{Algorithm: indexmodel.LexicalRankingBM25}}, nil
 }
 
+type retrievalAPITestObserver struct {
+	coveragePolicy string
+	coverageState  string
+	budgets        map[string]string
+	lags           map[string]uint64
+}
+
+func (o *retrievalAPITestObserver) ObserveRetrievalCoverage(policy, state string) {
+	o.coveragePolicy, o.coverageState = policy, state
+}
+func (o *retrievalAPITestObserver) ObserveRetrievalBudget(kind, outcome string) {
+	if o.budgets == nil {
+		o.budgets = map[string]string{}
+	}
+	o.budgets[kind] = outcome
+}
+func (o *retrievalAPITestObserver) SetRevisionLag(subsystem, kind string, lag uint64) {
+	if o.lags == nil {
+		o.lags = map[string]uint64{}
+	}
+	o.lags[subsystem+":"+kind] = lag
+}
+
 type retrievalAPITestQueries struct{ calls int }
 
 func (f *retrievalAPITestQueries) NewExecution() *retrievalservice.QueryEmbeddingExecution {
@@ -227,6 +250,8 @@ func TestPhase8TypedLexicalExecuteAndExplain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	observer := &retrievalAPITestObserver{}
+	service.WithObservabilityObserver(observer)
 	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
 	spec := lexicalRetrievalAPITestSpec()
 	response, err := service.ExecuteRetrieval(ctx, &clientv1.ExecuteRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "00000000-0000-4000-8000-000000000010"}, ReadContext: &commonv1.ReadContext{Selector: &commonv1.ReadContext_ExactRevision{ExactRevision: &commonv1.DomainRevision{ConsistencyDomainId: "00000000-0000-4000-8000-000000000010", Revision: 7}}}, Retrieval: spec, RetrievalRequestId: "request-1"})
@@ -238,6 +263,9 @@ func TestPhase8TypedLexicalExecuteAndExplain(t *testing.T) {
 	}
 	if len(response.GetResults()) != 1 || response.GetResults()[0].GetLexicalEvidence().GetLexicalDocumentId() == "" || response.GetResults()[0].GetVectorEvidence() != nil || response.GetReadEvidence().GetAccessPaths()[0].GetKind() != commonv1.RetrievalAccessPathKind_RETRIEVAL_ACCESS_PATH_KIND_LEXICAL || response.GetExecutionStatistics().GetPostingsDecoded() != 2 {
 		t.Fatalf("response=%+v", response)
+	}
+	if observer.coveragePolicy != "strict" || observer.coverageState != "complete" || observer.budgets["candidates"] != "within" || observer.budgets["lexical_documents"] != "within" || observer.lags["lexical:searchable"] != 0 || observer.lags["retrieval:security"] != 0 {
+		t.Fatalf("observer=%+v", observer)
 	}
 	explained, err := service.ExplainRetrieval(ctx, &clientv1.ExplainRetrievalRequest{Scope: &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "00000000-0000-4000-8000-000000000010"}, Retrieval: spec})
 	if err != nil {

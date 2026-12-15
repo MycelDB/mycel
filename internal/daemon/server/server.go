@@ -230,6 +230,14 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		}); ok {
 			setter.SetObservabilityObserver(diagnostics)
 		}
+		if cfg.RetrievalManager != nil {
+			cfg.RetrievalManager.SetObservabilityObserver(diagnostics)
+		}
+		if setter, ok := cfg.SemanticManager.(interface {
+			SetObservabilityObserver(daemonsemantic.ObservabilityObserver)
+		}); ok {
+			setter.SetObservabilityObserver(diagnostics)
+		}
 	}
 	unaryInterceptors = append(unaryInterceptors, clusterBackendUnaryAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.UnaryInterceptor(publicMethods), authSessionUnaryInterceptor(cfg.PrincipalManager, publicMethods), quiesceUnaryInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
 	streamInterceptors = append(streamInterceptors, clusterBackendStreamAuthInterceptor(cfg.BackendClient.AuthToken), cfg.TokenManager.StreamInterceptor(publicMethods), authSessionStreamInterceptor(cfg.PrincipalManager, publicMethods), quiesceStreamInterceptor(cfg.IngressGate, quiesceExempt, quiesceReadOnly))
@@ -409,7 +417,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		if constructErr != nil {
 			return nil, fmt.Errorf("construct retrieval service: %w", constructErr)
 		}
-		retrievalAPI.WithComposedRetrieval(cfg.SchemaManager, cfg.GraphManager)
+		retrievalAPI.WithComposedRetrieval(cfg.SchemaManager, cfg.GraphManager).WithObservabilityObserver(diagnostics)
 		if cfg.SearchProfileManager != nil {
 			retrievalAPI.WithSearchProfiles(cfg.SearchProfileManager, cfg.GraphManager)
 		}

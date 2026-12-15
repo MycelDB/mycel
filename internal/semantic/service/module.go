@@ -47,6 +47,11 @@ var _ runtime.StatusReporter = (*Module)(nil)
 type semanticGateContextKey struct{}
 type semanticRebuildContextKey struct{}
 
+type ObservabilityObserver interface {
+	SetManagedGenerationWork(state string, count uint64)
+	ObserveManagedGenerationRetry(reason string)
+}
+
 type Module struct {
 	mu                               sync.Mutex
 	raftAppliedCommandsMu            sync.Mutex
@@ -96,6 +101,9 @@ type Module struct {
 	semanticLeadershipProbe          func(domainspace.SpaceID) (consensus.NodeID, uint64, bool, error)
 	raftAppliedCommands              map[string]struct{}
 	raftAppliedCommandsPersistHook   func(stage string)
+	observabilityMu                  sync.Mutex
+	observer                         ObservabilityObserver
+	generationWorkBySpace            map[domainspace.SpaceID]map[string]uint64
 }
 
 type MaintenanceStats struct {
@@ -115,10 +123,28 @@ func NewModule(config ...Config) *Module {
 		cfg = config[0]
 	}
 
-	return &Module{spaces: map[domainspace.SpaceID]storesemantic.SpaceManager{}, maintenanceManagers: map[domainspace.SpaceID]storesemantic.MaintenanceManager{}, gate: quiesce.NewGate(ModuleName), maintenanceConfig: cfg.MaintenanceConfig, schemas: cfg.SchemaReader, graphs: cfg.GraphReader, graphRevisions: cfg.GraphRevisionReader, inferenceInvoker: cfg.InferenceInvoker, inferenceProjection: cfg.InferenceProjection}
+	return &Module{spaces: map[domainspace.SpaceID]storesemantic.SpaceManager{}, maintenanceManagers: map[domainspace.SpaceID]storesemantic.MaintenanceManager{}, gate: quiesce.NewGate(ModuleName), maintenanceConfig: cfg.MaintenanceConfig, schemas: cfg.SchemaReader, graphs: cfg.GraphReader, graphRevisions: cfg.GraphRevisionReader, inferenceInvoker: cfg.InferenceInvoker, inferenceProjection: cfg.InferenceProjection, generationWorkBySpace: map[domainspace.SpaceID]map[string]uint64{}}
 }
 
 func (m *Module) Name() string { return ModuleName }
+
+func (m *Module) SetObservabilityObserver(observer ObservabilityObserver) {
+	if m == nil {
+		return
+	}
+	m.observabilityMu.Lock()
+	m.observer = observer
+	m.observabilityMu.Unlock()
+}
+
+func (m *Module) ObserveManagedGenerationRetry(reason string) {
+	m.observabilityMu.Lock()
+	observer := m.observer
+	m.observabilityMu.Unlock()
+	if observer != nil {
+		observer.ObserveManagedGenerationRetry(reason)
+	}
+}
 
 func (m *Module) WithAuthorizationRevisionSink(sink AuthorizationRevisionSink) *Module {
 	m.mu.Lock()
@@ -885,6 +911,11 @@ func (m *Module) AnalyzeDirtyWork(ctx context.Context, in AnalyzeInput) (result 
 	if err != nil {
 		return semanticmaintenance.AnalyzeResult{}, err
 	}
+	defer func() {
+		if err == nil {
+			_ = m.refreshManagedGenerationWork(ctx, in.SpaceID, maintenanceMgr)
+		}
+	}()
 	reader, err := m.graphReader(ctx, in.SpaceID)
 	if err != nil {
 		return semanticmaintenance.AnalyzeResult{}, err
@@ -1019,7 +1050,7 @@ func (m *Module) ProcessDirtyWork(ctx context.Context, in ProcessInput) (semanti
 	if err != nil {
 		return semanticmaintenance.WorkerResult{}, err
 	}
-	res, err := semanticmaintenance.Worker{GlobalManager: m.GlobalManager(), SpaceManager: mgr, MaintenanceManager: maintenanceMgr, Backfill: runner, VectorBackend: runner.VectorBackend, Config: workerConfigFromDaemon(m.maintenanceConfig), SkipWorkItem: m.skipSemanticDisabledWorkItem, ResolveGeneration: m.semanticGenerationForWork, AuthorizeWorkItem: m.authorizeSemanticWorkItem, AcquireWorkItem: m.acquireSemanticWorkItem}.ProcessOnce(ctx, in.Limit)
+	res, err := semanticmaintenance.Worker{GlobalManager: m.GlobalManager(), SpaceManager: mgr, MaintenanceManager: maintenanceMgr, Backfill: runner, VectorBackend: runner.VectorBackend, Config: workerConfigFromDaemon(m.maintenanceConfig), SkipWorkItem: m.skipSemanticDisabledWorkItem, ResolveGeneration: m.semanticGenerationForWork, AuthorizeWorkItem: m.authorizeSemanticWorkItem, AcquireWorkItem: m.acquireSemanticWorkItem, Observer: m}.ProcessOnce(ctx, in.Limit)
 	if err != nil {
 		return res, err
 	}
@@ -1043,6 +1074,7 @@ func (m *Module) syncSemanticDirtyCounts(ctx context.Context, spaceID domainspac
 	if err != nil {
 		return err
 	}
+	m.observeManagedGenerationWork(spaceID, items)
 	now := time.Now().UTC()
 	pendingRule := map[domainsemantic.SemanticRuleID]int{}
 	pendingIndex := map[domainsemantic.SemanticIndexID]int{}
@@ -1106,6 +1138,53 @@ func (m *Module) syncSemanticDirtyCounts(ctx context.Context, spaceID domainspac
 		}
 	}
 	return nil
+}
+
+func (m *Module) refreshManagedGenerationWork(ctx context.Context, spaceID domainspace.SpaceID, manager storesemantic.MaintenanceManager) error {
+	items, err := manager.ListDirtyWorkItems(ctx)
+	if err != nil {
+		return err
+	}
+	m.observeManagedGenerationWork(spaceID, items)
+	return nil
+}
+
+func (m *Module) observeManagedGenerationWork(spaceID domainspace.SpaceID, items []domainsemantic.SemanticDirtyWorkItem) {
+	now := time.Now().UTC()
+	counts := map[string]uint64{"pending": 0, "retry_wait": 0, "running": 0, "failed": 0}
+	for _, item := range items {
+		switch item.Status {
+		case domainsemantic.SemanticDirtyWorkStatusPending:
+			if item.EarliestRunAt != nil && item.EarliestRunAt.After(now) {
+				counts["retry_wait"]++
+			} else {
+				counts["pending"]++
+			}
+		case domainsemantic.SemanticDirtyWorkStatusRunning:
+			counts["running"]++
+		case domainsemantic.SemanticDirtyWorkStatusFailed:
+			counts["failed"]++
+		}
+	}
+	m.observabilityMu.Lock()
+	if m.generationWorkBySpace == nil {
+		m.generationWorkBySpace = map[domainspace.SpaceID]map[string]uint64{}
+	}
+	m.generationWorkBySpace[spaceID] = counts
+	totals := map[string]uint64{"pending": 0, "retry_wait": 0, "running": 0, "failed": 0}
+	for _, spaceCounts := range m.generationWorkBySpace {
+		for state, count := range spaceCounts {
+			totals[state] += count
+		}
+	}
+	observer := m.observer
+	m.observabilityMu.Unlock()
+	if observer == nil {
+		return
+	}
+	for _, state := range []string{"pending", "retry_wait", "running", "failed"} {
+		observer.SetManagedGenerationWork(state, totals[state])
+	}
 }
 
 func (m *Module) BackfillIndex(ctx context.Context, in semanticbackfill.Input) (semanticbackfill.Result, error) {

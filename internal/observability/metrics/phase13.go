@@ -7,7 +7,11 @@ const (
 	RequestsTotalMetric             = "mycel_requests_total"
 	RequestDurationSecondsMetric    = "mycel_request_duration_seconds"
 	RevisionLagMetric               = "mycel_revision_lag"
+	RetrievalCoverageMetric         = "mycel_retrieval_coverage_total"
 	RetrievalCoverageFailuresMetric = "mycel_retrieval_coverage_failures_total"
+	RetrievalBudgetOutcomesMetric   = "mycel_retrieval_budget_outcomes_total"
+	ManagedGenerationWorkMetric     = "mycel_managed_generation_work"
+	ManagedGenerationRetriesMetric  = "mycel_managed_generation_retries_total"
 	MaintenanceOperationsMetric     = "mycel_maintenance_operations_total"
 	InferenceAttemptsMetric         = "mycel_inference_attempts_total"
 	ProviderRequestsMetric          = "mycel_provider_requests_total"
@@ -27,6 +31,22 @@ func (m *Phase13) SetDaemonReadiness(ready bool) {
 		value = 1
 	}
 	_ = m.registry.Set(DaemonReadinessMetric, nil, value)
+}
+
+func (m *Phase13) ObserveRetrievalCoverage(policy, state string) {
+	_ = m.registry.Add(RetrievalCoverageMetric, map[string]string{"policy": policy, "state": state}, 1)
+}
+
+func (m *Phase13) ObserveRetrievalBudget(kind, outcome string) {
+	_ = m.registry.Add(RetrievalBudgetOutcomesMetric, map[string]string{"kind": kind, "outcome": outcome}, 1)
+}
+
+func (m *Phase13) SetManagedGenerationWork(state string, count uint64) {
+	_ = m.registry.Set(ManagedGenerationWorkMetric, map[string]string{"state": state}, float64(count))
+}
+
+func (m *Phase13) ObserveManagedGenerationRetry(reason string) {
+	_ = m.registry.Add(ManagedGenerationRetriesMetric, map[string]string{"reason": reason}, 1)
 }
 
 func (m *Phase13) ObserveMaintenanceOperation(operation, outcome string) {
@@ -70,8 +90,24 @@ func phase13Definitions() []Definition {
 			Labels: []Label{{Name: "subsystem", AllowedValues: []string{"graph", "embedding", "index", "lexical", "retrieval", "query"}}, {Name: "kind", AllowedValues: []string{"data", "security", "searchable", "durable", "statistics"}}},
 		},
 		{
+			Name: RetrievalCoverageMetric, Help: "Successful retrieval coverage outcomes by bounded policy class.", Type: Counter,
+			Labels: []Label{{Name: "policy", AllowedValues: []string{"strict", "bounded_wait", "allow_partial", "fallback"}}, {Name: "state", AllowedValues: []string{"complete", "fallback", "partial"}}},
+		},
+		{
 			Name: RetrievalCoverageFailuresMetric, Help: "Retrieval requests that failed or degraded because complete coverage was unavailable.", Type: Counter,
 			Labels: []Label{{Name: "reason", AllowedValues: []string{"missing_generation", "stale_generation", "retention_expired", "budget_exhausted", "fallback_rejected", "security_fence"}}, {Name: "policy", AllowedValues: []string{"strict", "bounded_wait", "allow_partial", "fallback", "unknown"}}},
+		},
+		{
+			Name: RetrievalBudgetOutcomesMetric, Help: "Retrieval request outcomes at bounded execution-budget dimensions.", Type: Counter,
+			Labels: []Label{{Name: "kind", AllowedValues: []string{"candidates", "lexical_bytes", "lexical_documents", "postings", "retained_memory", "term_expansions", "unknown", "vector_bytes", "vectors"}}, {Name: "outcome", AllowedValues: []string{"exhausted", "partial", "within"}}},
+		},
+		{
+			Name: ManagedGenerationWorkMetric, Help: "Current managed-generation work items by bounded lifecycle state.", Type: Gauge,
+			Labels: []Label{{Name: "state", AllowedValues: []string{"failed", "pending", "retry_wait", "running"}}},
+		},
+		{
+			Name: ManagedGenerationRetriesMetric, Help: "Durably recorded managed-generation retries by bounded reason class.", Type: Counter,
+			Labels: []Label{{Name: "reason", AllowedValues: []string{"authorization", "configuration", "internal", "provider", "rate_limited", "storage"}}},
 		},
 		{
 			Name: MaintenanceOperationsMetric, Help: "Retrieval maintenance operation terminal outcomes.", Type: Counter,
