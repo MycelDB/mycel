@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8A",
+  "classification": "development-arm64-global-navigation-100k-stress-matrix",
+  "qualification_status": "failed_advancement_gate",
+  "source_revisions": {
+    "mycel": "453a0d04b6797561be4d4660e4174f4d7a8da6e4",
+    "mycel_lab": "2d74d8eb652308d80bd77c66449056af8e039309"
+  },
+  "post_run_validation_revisions": {
+    "mycel": "174d70e9d8418b2c987c5be957379a685ced0183",
+    "mycel_lab": "4d4a7cbe213c52df2b64e66c75e3226552cc68cd"
+  },
+  "source_trees_clean_during_measurement": true,
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736,
+    "latency_classification": "development_directional_only"
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "class": "STRESS",
+    "metric": "INNER_PRODUCT",
+    "population": 100000,
+    "dimensions": 768,
+    "queries": 100,
+    "selectivity_basis_points": [10000, 1000, 100, 10],
+    "dataset_sha256": "b68ce6d28d9761ef0accb1a1967e1a467415ba83bdfe48354e3fc74ab6ff765b",
+    "ground_truth_sha256": "3481c0697ed24178bc649eb26c7bb1a09139ef40823fdc94243ad42f525ef549"
+  },
+  "fixed_configuration": {
+    "maximum_connections": 16,
+    "maximum_base_connections": 32,
+    "construction_effort": 200,
+    "neighbor_selection_mode": "DIVERSIFIED",
+    "candidate_extension": false,
+    "navigation_mode": "DIRECT_METRIC",
+    "candidate_budget": 500000,
+    "exact_filtered_candidate_threshold": 256,
+    "exact_fallback_selectivity_basis_points": [10],
+    "authoritative_float32_reranking": true,
+    "navigation_scores_public": false
+  },
+  "advancement_gate": {
+    "minimum_recall_at_10_every_selectivity": 0.98,
+    "maximum_p95_nanoseconds_for_headroom": 25000000,
+    "maximum_candidates_per_search_for_headroom": 250000,
+    "maximum_working_bytes": 536870912,
+    "zero_truncation_required": true
+  },
+  "independent_segment_baseline": {
+    "segment_entries": 25000,
+    "segment_count": 4,
+    "search_effort_per_segment": 1600,
+    "recall_at_10_by_selectivity": {
+      "10000": 0.971,
+      "1000": 0.973,
+      "100": 1.0,
+      "10": 1.0
+    },
+    "p95_nanoseconds": 43675000,
+    "truncated_searches": 0,
+    "candidates_examined_across_400_searches": 16881868,
+    "advancement_qualified": false
+  },
+  "candidate_runs": [
+    {
+      "configuration_id": "global-signed_int8-d256-xf256",
+      "projection": "SIGNED_HADAMARD",
+      "encoding": "SIGNED_INT8",
+      "navigation_dimensions": 256,
+      "search_efforts": [200, 400, 800, 1600],
+      "build_nanoseconds": 339833754666,
+      "resident_graph_bytes": 44639648,
+      "admitted_working_bytes": 78194080,
+      "peak_heap_allocated_bytes": 729217728,
+      "peak_system_memory_bytes": 866185688,
+      "graph_sha256": "b228a218b4feafdc799a948c63a0120aa3d4a285a4089c5df688138f3abcc96f",
+      "result_sha256": "862c71e98a3cabea7e45e22e0bef61e7aeb32cb38dbf9f4c92aec1ae1c7b0c94",
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.444,
+        "1000": 0.325,
+        "100": 0.203,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 14686500,
+        "1000": 10094875,
+        "100": 9827874,
+        "10": 71625
+      },
+      "maximum_examined_per_search_at_effort_1600": 34707,
+      "maximum_authoritative_vectors_scored_at_effort_1600": 1600,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    },
+    {
+      "configuration_id": "global-signed_int8-d256-xf256-high-effort",
+      "projection": "SIGNED_HADAMARD",
+      "encoding": "SIGNED_INT8",
+      "navigation_dimensions": 256,
+      "search_efforts": [3200, 4096],
+      "build_nanoseconds": 341897543542,
+      "resident_graph_bytes": 44639648,
+      "admitted_working_bytes": 78194080,
+      "peak_heap_allocated_bytes": 729793608,
+      "peak_system_memory_bytes": 865333720,
+      "graph_sha256": "b228a218b4feafdc799a948c63a0120aa3d4a285a4089c5df688138f3abcc96f",
+      "result_sha256": "e190c3472b4cc5fcb1cc07154d3241e1947fd1c39e24f20a03a1680f60172fd6",
+      "recall_at_10_at_effort_4096": {
+        "10000": 0.667,
+        "1000": 0.516,
+        "100": 0.368,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_4096": {
+        "10000": 25788876,
+        "1000": 20570166,
+        "100": 20004666,
+        "10": 73292
+      },
+      "maximum_examined_per_search_at_effort_4096": 60682,
+      "maximum_authoritative_vectors_scored_at_effort_4096": 4096,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    },
+    {
+      "configuration_id": "global-float32-d256-xf256",
+      "projection": "SIGNED_HADAMARD",
+      "encoding": "FLOAT32",
+      "navigation_dimensions": 256,
+      "search_efforts": [200, 400, 800, 1600],
+      "build_nanoseconds": 549269987083,
+      "resident_graph_bytes": 121039648,
+      "admitted_working_bytes": 154594080,
+      "peak_heap_allocated_bytes": 879018904,
+      "peak_system_memory_bytes": 1011028472,
+      "graph_sha256": "e5113584e41435f442fbac43637344a0159e84f8108704cd49d37d881b7b50ed",
+      "result_sha256": "afb64b431840a508bb0bd31d27aaa91a2ef0c9b294bc55d8885ab91003d3a985",
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.427,
+        "1000": 0.299,
+        "100": 0.198,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 17109666,
+        "1000": 14634875,
+        "100": 14637209,
+        "10": 70292
+      },
+      "maximum_examined_per_search_at_effort_1600": 34645,
+      "maximum_authoritative_vectors_scored_at_effort_1600": 1600,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    },
+    {
+      "configuration_id": "global-float32-d768-xf256",
+      "projection": "IDENTITY",
+      "encoding": "FLOAT32",
+      "navigation_dimensions": 768,
+      "search_efforts": [200, 400, 800, 1600],
+      "build_nanoseconds": 1874361074167,
+      "resident_graph_bytes": 325839648,
+      "admitted_working_bytes": 359394080,
+      "peak_heap_allocated_bytes": 1282824856,
+      "peak_system_memory_bytes": 1420160584,
+      "graph_sha256": "b0332db288f613bb991231ee47d7b53f0286c94c2328971776341dd439816a73",
+      "result_sha256": "8b9269f5b94f9d73f392fc4782c3f46b63116977f140fdde5c44857821759c09",
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.688,
+        "1000": 0.664,
+        "100": 0.588,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 40655875,
+        "1000": 36389917,
+        "100": 36176708,
+        "10": 71292
+      },
+      "maximum_examined_per_search_at_effort_1600": 37881,
+      "maximum_authoritative_vectors_scored_at_effort_1600": 1600,
+      "truncated_searches": 0,
+      "million_vector_reserved_graph_bytes": 3225266688,
+      "million_vector_memory_admitted": false,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    }
+  ],
+  "diagnostic_conclusions": {
+    "signed_int8_quantization_is_primary_failure": false,
+    "projection_is_quality_loss_source": true,
+    "single_global_m16_topology_meets_stress_gate": false,
+    "packed_implementation_matches_object_graph_topology": true,
+    "smaller_projection_dimensions_dominated_without_run": true,
+    "representative_datasets_skipped_after_stress_failure": true,
+    "zero_truncation_preserved": true,
+    "memory_admission_preserved_for_compact_candidates": true,
+    "candidate_ceiling_raised": false,
+    "memory_ceiling_raised": false
+  },
+  "evidence": {
+    "lab_scenario": "SR-ANN-GLOBAL-MATRIX-001",
+    "lab_scenario_status": "passed_evidence_capture_candidate_failed_gate",
+    "lab_report_sha256": "b4679c26b7910987a89971a77e5e143ba69ef7f7bc8cd2c6241497b328be771b",
+    "lab_contract_sha256": "f34c133b2d7ccbe6489ee25b352ecd14e79a2420f60e5c5bcfa2bed6b7804b4c",
+    "lab_int8_256_log_sha256": "3a87dcd458ff75d02e0df6e462a938d2e5ae26159a33b7c4407da411c07f9762",
+    "float32_256_log_sha256": "b8278bd298f794456cd4a98e32f7917fedccf50197c5bf8de89c07bcaf1f22e7",
+    "float32_768_log_sha256": "b975967354f55515e6d7bbb67f31a3825e0b064f891b835d40b4412dec2a0024",
+    "int8_256_high_effort_log_sha256": "fe9911a7679e78c830c553512480438475d8d53a653fb630dad9dc646a080802",
+    "official_redaction_passed": true,
+    "manual_log_forbidden_token_scan_passed": true,
+    "output_bounded": true
+  },
+  "decision": {
+    "compact_global_candidate_selected": false,
+    "full_dimensional_candidate_selected": false,
+    "projection_dimension_selected": false,
+    "navigation_encoding_selected": false,
+    "physical_format_selected": false,
+    "serving_integration_authorized": false,
+    "million_vector_run_authorized": false,
+    "next_review_required": true,
+    "next_review_options": [
+      "improve global graph navigability within the unchanged memory and effort ceilings",
+      "evaluate a deterministic compact representation that preserves full-dimensional inner-product ordering better than an oblivious projection",
+      "consider a full-dimensional external or paged global builder only with a bounded serving representation",
+      "amend Technical Design Baseline 2.0 explicitly rather than weakening release gates"
+    ]
+  }
+}

@@ -239,17 +239,17 @@ func parseGQLParamValue(value string) any {
 	return value
 }
 
-func protoParamsFromAny(params map[string]any) map[string]*structpb.Value {
+func protoParamsFromAny(params map[string]any) map[string]*clientv1.QueryParameterValue {
 	if len(params) == 0 {
 		return nil
 	}
-	out := make(map[string]*structpb.Value, len(params))
+	out := make(map[string]*clientv1.QueryParameterValue, len(params))
 	for key, value := range params {
 		protoValue, err := structpb.NewValue(value)
 		if err != nil {
 			continue
 		}
-		out[key] = protoValue
+		out[key] = &clientv1.QueryParameterValue{Value: &clientv1.QueryParameterValue_ScalarOrStructured{ScalarOrStructured: protoValue}}
 	}
 	return out
 }

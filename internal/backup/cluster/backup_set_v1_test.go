@@ -42,6 +42,21 @@ func TestValidateProductionBackupSetRejectsMissingComplete(t *testing.T) {
 	assertBackupSetIssue(t, report, "complete_marker_missing")
 }
 
+func TestParseProductionBackupDocumentsRejectUnknownFieldsAndTrailingContent(t *testing.T) {
+	if _, err := ParseBackupSetDocument([]byte(`{"schema":"mycel.backup_set","unknown":true}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("manifest unknown-field error=%v", err)
+	}
+	if _, err := ParseBackupSetDocument([]byte(`{} {}`)); err == nil || !strings.Contains(err.Error(), "trailing JSON content") {
+		t.Fatalf("manifest trailing-content error=%v", err)
+	}
+	if _, err := ParseCompleteMarker([]byte(`{"schema":"mycel.backup_complete","unknown":true}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("marker unknown-field error=%v", err)
+	}
+	if _, err := ParseCompleteMarker([]byte(`{} {}`)); err == nil || !strings.Contains(err.Error(), "trailing JSON content") {
+		t.Fatalf("marker trailing-content error=%v", err)
+	}
+}
+
 func TestValidateProductionBackupSetRejectsManifestChecksumMismatch(t *testing.T) {
 	dir := writeProductionBackupSetFixture(t, func(m *BackupSetManifestV1) {})
 	path := filepath.Join(dir, BackupSetManifestName)

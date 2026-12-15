@@ -38,7 +38,15 @@ func (s RaftStateMachine) ApplyCommand(ctx context.Context, apply consensus.Appl
 	if s.Manager == nil {
 		return nil
 	}
-	return s.Manager.applySchemaRaftCommand(ctx, apply, cmd, s.PartitionCount)
+	if err := s.Manager.applySchemaRaftCommand(ctx, apply, cmd, s.PartitionCount); err != nil {
+		switch status.Code(err) {
+		case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
+			return consensus.NewCommandRejection(err)
+		default:
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, partitionCount uint32) {
@@ -51,6 +59,31 @@ func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup, partitionC
 func (m *SchemaManager) EnableExperimentalRaft(groups *consensus.MultiGroup, partitionCount uint32) {
 	m.raftGroups = groups
 	m.raftPartitionCount = partitionCount
+}
+
+func (m *SchemaManager) EnsureLinearizableRead(ctx context.Context, domainID graph.DomainID) error {
+	if m.domainAuthority != nil {
+		spaceID, err := m.resolveDomainSpace(ctx, "", domainID)
+		if err != nil {
+			return err
+		}
+		return m.domainAuthority.EnsureLinearizableDomainSchemaRead(ctx, spaceID)
+	}
+	if m.raftGroups == nil {
+		return nil
+	}
+	partitionID, err := schemaPartition(domainID, m.raftPartitionCount)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "schema raft partition could not be resolved: %v", err)
+	}
+	group, ok := m.raftGroups.Group(consensus.PartitionGroupID(partitionID))
+	if !ok || group == nil || group.Leader() == 0 {
+		return status.Errorf(codes.Unavailable, "schema raft partition group %d is unavailable", partitionID)
+	}
+	if _, err := group.LinearizableRead(ctx); err != nil {
+		return status.Errorf(codes.Unavailable, "schema raft partition group %d linearizable read is unavailable", partitionID)
+	}
+	return nil
 }
 
 func (m *SchemaManager) buildSchemaPutRaftCommand(value schemaPutRecord, partitionCount uint32, commandID string) (consensus.RaftCommand, error) {

@@ -36,6 +36,13 @@ type Node struct {
 
 	CreatedAt time.Time
 	UpdatedAt time.Time
+
+	// EntityRevision and DataRevisions are internal MVCC evidence populated by
+	// graph storage. CanonicalFields persists stable field-identity keyed values
+	// while public APIs continue to use name-keyed bucket adapters.
+	EntityRevision  uint64
+	DataRevisions   map[string]uint64
+	CanonicalFields map[string]any
 }
 
 // PayloadText returns the canonical text payload for indexing/display. It

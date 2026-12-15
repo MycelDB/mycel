@@ -64,11 +64,12 @@ fi
 
 search_external_go() {
   local pattern="$1"
+  local repository_relative="$2"
   if command -v rg >/dev/null 2>&1; then
-    rg -n "$pattern" . --glob '*.go' --glob '!myceldb/mycel/**' --glob '!**/vendor/**'
+    rg -n "$pattern" . --glob '*.go' --glob "!${repository_relative}/**" --glob '!**/vendor/**'
   else
     find . -type f -name '*.go' \
-      -not -path './myceldb/mycel/*' \
+      -not -path "./${repository_relative}/*" \
       -not -path '*/vendor/*' \
       -print0 | xargs -0 grep -n -E "$pattern"
   fi
@@ -108,8 +109,18 @@ if [[ -n "$workspace_root" ]]; then
     echo "public-surface check failed: workspace does not exist: $workspace_root" >&2
     fail=1
   else
-    external_hits="$(cd "$workspace_root" && search_external_go 'github\.com/myceldb/mycel(/(domain|store|query|engine|session|$)|")' || true)"
-    if [[ -n "$external_hits" ]]; then
+    workspace_absolute="$(cd "$workspace_root" && pwd)"
+    repository_relative=""
+    if [[ "$repo_root" == "$workspace_absolute"/* ]]; then
+      repository_relative="${repo_root#"$workspace_absolute"/}"
+    fi
+    if [[ -z "$repository_relative" ]]; then
+      echo "public-surface check failed: repository is not contained by workspace: $workspace_root" >&2
+      fail=1
+    else
+      external_hits="$(cd "$workspace_absolute" && search_external_go 'github\.com/myceldb/mycel(/(domain|store|query|engine|session|$)|")' "$repository_relative" || true)"
+    fi
+    if [[ -n "${external_hits:-}" ]]; then
       print_block "public-surface check failed: external consumers import Mycel implementation packages" "$external_hits"
       fail=1
     fi

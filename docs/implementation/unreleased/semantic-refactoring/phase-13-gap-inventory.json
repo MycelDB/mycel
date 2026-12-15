@@ -1,0 +1,94 @@
+{
+  "contract": "semantic-refactoring-phase-13-gap-inventory-v1",
+  "capturedAgainst": {
+    "branch": "refactor_retrieval_phase13",
+    "phase12ExitReview": "phase-12-exit-review.md",
+    "phase13Plan": "phase-13-distributed-hardening-release-evidence-implementation-plan.md"
+  },
+  "closed": [
+    {
+      "id": "release-evidence-contract",
+      "status": "implemented",
+      "evidence": "mycel-lab release-evidence v1 schema, semantic validator, file hash verification and CLI"
+    },
+    {
+      "id": "bounded-metric-registry",
+      "status": "implemented",
+      "evidence": "phase-13-metric-registry.json plus readiness, bounded gRPC outcome/duration, revision/security lag, retrieval success/failure coverage and budget outcomes, managed-generation backlog/retries, maintenance terminals, authoritative inference-attempt terminals, and provider-request instruments"
+    },
+    {
+      "id": "console-deterministic-browser",
+      "status": "implemented",
+      "evidence": "Playwright deterministic project with explicit loopback sanitized fixture transport"
+    },
+    {
+      "id": "lab-initial-source-qualification",
+      "status": "implemented",
+      "evidence": "SR-PHASE13-EVIDENCE-CONTRACT-001, SR-PHASE13-METRICS-001, SR-PHASE13-REFERENCE-WORKLOAD-001 and SR-PHASE13-CONSOLE-DETERMINISTIC-001"
+    },
+    {
+      "id": "reference-workload-contracts",
+      "status": "implemented-source-contract",
+      "evidence": "retrieval_reference_v1.json exact, lexical, weighted-RRF, graph-assisted and mixed cases plus the Lab phase13 retrieval workload schema with deterministic mutation, continuation, invalid-token, security-churn and cold/warm dimensions"
+    },
+    {
+      "id": "sdk-continuation-error-interoperability",
+      "status": "implemented-source-contract",
+      "evidence": "API-canonical binary fixture plus byte-identical Go/Rust tests for opaque retrieval and maintenance cursors, first-page input omission, typed structured errors, string-safe uint64 values, and exact storage inventory, plan and confirmation evidence without SDK synthesis"
+    },
+    {
+      "id": "maintenance-state-integrity",
+      "status": "implemented-source-contract",
+      "evidence": "strict unknown-field rejection, digest and target rebinding, duplicate rejection, lifecycle validation, atomic persistence and all-kind restart terminalization tests"
+    },
+    {
+      "id": "maintenance-failover-integrity",
+      "status": "implemented-source-contract",
+      "evidence": "all executable maintenance kinds fail closed as DAEMON_RESTARTED after restart; index and semantic publication are leader/term fenced; corrupt derived generations are quarantined and rebuilt while predecessors remain serving; authoritative vector mappings are checksum-validated and rebound to the graph revision through read-only maintenance validation and storage inspection"
+    },
+    {
+      "id": "backup-manifest-hardening",
+      "status": "implemented-source-contract",
+      "evidence": "node backup manifests bind checksummed authoritative vector-pool identities, published/superseded embedding-set digests, and rebuildable projection-generation provenance; production backup-set node artifacts carry the retrieval-evidence checksum; restore revalidates node evidence and preserved-identity fencing is bound to the source cluster, backup completion time, opaque fence token and non-empty unique endpoints; production backup-set and COMPLETE documents reject unknown fields and trailing JSON content",
+      "boundary": "no destructive restore, retained-volume mutation or reset was executed"
+    },
+    {
+      "id": "reference-workload-execution",
+      "status": "implemented-disposable-daemon-contract",
+      "evidence": "a disposable in-process gRPC daemon runs the production RetrievalService and QueryService adapters for exact vector, lexical, weighted-RRF hybrid, graph-assisted and mixed workloads; Retrieval RPC and GQL IDs, scores, ranks and tie-breaking match the pinned reference under cold/warm repetitions; every workload executes opaque continuation paging; tampered, expired/unavailable, cross-scope and cross-query tokens fail closed; authorization-revision churn fails closed; insert, update and delete phases are committed and the post-mutation result is revalidated under the race detector",
+      "boundary": "fixture-backed index boundaries make correctness-only claims and do not establish latency, throughput, capacity, destructive, live-cluster or ANN evidence"
+    },
+    {
+      "id": "ann-production-selection",
+      "status": "closed-not-selected",
+      "evidence": "Phase 13 preserved the accepted Phase 6 closure and emitted no ANN qualification or production claim",
+      "boundary": "HNSW, Vamana, IVF-Flat and IVF-PQ remain closed pending a new architecture review"
+    }
+  ],
+  "open": [
+    {
+      "id": "console-live-contract",
+      "status": "open-approval-bound",
+      "required": ["real Rust/Tauri mappings", "exact-revision disposable daemon", "optional disposable three-node cluster", "restart and failover browser flows"],
+      "boundary": "deterministic fixture evidence does not qualify live mappings"
+    },
+    {
+      "id": "distributed-reliability-execution",
+      "status": "open-approval-bound",
+      "required": ["three-node leader loss", "follower restart", "quorum loss and recovery", "rebuild and cancellation", "backup and restore"],
+      "boundary": "Compose, k3d and retained-volume mutation require separate approval and --confirm-destructive"
+    },
+    {
+      "id": "dedicated-performance-execution",
+      "status": "open-approval-bound",
+      "required": ["isolated amd64 AVX2 profile", "isolated arm64 NEON profile", "cluster performance profile", "five repetitions", "120-second warmup", "600-second measurement", "concurrency 1/8/32"],
+      "boundary": "correctness CI cannot establish latency, throughput or capacity claims"
+    },
+    {
+      "id": "coordinated-v027-release-line",
+      "status": "deferred",
+      "required": ["separate coordinated review", "exact release qualification", "API to daemon to SDKs to Console to Lab order"],
+      "boundary": "packages and compatibility metadata remain on v0.26"
+    }
+  ]
+}

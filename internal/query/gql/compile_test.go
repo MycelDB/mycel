@@ -27,6 +27,21 @@ func TestParseInsertNodeProducesAST(t *testing.T) {
 	}
 }
 
+func TestCompileProfileSearchPreservesImmutableIdentityAndBindings(t *testing.T) {
+	plan, err := CompileWithParams("MATCH (n:Note) SEARCH n USING PROFILE 'hybrid-notes' VERSION 'v1' PARAMETERS {query: $query, locale: $locale} AS hit RETURN n, SCORE(hit) AS score", map[string]any{"query": "private", "locale": "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, ok := plan.Operations[0].(planmodel.QueryNodesOperation)
+	if !ok || operation.Search == nil {
+		t.Fatalf("operation=%#v", plan.Operations)
+	}
+	search := operation.Search
+	if search.Kind != "profile" || search.ProfileID != "hybrid-notes" || search.ProfileVersionID != "v1" || !reflect.DeepEqual(search.ProfileParameters, map[string]string{"query": "query", "locale": "locale"}) {
+		t.Fatalf("search=%+v", search)
+	}
+}
+
 func TestCompileInsertNodeProducesPlan(t *testing.T) {
 	plan, err := Compile("INSERT (:Person {name: 'Alice', age: 42})")
 	if err != nil {

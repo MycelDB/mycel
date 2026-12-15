@@ -3,8 +3,33 @@ package hybrid
 import (
 	"errors"
 	"math"
+	"strconv"
 	"testing"
 )
+
+func TestFuseNamedArbitraryPathsAndStableTies(t *testing.T) {
+	results, err := FuseNamed([]NamedCandidate{
+		{EntityKey: "node:b", PathID: "lexical", RawScore: 7, Rank: 1},
+		{EntityKey: "node:a", PathID: "lexical", RawScore: 6, Rank: 1},
+		{EntityKey: "node:a", PathID: "semantic", RawScore: 0.8, Rank: 2},
+		{EntityKey: "node:a", PathID: "semantic", RawScore: 0.9, Rank: 3},
+	}, map[string]float64{"lexical": 2, "semantic": 1}, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].EntityKey != "node:a" {
+		t.Fatalf("results=%+v", results)
+	}
+	if len(results[0].Contributions) != 2 || results[0].Contributions[1].RawScore != 0.9 {
+		t.Fatalf("contributions=%+v", results[0].Contributions)
+	}
+	if results[1].EntityKey != "node:b" {
+		t.Fatalf("stable result=%+v", results[1])
+	}
+	if _, err := FuseNamed([]NamedCandidate{{EntityKey: "node:a", PathID: "x", Rank: 1}}, map[string]float64{"x": -1}, 60); err == nil {
+		t.Fatal("negative weight accepted")
+	}
+}
 
 func TestNormalizeWeightsDefaultsAndNormalizes(t *testing.T) {
 	defaults, err := NormalizeWeights(WeightOptions{})
@@ -158,6 +183,29 @@ func TestFuseRejectsInvalidCandidatesAndOptions(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkFuse10000Candidates(b *testing.B) {
+	const population = 10_000
+	candidates := make([]Candidate, population)
+	for index := range candidates {
+		rank := index + 1
+		candidates[index] = Candidate{
+			NodeID:   "node-" + strconv.Itoa(index),
+			Lexical:  &Source{RawScore: float64(population - index), Rank: rank},
+			Semantic: &Source{RawScore: float64(index) / population, Rank: population - index},
+		}
+	}
+	b.ReportAllocs()
+	for iteration := 0; iteration < b.N; iteration++ {
+		results, err := Fuse(candidates, Options{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		hybridBenchmarkSink = results
+	}
+}
+
+var hybridBenchmarkSink []Result
 
 func assertIDs(t *testing.T, results []Result, want []string) {
 	t.Helper()

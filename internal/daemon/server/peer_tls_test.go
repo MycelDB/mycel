@@ -10,6 +10,7 @@ import (
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
+	"go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -67,12 +68,19 @@ func TestClusterPeerTLS(t *testing.T) {
 			raftPool := backend.NewRaftClientConnPool(client)
 			defer raftPool.Close()
 			sender := backend.RaftMessageSender{Addr: srv.Addr(), Client: client, Pool: raftPool, Timeout: 2 * time.Second}
+			raftEnvelope := raftpb.Message{From: 1, To: 2, Type: raftpb.MsgHeartbeat, Term: 1}
+			raftMessage, err := raftEnvelope.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, call := range []struct {
 				name string
 				fn   func(context.Context) error
 			}{
 				{"membership", func(ctx context.Context) error { _, err := client.GetClusterView(ctx, srv.Addr()); return err }},
-				{"raft", func(ctx context.Context) error { return sender.SendRaftMessage(ctx, consensus.MessageEnvelope{}) }},
+				{"raft", func(ctx context.Context) error {
+					return sender.SendRaftMessage(ctx, consensus.MessageEnvelope{GroupID: consensus.SystemGroupID, From: 1, To: 2, Message: raftMessage})
+				}},
 				{"forwarding", func(ctx context.Context) error {
 					_, err := forwarding.ForwardClientRequest(ctx, srv.Addr(), backend.ForwardClientRequestInput{RequesterNode: 1, TargetNode: 2})
 					return err

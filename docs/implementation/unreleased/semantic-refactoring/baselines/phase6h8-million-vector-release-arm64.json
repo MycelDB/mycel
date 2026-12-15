@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8",
+  "classification": "clean-source-native-arm64-million-vector-release-gate",
+  "qualification_status": "failed_release_scale_candidate_budget_recall_latency",
+  "source_revisions": {
+    "mycel": "537fc3962b305f185ae6f4b4c0d1820ac7264b06",
+    "mycel_lab": "b73827c2d8b0afebc32b6b4d33929e6c1b0394e4"
+  },
+  "source_trees_clean": true,
+  "environment": {
+    "provider": "AWS EC2",
+    "region": "us-east-2",
+    "instance_type": "m7g.4xlarge",
+    "purchase_model": "on-demand",
+    "goos": "linux",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "logical_cpus": 16,
+    "total_memory_bytes": 66198306816,
+    "available_disk_bytes": 210724855808,
+    "root_volume_type": "gp3",
+    "root_volume_bytes": 214748364800,
+    "root_volume_iops": 3000,
+    "root_volume_throughput_mib_per_second": 125,
+    "preflight_load_average_1": 0.35,
+    "preflight_load_per_cpu": 0.021875,
+    "isolated_host_acknowledged": true,
+    "ephemeral_resources_deleted": true
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-1m-768-v1",
+    "class": "STRESS",
+    "population": 1000000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT",
+    "queries": 100,
+    "exact_top_k": 100,
+    "filter_selectivity_basis_points": [10000, 1000, 100, 10],
+    "dataset_sha256": "72f0be8a81c7daf39449492b5f7e9121d3af1693c987068e934d11f301dfbd47",
+    "ground_truth_sha256": "c94ce0d22b1a0d722d7672295017c6eacef60e20c55f83ecfaf13bd37d81d3ae"
+  },
+  "configuration": {
+    "maximum_connections": 16,
+    "maximum_base_connections": 32,
+    "construction_effort": 200,
+    "segment_entries": 25000,
+    "segment_count": 40,
+    "neighbor_selection_mode": "DIVERSIFIED",
+    "candidate_extension": false,
+    "navigation_mode": "DIRECT_METRIC",
+    "candidate_budget": 500000,
+    "exact_filtered_candidate_threshold": 2048,
+    "search_effort": 1600,
+    "maximum_search_effort": 4096,
+    "concurrent_segment_searches": 8
+  },
+  "construction": {
+    "build_nanoseconds": 18395671514879,
+    "write_nanoseconds": 409219445501,
+    "open_nanoseconds": 21730862069,
+    "build_total_allocated_bytes": 282121442232,
+    "peak_heap_allocated_bytes": 7173431832,
+    "peak_system_memory_bytes": 8327170792,
+    "artifact_bytes": 3228606191,
+    "artifact_sha256": "bf59b425861880c16d77815e95e43aed80a36910f7e3b5361fc420bc1216ae5c"
+  },
+  "cold_results": {
+    "recall_at_10_by_selectivity": {
+      "10000": 0.839,
+      "1000": 0.816,
+      "100": 0.748,
+      "10": 1.0
+    },
+    "p50_nanoseconds": 133123740,
+    "p95_nanoseconds": 136665399,
+    "p99_nanoseconds": 138680078,
+    "candidates_examined": 150098300,
+    "truncated_searches": 300,
+    "searches": 400
+  },
+  "release_measurements": {
+    "warmup_nanoseconds_per_repetition_and_concurrency": 120000000000,
+    "measurement_nanoseconds_per_repetition_and_concurrency": 600000000000,
+    "repetitions": 5,
+    "concurrencies": [1, 8, 32],
+    "concurrency_1_p95_nanoseconds": [137806309, 137823667, 137640511, 137731506, 137779387],
+    "concurrency_1_operations": [5909, 5901, 5910, 5910, 5908],
+    "concurrency_1_truncated_searches": [4432, 4426, 4433, 4433, 4431],
+    "total_test_nanoseconds": 29681130000000
+  },
+  "gates": {
+    "minimum_recall_at_10": 0.95,
+    "maximum_concurrency_1_p95_nanoseconds": 50000000,
+    "maximum_truncated_searches": 0,
+    "recall_passed": false,
+    "latency_passed": false,
+    "truncation_passed": false,
+    "qualified": false
+  },
+  "diagnosis": {
+    "candidate_budget_per_segment": 12500,
+    "all_non_exact_cold_searches_truncated": true,
+    "fanout_applied_search_effort_independently_to_every_segment": true,
+    "primary_failure": "equal full-effort fanout across forty independent segments exhausted the fixed execution-wide candidate budget",
+    "hardware_only_remediation_rejected": true,
+    "hard_candidate_ceiling_raised": false,
+    "hard_memory_ceiling_raised": false
+  },
+  "evidence": {
+    "artifact_id": "ec2-arm64-stress-20261208",
+    "qualification_log_sha256": "e8eccc5fc313a53ee8c2880cf0e6f9d5cb1c2b4c9202f746cfa928d9f9445299",
+    "ec2_instance_metadata_sha256": "8d33a9953e9143bd1b039000562326c83b4619aaec749b18536e2d8bd226f030",
+    "ec2_volume_metadata_sha256": "fd554028203af55c251177e17e948e2409e2c75bab1090ffa88b85f7ef6bb25c",
+    "host_metadata_sha256": "d3e4efaf872f90fdee27de58bcdf0032f64c2fc28f1f669f81526b2f3af7b9f0",
+    "manifest_sha256": "668ef6047b8da8d753dfdd8ef26d50f429b96155ec37aa1e63bb81fc77a7de24",
+    "redaction_passed": true
+  },
+  "decision": {
+    "phase6h6_finalist_disproved_at_release_scale": true,
+    "production_adaptive_defaults_enabled": false,
+    "phase_6_exit_unblocked": false,
+    "candidate_budget_ceiling_preserved": true,
+    "memory_ceiling_preserved": true,
+    "required_follow_up": [
+      "fail fast after cold recall or truncation failure",
+      "replace equal full-effort fanout with bounded progressive execution-wide segment search",
+      "requalify the 10000-entry exact-filter threshold under clean latency conditions",
+      "profile and reduce file-backed navigation scoring cost",
+      "rerun the cold million-vector stress gate before repeated release measurements"
+    ]
+  }
+}

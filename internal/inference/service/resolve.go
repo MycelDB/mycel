@@ -55,6 +55,9 @@ func (m *Module) CurrentAuthorizationRevisions(ctx context.Context, spaceID stri
 }
 
 func (m *Module) Resolve(ctx context.Context, req inferenceruntime.ResolveRequest) (inferenceruntime.ResolveResult, error) {
+	if profileVersionID, ok := m.localManagedProfileVersionRef(req.ProfileRef); ok {
+		return m.resolveManagedInference(ctx, req, profileVersionID)
+	}
 	return m.resolve(ctx, req, nil)
 }
 

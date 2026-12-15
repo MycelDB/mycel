@@ -21,18 +21,19 @@ import (
 const domainsStoreFile = "domains.json"
 
 type storedDomain struct {
-	ID            graph.DomainID            `json:"id"`
-	SpaceID       domainspace.SpaceID       `json:"space_id"`
-	Key           string                    `json:"key"`
-	Name          string                    `json:"name"`
-	Description   string                    `json:"description,omitempty"`
-	DiscoveryMode graph.DomainDiscoveryMode `json:"discovery_mode"`
-	SearchMode    graph.DomainSearchMode    `json:"search_mode"`
-	SemanticMode  graph.DomainSemanticMode  `json:"semantic_mode"`
-	ReadOnly      bool                      `json:"read_only"`
-	Default       bool                      `json:"default"`
-	CreatedAt     time.Time                 `json:"created_at"`
-	UpdatedAt     time.Time                 `json:"updated_at"`
+	ID               graph.DomainID            `json:"id"`
+	SpaceID          domainspace.SpaceID       `json:"space_id"`
+	Key              string                    `json:"key"`
+	Name             string                    `json:"name"`
+	Description      string                    `json:"description,omitempty"`
+	DiscoveryMode    graph.DomainDiscoveryMode `json:"discovery_mode"`
+	SearchMode       graph.DomainSearchMode    `json:"search_mode"`
+	SemanticMode     graph.DomainSemanticMode  `json:"semantic_mode"`
+	ReadOnly         bool                      `json:"read_only"`
+	Default          bool                      `json:"default"`
+	SecurityRevision uint64                    `json:"security_revision,omitempty"`
+	CreatedAt        time.Time                 `json:"created_at"`
+	UpdatedAt        time.Time                 `json:"updated_at"`
 }
 
 type storedState struct {
@@ -132,7 +133,7 @@ func (m *defaultManager) Create(ctx context.Context, in CreateInput) (graph.Doma
 		return graph.Domain{}, fmt.Errorf("%w: semantic_mode must be normal, explicit_only, or disabled", ErrInvalidInput)
 	}
 	now := time.Now().UTC()
-	d := storedDomain{ID: uuid.New(), SpaceID: in.SpaceID, Key: key, Name: name, Description: strings.TrimSpace(in.Description), DiscoveryMode: discoveryMode, SearchMode: searchMode, SemanticMode: semanticMode, ReadOnly: in.ReadOnly, Default: in.Default, CreatedAt: now, UpdatedAt: now}
+	d := storedDomain{ID: uuid.New(), SpaceID: in.SpaceID, Key: key, Name: name, Description: strings.TrimSpace(in.Description), DiscoveryMode: discoveryMode, SearchMode: searchMode, SemanticMode: semanticMode, ReadOnly: in.ReadOnly, Default: in.Default, SecurityRevision: 1, CreatedAt: now, UpdatedAt: now}
 	m.domains = append(m.domains, d)
 	m.rebuildIndex()
 	if err := m.persist(); err != nil {
@@ -172,7 +173,7 @@ func (m *defaultManager) ApplyCreate(ctx context.Context, domain graph.Domain) (
 			return graph.Domain{}, fmt.Errorf("%w: default domain already exists", ErrConflict)
 		}
 	}
-	d := storedDomain{ID: domain.ID, SpaceID: domain.SpaceID, Key: key, Name: strings.TrimSpace(domain.Name), Description: strings.TrimSpace(domain.Description), DiscoveryMode: graph.NormalizeDomainDiscoveryMode(domain.DiscoveryMode), SearchMode: graph.NormalizeDomainSearchMode(domain.SearchMode), SemanticMode: graph.NormalizeDomainSemanticMode(domain.SemanticMode), ReadOnly: domain.ReadOnly, Default: domain.Default, CreatedAt: domain.CreatedAt, UpdatedAt: domain.UpdatedAt}
+	d := storedDomain{ID: domain.ID, SpaceID: domain.SpaceID, Key: key, Name: strings.TrimSpace(domain.Name), Description: strings.TrimSpace(domain.Description), DiscoveryMode: graph.NormalizeDomainDiscoveryMode(domain.DiscoveryMode), SearchMode: graph.NormalizeDomainSearchMode(domain.SearchMode), SemanticMode: graph.NormalizeDomainSemanticMode(domain.SemanticMode), ReadOnly: domain.ReadOnly, Default: domain.Default, SecurityRevision: domain.SecurityRevision, CreatedAt: domain.CreatedAt, UpdatedAt: domain.UpdatedAt}
 	if d.Name == "" {
 		d.Name = key
 	}
@@ -311,6 +312,13 @@ func (m *defaultManager) Update(ctx context.Context, in UpdateInput) (graph.Doma
 	if in.ReadOnly != nil {
 		updated.ReadOnly = *in.ReadOnly
 	}
+	if updated.Name == old.Name && updated.Description == old.Description && updated.DiscoveryMode == old.DiscoveryMode && updated.SearchMode == old.SearchMode && updated.SemanticMode == old.SemanticMode && updated.ReadOnly == old.ReadOnly {
+		return old.toModel(), nil
+	}
+	updated.SecurityRevision = old.SecurityRevision + 1
+	if updated.SecurityRevision == 0 {
+		return graph.Domain{}, fmt.Errorf("%w: domain security revision exhausted", ErrConflict)
+	}
 	updated.UpdatedAt = time.Now().UTC()
 	m.domains[idx] = updated
 	if err := m.persist(); err != nil {
@@ -332,7 +340,7 @@ func (m *defaultManager) ApplyUpdate(ctx context.Context, domain graph.Domain) (
 		return graph.Domain{}, ErrDomainNotFound
 	}
 	old := m.domains[idx]
-	updated := storedDomain{ID: domain.ID, SpaceID: domain.SpaceID, Key: normalizeKey(domain.Key), Name: strings.TrimSpace(domain.Name), Description: strings.TrimSpace(domain.Description), DiscoveryMode: graph.NormalizeDomainDiscoveryMode(domain.DiscoveryMode), SearchMode: graph.NormalizeDomainSearchMode(domain.SearchMode), SemanticMode: graph.NormalizeDomainSemanticMode(domain.SemanticMode), ReadOnly: domain.ReadOnly, Default: domain.Default, CreatedAt: domain.CreatedAt, UpdatedAt: domain.UpdatedAt}
+	updated := storedDomain{ID: domain.ID, SpaceID: domain.SpaceID, Key: normalizeKey(domain.Key), Name: strings.TrimSpace(domain.Name), Description: strings.TrimSpace(domain.Description), DiscoveryMode: graph.NormalizeDomainDiscoveryMode(domain.DiscoveryMode), SearchMode: graph.NormalizeDomainSearchMode(domain.SearchMode), SemanticMode: graph.NormalizeDomainSemanticMode(domain.SemanticMode), ReadOnly: domain.ReadOnly, Default: domain.Default, SecurityRevision: domain.SecurityRevision, CreatedAt: domain.CreatedAt, UpdatedAt: domain.UpdatedAt}
 	if updated.SpaceID == uuid.Nil || updated.Key == "" || updated.Name == "" {
 		return graph.Domain{}, fmt.Errorf("%w: invalid domain update record", ErrInvalidInput)
 	}
@@ -439,13 +447,16 @@ func (m *defaultManager) persist() error {
 
 func (d storedDomain) toModel() graph.Domain {
 	d = normalizeStoredDomainPolicy(d)
-	return graph.Domain{ID: d.ID, SpaceID: d.SpaceID, Key: d.Key, Name: d.Name, Description: d.Description, DiscoveryMode: d.DiscoveryMode, SearchMode: d.SearchMode, SemanticMode: d.SemanticMode, ReadOnly: d.ReadOnly, Default: d.Default, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
+	return graph.Domain{ID: d.ID, SpaceID: d.SpaceID, Key: d.Key, Name: d.Name, Description: d.Description, DiscoveryMode: d.DiscoveryMode, SearchMode: d.SearchMode, SemanticMode: d.SemanticMode, ReadOnly: d.ReadOnly, Default: d.Default, SecurityRevision: d.SecurityRevision, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
 }
 
 func normalizeStoredDomainPolicy(d storedDomain) storedDomain {
 	d.DiscoveryMode = graph.NormalizeDomainDiscoveryMode(d.DiscoveryMode)
 	d.SearchMode = graph.NormalizeDomainSearchMode(d.SearchMode)
 	d.SemanticMode = graph.NormalizeDomainSemanticMode(d.SemanticMode)
+	if d.SecurityRevision == 0 {
+		d.SecurityRevision = 1
+	}
 	return d
 }
 

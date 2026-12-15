@@ -15,12 +15,32 @@ func TestCanonicalCapabilityPreservesSemanticManage(t *testing.T) {
 	if got := CanonicalCapability("CAPABILITY_USAGE_RECONCILE"); got != "usage.reconcile" {
 		t.Fatalf("CanonicalCapability(CAPABILITY_USAGE_RECONCILE) = %q, want usage.reconcile", got)
 	}
+	for input, want := range map[string]string{
+		"CAPABILITY_INDEX_READ":        "index.read",
+		"index.manage":                 "index.manage",
+		"retrieval.execute":            "retrieval.execute",
+		"retrieval.explain":            "retrieval.explain",
+		"retrieval.maintenance.read":   "retrieval.maintenance.read",
+		"retrieval.maintenance.manage": "retrieval.maintenance.manage",
+		"retrieval.storage.inspect":    "retrieval.storage.inspect",
+		"retrieval.storage.apply":      "retrieval.storage.apply",
+	} {
+		if got := CanonicalCapability(input); got != want {
+			t.Fatalf("CanonicalCapability(%q) = %q, want %q", input, got, want)
+		}
+	}
 }
 
 func TestRoleCapabilitiesIncludeSemanticManage(t *testing.T) {
 	caps := RoleCapabilities(RoleSemanticAdmin)
-	if !hasPolicyString(caps, "semantic.search") || !hasPolicyString(caps, "semantic.manage") {
-		t.Fatalf("semantic admin capabilities = %v, want semantic.search and semantic.manage", caps)
+	if !hasPolicyString(caps, "semantic.search") || !hasPolicyString(caps, "semantic.manage") || !hasPolicyString(caps, "index.manage") || !hasPolicyString(caps, "retrieval.execute") || !hasPolicyString(caps, "retrieval.explain") {
+		t.Fatalf("semantic admin capabilities = %v, want semantic, index, and retrieval capabilities", caps)
+	}
+	maintenance := RoleCapabilities(RoleSemanticMaintenance)
+	for _, want := range []string{"retrieval.maintenance.read", "retrieval.maintenance.manage", "retrieval.storage.inspect", "retrieval.storage.apply"} {
+		if !hasPolicyString(maintenance, want) {
+			t.Fatalf("semantic maintenance capabilities = %v, missing %q", maintenance, want)
+		}
 	}
 }
 

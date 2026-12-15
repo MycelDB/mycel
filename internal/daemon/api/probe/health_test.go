@@ -9,6 +9,23 @@ import (
 	"github.com/myceldb/mycel/internal/clustering/readiness"
 )
 
+func TestMetricsEndpointUsesProvidedBoundedHandler(t *testing.T) {
+	metrics := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte("mycel_daemon_readiness 1\n"))
+	})
+	handler := NewServer(func() readiness.Snapshot { return readiness.Snapshot{} }, metrics).Handler
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("metrics response: code=%d headers=%v", response.Code, response.Header())
+	}
+	if body := response.Body.String(); body != "mycel_daemon_readiness 1\n" {
+		t.Fatalf("metrics body = %q", body)
+	}
+}
+
 func TestHealthProbeOnlyExposesSummary(t *testing.T) {
 	snapshot := readiness.Snapshot{
 		Status: readiness.StatusDegraded, Reason: readiness.ReasonNoLeader,

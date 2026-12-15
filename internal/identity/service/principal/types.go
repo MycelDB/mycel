@@ -33,6 +33,7 @@ const (
 	RoleSpaceEditor         = "space.editor"
 	RoleSpaceViewer         = "space.viewer"
 	RoleAutomationWorker    = "automation.worker"
+	RoleManagedGeneration   = "managed-generation.worker"
 	RoleSemanticMaintenance = "semantic.maintenance"
 	RoleImportWorker        = "import.worker"
 )
@@ -128,6 +129,10 @@ type EffectiveAccess struct {
 // read-set fencing and never exposes policy contents to clients.
 type AuthorizationRevisionProvider interface {
 	AuthorizationRevision(ctx context.Context, principalID string) (uint64, error)
+}
+
+type AuthSessionAuthorizationRevisionProvider interface {
+	AuthSessionAuthorizationRevision(ctx context.Context, principalID string, authSessionID string) (uint64, error)
 }
 
 type Manager interface {

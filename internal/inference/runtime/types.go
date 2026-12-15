@@ -42,6 +42,10 @@ type ResolveRequest struct {
 	ActorPrincipalID      string
 	OnBehalfOfPrincipalID string
 	Metadata              map[string]any
+	// ManagedWorkloadMode selects the replacement managed-inference workload
+	// contract for side-effect-free authorization checks. It is ignored by the
+	// legacy inference authority.
+	ManagedWorkloadMode domaininference.WorkloadMode
 }
 
 type ResolveResult struct {
@@ -73,7 +77,15 @@ type InvokeRequest struct {
 	BudgetRetry         bool
 	BudgetRetryIndex    int64
 	BatchItems          int64
-	Metadata            map[string]any
+	// ManagedProfileVersionID explicitly selects the replacement inference
+	// authority. An exact managed profile-version ID in Resolve.ProfileRef is
+	// also recognized for transitional callers.
+	ManagedProfileVersionID string
+	ManagedAttemptID        string
+	ManagedRoutePriority    uint32
+	ManagedUsageMode        domaininference.WorkloadMode
+	ManagedDataClasses      []string
+	Metadata                map[string]any
 	// ReuseUnchangedPolicyDecision is set by the daemon's query embedding
 	// path. It permits reuse of durable evidence within this invocation, not
 	// reuse of an earlier authorization evaluation.
@@ -87,6 +99,17 @@ type InvokeRequest struct {
 	// request. Returning an error prevents provider access. Callers use it to
 	// durably establish their provider-start fence.
 	BeforeProviderAttempt func(context.Context, ResolveResult) error
+	// BeforeManagedEmbeddingCompletion is called only for a successful managed
+	// embedding provider response, after output validation and before the
+	// authoritative inference attempt is completed as SUCCEEDED. Managed
+	// generation workers use it to durably stage exact vector bytes through the
+	// common embedding-set path. Returning an error records a known failed
+	// persistence outcome and prevents the vector from being returned.
+	BeforeManagedEmbeddingCompletion func(context.Context, []float64) error
+	// ManagedEmbeddingCompletionFailureReason classifies a failed managed
+	// embedding completion fence without persisting callback error text. The
+	// default remains result_persistence_failed for stored-generation callers.
+	ManagedEmbeddingCompletionFailureReason string
 }
 
 type SemanticBudgetScopeRequest struct {

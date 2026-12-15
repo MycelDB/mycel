@@ -27,6 +27,10 @@ type Edge struct {
 	Meta       map[string]any
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+
+	EntityRevision  uint64
+	DataRevisions   map[string]uint64
+	CanonicalFields map[string]any
 }
 
 // EdgeProperty returns a user/domain property from an edge.

@@ -89,6 +89,7 @@ func (s *blockingStateMachine) ApplyCommand(ctx context.Context, apply ApplyCont
 }
 
 type memoryCluster struct {
+	mu        sync.RWMutex
 	transport *memoryTransport
 	groups    map[NodeID]*Group
 	sms       map[NodeID]*MemoryStateMachine
@@ -124,9 +125,11 @@ func newMemoryClusterWithReadShutdown(t *testing.T, readBarrierShutdown <-chan s
 			case <-cluster.stopTick:
 				return
 			case <-ticker.C:
+				cluster.mu.RLock()
 				for _, g := range cluster.groups {
 					g.Tick()
 				}
+				cluster.mu.RUnlock()
 			}
 		}
 	}()
@@ -135,12 +138,22 @@ func newMemoryClusterWithReadShutdown(t *testing.T, readBarrierShutdown <-chan s
 
 func (c *memoryCluster) close() {
 	close(c.stopTick)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	for _, g := range c.groups {
 		g.Stop()
 	}
 }
 
+func (c *memoryCluster) removeGroup(id NodeID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.groups, id)
+}
+
 func (c *memoryCluster) leader() *Group {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	leaders := map[NodeID]int{}
 	for _, g := range c.groups {
 		if l := g.Leader(); l != 0 {
@@ -225,7 +238,7 @@ func TestInMemoryRaftGroupRecoversAfterOneNodeStopped(t *testing.T) {
 	oldLeader := cluster.leader()
 	cluster.transport.unregister(oldLeader.nodeID)
 	oldLeader.Stop()
-	delete(cluster.groups, oldLeader.nodeID)
+	cluster.removeGroup(oldLeader.nodeID)
 	if err := WaitUntil(ctx, 20*time.Millisecond, func() bool { l := cluster.leader(); return l != nil && l.nodeID != oldLeader.nodeID }); err != nil {
 		t.Fatalf("new leader election timed out: %v", err)
 	}
@@ -394,7 +407,7 @@ func TestInMemoryRaftGroupUnavailableWithoutQuorum(t *testing.T) {
 		}
 		cluster.transport.unregister(id)
 		g.Stop()
-		delete(cluster.groups, id)
+		cluster.removeGroup(id)
 		stopped++
 	}
 	proposalCtx, proposalCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -601,7 +614,7 @@ func TestGroupLinearizableReadWithoutQuorumTimesOutAndCleansWaiter(t *testing.T)
 		}
 		cluster.transport.unregister(id)
 		g.Stop()
-		delete(cluster.groups, id)
+		cluster.removeGroup(id)
 		stopped++
 	}
 	readCtx, readCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)

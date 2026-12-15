@@ -34,6 +34,7 @@ const (
 	secretsFileName                         = "secrets.json"
 	credentialsFileName                     = "credentials.json"
 	credentialLifecycleIntentFileName       = "lifecycle_intent.json"
+	authorizationRevisionFileName           = "authorization_revision.json"
 	semanticRulesFileName                   = "rules.json"
 	semanticIndexesFileName                 = "indexes.json"
 	intelligenceProfilesFileName            = "intelligence_profiles.json"
@@ -88,6 +89,10 @@ type secretsState struct {
 
 type credentialsState struct {
 	Credentials []domainsemantic.InferenceCredential `json:"credentials"`
+}
+
+type authorizationRevisionState struct {
+	Revision uint64 `json:"revision"`
 }
 
 type semanticRulesState struct {
@@ -151,6 +156,7 @@ type globalManager struct {
 	vectorStores       vectorStoresState
 	secrets            secretsState
 	credentials        credentialsState
+	authorization      authorizationRevisionState
 	persistFailureHook func(operation, path string) error
 }
 
@@ -193,6 +199,15 @@ func (m *globalManager) Init(ctx context.Context, metaDir string) error {
 	}
 	if err := loadJSON(m.path(credentialsFileName), &m.credentials, credentialsState{Credentials: []domainsemantic.InferenceCredential{}}); err != nil {
 		return err
+	}
+	if err := loadJSON(m.path(authorizationRevisionFileName), &m.authorization, authorizationRevisionState{Revision: 1}); err != nil {
+		return err
+	}
+	if m.authorization.Revision == 0 {
+		m.authorization.Revision = 1
+		if err := persistJSON(m.path(authorizationRevisionFileName), m.authorization); err != nil {
+			return err
+		}
 	}
 	_, err := m.recoverCredentialLifecycleLocked(ctx)
 	return err
@@ -809,6 +824,7 @@ type spaceManager struct {
 	searchIndexStates semanticSearchIndexStatesState
 	indexStates       indexStatesState
 	policyDecisions   policyDecisionsState
+	authorization     authorizationRevisionState
 	persistOverride   func(string, any) error
 }
 
@@ -894,6 +910,15 @@ func (m *spaceManager) Init(ctx context.Context, location string, spaceID domain
 	}
 	if err := loadJSON(m.path(inferencePoliciesFileName), &m.policies, inferencePoliciesState{Policies: []domainsemantic.InferencePolicy{}}); err != nil {
 		return err
+	}
+	if err := loadJSON(m.path(authorizationRevisionFileName), &m.authorization, authorizationRevisionState{Revision: 1}); err != nil {
+		return err
+	}
+	if m.authorization.Revision == 0 {
+		m.authorization.Revision = 1
+		if err := persistJSON(m.path(authorizationRevisionFileName), m.authorization); err != nil {
+			return err
+		}
 	}
 	if err := loadJSON(m.path(ruleStateFileName), &m.ruleStates, semanticRuleStatesState{States: []domainsemantic.SemanticRuleState{}}); err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/myceldb/mycel/internal/query/gql/analysis"
@@ -43,6 +44,20 @@ func TestExecutorExecutesInsertNodePlan(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(graph.inserted, want) {
 		t.Fatalf("inserted = %#v, want %#v", graph.inserted, want)
+	}
+}
+
+func TestLegacyExecutorRejectsNegationBeforeAnyOperation(t *testing.T) {
+	graph := &fakeGraphWriter{nextID: "node-1"}
+	plan := planmodel.Plan{AccessMode: analysis.ReadWrite, Operations: []planmodel.Operation{
+		planmodel.InsertNodeOperation{Labels: []string{"Person"}},
+		planmodel.QueryNodesOperation{Predicate: &planmodel.PredicateExpr{Op: planmodel.PredicateNot}},
+	}}
+	if _, err := Execute(context.Background(), graph, plan); err == nil || !strings.Contains(err.Error(), "bounded query engine") {
+		t.Fatalf("legacy execution error = %v", err)
+	}
+	if len(graph.inserted) != 0 || len(graph.queried) != 0 {
+		t.Fatal("legacy execution accessed the graph despite unsupported negation")
 	}
 }
 

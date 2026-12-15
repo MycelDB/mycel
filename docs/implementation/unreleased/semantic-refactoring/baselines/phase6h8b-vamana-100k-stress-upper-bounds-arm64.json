@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8B",
+  "classification": "development-arm64-vamana-stress-upper-bounds",
+  "qualification_status": "failed_vamana_advancement_gate",
+  "source_revisions": {
+    "mycel_l200": "bbb7faff9dfc4a98ccc50b4174835c886948c079",
+    "mycel_l400": "f5b286bb23013d3c004cd12648b0afe89aa1884f",
+    "mycel_lab_l200": "0f4d03c0688911c1c0cda59a78ec6d19447ee277",
+    "mycel_lab_l400": "ad46d88102e826e79cb880fe869e62b5b358b791"
+  },
+  "source_trees_clean": true,
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736,
+    "latency_classification": "development_directional_only"
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "metric": "INNER_PRODUCT",
+    "population": 100000,
+    "dimensions": 768,
+    "queries": 100,
+    "selectivity_basis_points": [10000, 1000, 100, 10],
+    "dataset_sha256": "b68ce6d28d9761ef0accb1a1967e1a467415ba83bdfe48354e3fc74ab6ff765b",
+    "ground_truth_sha256": "3481c0697ed24178bc649eb26c7bb1a09139ef40823fdc94243ad42f525ef549"
+  },
+  "fixed_contract": {
+    "algorithm": "VAMANA",
+    "navigation_encoding": "FLOAT32",
+    "degree": 64,
+    "alpha": 1.2,
+    "passes": 2,
+    "candidate_budget": 500000,
+    "exact_filtered_candidate_threshold": 256,
+    "exact_fallback_selectivity_basis_points": [10],
+    "search_efforts": [400, 800, 1600],
+    "authoritative_float32_reranking": true,
+    "navigation_scores_public": false
+  },
+  "advancement_gate": {
+    "minimum_recall_at_10_every_selectivity": 0.98,
+    "maximum_headroom_p95_nanoseconds": 25000000,
+    "maximum_headroom_candidates_per_search": 250000,
+    "maximum_candidates_per_search": 500000,
+    "maximum_working_bytes": 536870912,
+    "zero_truncation_required": true
+  },
+  "runs": [
+    {
+      "configuration_id": "vamana-f32-d768-r64-lb200-a1p2-p2-xf256",
+      "construction_list_size": 200,
+      "build_nanoseconds": 5053977192000,
+      "reserved_graph_bytes": 362200000,
+      "resident_graph_bytes": 335800000,
+      "admitted_working_bytes": 369354432,
+      "peak_heap_allocated_bytes": 1375635672,
+      "peak_system_memory_bytes": 1538723432,
+      "graph_sha256": "12b70816635915ca0135ca43ff97cb440507bb15e98f6ed08e4995dff27e81b1",
+      "result_sha256": "34bf5595970d9f1e6ab1370e3550f3ccf3733a133abace2dc5acb5811b4454a1",
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.924,
+        "1000": 0.883,
+        "100": 0.843,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 136115083,
+        "1000": 109160000,
+        "100": 111105999,
+        "10": 152458
+      },
+      "maximum_examined_per_search_at_effort_1600": 61821,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false,
+      "latency_note": "population-sized search workspace allocated per search; corrected before the L=400 control"
+    },
+    {
+      "configuration_id": "vamana-f32-d768-r64-lb400-a1p2-p2-xf256",
+      "construction_list_size": 400,
+      "build_nanoseconds": 9019605631458,
+      "reserved_graph_bytes": 362200000,
+      "resident_graph_bytes": 335800000,
+      "admitted_working_bytes": 369354432,
+      "peak_heap_allocated_bytes": 1053803624,
+      "peak_system_memory_bytes": 1198390808,
+      "graph_sha256": "471f005f8d15ccbd843fea075c14bfc8665b067737b139e6a2751f7bf28e3ee0",
+      "result_sha256": "ccef1b91af802c3a93a0efd43972e489df99b2626b3678370b407bc85bf6277b",
+      "recall_at_10_at_effort_400": {
+        "10000": 0.574,
+        "1000": 0.484,
+        "100": 0.39,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_400": {
+        "10000": 19669417,
+        "1000": 18740209,
+        "100": 18682084,
+        "10": 104792
+      },
+      "recall_at_10_at_effort_800": {
+        "10000": 0.782,
+        "1000": 0.707,
+        "100": 0.666,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_800": {
+        "10000": 33763958,
+        "1000": 31783376,
+        "100": 32358667,
+        "10": 74666
+      },
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.938,
+        "1000": 0.91,
+        "100": 0.875,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 54756416,
+        "1000": 51672708,
+        "100": 51277250,
+        "10": 70292
+      },
+      "maximum_examined_per_search_at_effort_1600": 61858,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    }
+  ],
+  "diagnostic_conclusions": {
+    "larger_construction_list_improved_recall": true,
+    "larger_construction_list_met_advancement_recall": false,
+    "search_workspace_reuse_restored_effort_400_latency_headroom": true,
+    "latency_qualified_effort_met_recall": false,
+    "best_recall_effort_met_release_latency": false,
+    "zero_truncation_preserved": true,
+    "candidate_ceiling_preserved": true,
+    "development_memory_admission_preserved": true,
+    "full_dimensional_million_vector_memory_admitted": false,
+    "bounded_vamana_viable_for_stress_contract": false
+  },
+  "evidence": {
+    "l200_scenario": "SR-ANN-VAMANA-001",
+    "l200_report_sha256": "904beae3b430300990859ed4504d2da13c9055f9793034d2e8ae3b9ced80d8f7",
+    "l200_contract_sha256": "a8378f15eeafff7f1a24fe70247cc55912e8caff43b562724a2c6aa5714f3985",
+    "l200_log_sha256": "02c43c0dd1789d49565a075e258bc183decaa427612eee3ba16d230d7365876c",
+    "l200_redaction_sha256": "05dd114ab19b89faed28a4dacd131d5d80f5936c88047cda648fe3170e0638c1",
+    "l200_redaction_passed": true,
+    "l400_scenario": "SR-ANN-VAMANA-DENSE-001",
+    "l400_report_sha256": "bc30a67041ed6b890874f26fca4eb1abf7186031a4b887c89485237279968fe1",
+    "l400_contract_sha256": "7335eb8f7a9d5930729b2a74c2e007718e42052e0e5e7029e1e517ba78dc30ed",
+    "l400_log_sha256": "ac69cc57077f1704b39e4ea15e283169779b09c86e94d11a23d3bc916f15e4b1",
+    "l400_redaction_sha256": "9a3e707b82c4cc8b252bd1ffeab29b2b278379cc64b9813de4ab150afb1fdf73",
+    "l400_redaction_passed": true,
+    "output_bounded": true
+  },
+  "decision": {
+    "vamana_selected_for_stress_navigation": false,
+    "compressed_vamana_authorized": false,
+    "physical_format_selected": false,
+    "serving_integration_authorized": false,
+    "representative_vamana_runs_authorized": false,
+    "million_vector_vamana_run_authorized": false,
+    "ivf_flat_routing_upper_bound_authorized": true,
+    "ivf_pq_authorized_only_if_routing_upper_bound_passes": true
+  }
+}

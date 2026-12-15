@@ -2,6 +2,7 @@ package graphstorage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -160,7 +161,7 @@ func TestScanNodesByDomainPagesCurrentAndSnapshotViewsByID(t *testing.T) {
 	}
 }
 
-func TestLocalStoreWriteCheckpointAndOpenWithoutHistoricalReplay(t *testing.T) {
+func TestLocalStoreCheckpointFailsClosedWhenHistoricalProofIsCorrupt(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	store, err := Open(ctx, dir)
@@ -202,16 +203,12 @@ func TestLocalStoreWriteCheckpointAndOpenWithoutHistoricalReplay(t *testing.T) {
 	corruptHistoricalSegment(t, filepath.Join(dir, "segments", "nodes-000001.kseg"))
 
 	store, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatalf("reopen with checkpoint failed: %v", err)
+	if err == nil {
+		_ = store.Close()
+		t.Fatal("reopen unexpectedly accepted corrupt committed historical proof")
 	}
-	defer store.Close()
-	got, err := store.GetNode(ctx, node.ID)
-	if err != nil || got.Content != node.Content {
-		t.Fatalf("GetNode() = %+v, %v", got, err)
-	}
-	if store.Revision() != 1 {
-		t.Fatalf("Revision() = %d, want 1", store.Revision())
+	if !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("reopen error = %v, want ErrInvalidRecord", err)
 	}
 }
 

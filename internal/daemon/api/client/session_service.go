@@ -3,12 +3,14 @@ package client
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	daemongraph "github.com/myceldb/mycel/internal/graph/service"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
@@ -71,7 +73,7 @@ func (s *SessionService) OpenSession(ctx context.Context, req *clientv1.OpenSess
 	if req.GetRequestedIdleTimeout() != nil {
 		idle = req.GetRequestedIdleTimeout().AsDuration()
 	}
-	session, err := s.sessions.OpenSession(ctx, sessionmodel.OpenSessionInput{PrincipalID: principal.PrincipalID, SpaceID: req.GetSpaceId(), DomainID: req.GetDomainId(), IdleTimeout: idle})
+	session, err := s.sessions.OpenSession(ctx, sessionmodel.OpenSessionInput{PrincipalID: principal.PrincipalID, AuthSessionID: principal.AuthSessionID, SpaceID: req.GetSpaceId(), DomainID: req.GetDomainId(), IdleTimeout: idle})
 	if err != nil {
 		return nil, mapSessionError(err, "open session")
 	}
@@ -158,6 +160,10 @@ type TransactionGraphDomainRevisioner interface {
 	CurrentDomainRevision(ctx context.Context, spaceID string, domainID string) (int64, error)
 }
 
+type TransactionGraphRevisionWindower interface {
+	DomainRevisionWindow(ctx context.Context, spaceID string, domainID string) (oldest int64, current int64, err error)
+}
+
 type TransactionGraphWriteLeaderChecker interface {
 	RequireLocalGraphWriteLeader(ctx context.Context, spaceID string) error
 }
@@ -214,6 +220,25 @@ func (s *TransactionService) BeginTransaction(ctx context.Context, req *clientv1
 			return nil, mapSessionError(err, "begin transaction")
 		}
 	}
+	if err := rejectUnsupportedStaleRead(&clientv1.ReadOptions{ReadContext: req.GetReadContext()}); err != nil && req.GetReadContext() != nil {
+		return nil, err
+	}
+	if req.GetReadContext() != nil && input.Mode != sessionmodel.TransactionModeReadOnly {
+		return nil, status.Error(codes.InvalidArgument, "read_context requires a read-only transaction")
+	}
+	if selector, ok := req.GetReadContext().GetSelector().(*commonv1.ReadContext_ReadOnlyTransactionId); ok {
+		tx, err := s.sessions.GetTransaction(ctx, principal.PrincipalID, selector.ReadOnlyTransactionId)
+		if err != nil {
+			return nil, mapSessionError(err, "select read-only transaction")
+		}
+		if tx.SessionID != session.ID || tx.Mode != sessionmodel.TransactionModeReadOnly {
+			return nil, status.Error(codes.FailedPrecondition, "selected transaction is not a read-only transaction for this session")
+		}
+		if err := enforceReadContext(&clientv1.ReadOptions{ReadContext: req.GetReadContext()}, tx.ID, tx); err != nil {
+			return nil, err
+		}
+		return &clientv1.BeginTransactionResponse{Transaction: mapGraphTransaction(tx)}, nil
+	}
 	if s.spaces != nil {
 		domain, err := s.spaces.GetVisibleDomain(ctx, principal.PrincipalID, session.SpaceID, session.DomainID, "")
 		if err != nil {
@@ -235,15 +260,28 @@ func (s *TransactionService) BeginTransaction(ctx context.Context, req *clientv1
 		}
 	}
 	if s.graphs != nil {
-		var baseRevision int64
-		var err error
-		if revisions, ok := s.graphs.(TransactionGraphDomainRevisioner); ok {
-			baseRevision, err = revisions.CurrentDomainRevision(ctx, session.SpaceID, session.DomainID)
-		} else {
-			baseRevision, err = s.graphs.CurrentRevision(ctx, session.SpaceID)
+		currentRevision := func() (int64, error) {
+			if revisions, ok := s.graphs.(TransactionGraphDomainRevisioner); ok {
+				return revisions.CurrentDomainRevision(ctx, session.SpaceID, session.DomainID)
+			}
+			return s.graphs.CurrentRevision(ctx, session.SpaceID)
 		}
+		baseRevision, err := currentRevision()
 		if err != nil {
 			return nil, mapGraphError(err, "begin transaction revision")
+		}
+		var oldestRevision int64
+		if window, ok := s.graphs.(TransactionGraphRevisionWindower); ok {
+			oldestRevision, baseRevision, err = window.DomainRevisionWindow(ctx, session.SpaceID, session.DomainID)
+			if err != nil {
+				return nil, mapGraphError(err, "begin transaction revision window")
+			}
+		}
+		if req.GetReadContext() != nil {
+			baseRevision, err = resolveBeginReadRevision(ctx, req.GetReadContext(), session.DomainID, oldestRevision, baseRevision, currentRevision)
+			if err != nil {
+				return nil, err
+			}
 		}
 		input.BaseRevision = &baseRevision
 	}
@@ -252,6 +290,65 @@ func (s *TransactionService) BeginTransaction(ctx context.Context, req *clientv1
 		return nil, mapSessionError(err, "begin transaction")
 	}
 	return &clientv1.BeginTransactionResponse{Transaction: mapGraphTransaction(tx)}, nil
+}
+
+func resolveBeginReadRevision(ctx context.Context, readContext *commonv1.ReadContext, domainID string, oldest int64, current int64, refresh func() (int64, error)) (int64, error) {
+	if readContext == nil {
+		return current, nil
+	}
+	validateDomainRevision := func(revision *commonv1.DomainRevision) (int64, error) {
+		if revision.GetConsistencyDomainId() != domainID {
+			return 0, status.Error(codes.InvalidArgument, "read revision belongs to a different consistency domain")
+		}
+		if revision.GetRevision() > uint64(math.MaxInt64) {
+			return 0, status.Error(codes.InvalidArgument, "read revision exceeds the supported range")
+		}
+		return int64(revision.GetRevision()), nil
+	}
+	switch selector := readContext.GetSelector().(type) {
+	case *commonv1.ReadContext_Latest:
+		return current, nil
+	case *commonv1.ReadContext_ExactRevision:
+		requested, err := validateDomainRevision(selector.ExactRevision)
+		if err != nil {
+			return 0, err
+		}
+		if requested > current {
+			return 0, status.Error(codes.FailedPrecondition, "requested exact revision has not been committed")
+		}
+		if oldest > 0 && requested < oldest {
+			return 0, snapshotRevisionExpiredError(domainID, requested, "exact_revision", "")
+		}
+		return requested, nil
+	case *commonv1.ReadContext_MinimumRevision:
+		minimum, err := validateDomainRevision(selector.MinimumRevision)
+		if err != nil {
+			return 0, err
+		}
+		if current >= minimum {
+			return current, nil
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-waitCtx.Done():
+				return 0, status.Error(codes.DeadlineExceeded, "minimum revision was not reached before the bounded wait expired")
+			case <-ticker.C:
+				current, err = refresh()
+				if err != nil {
+					return 0, mapGraphError(err, "wait for minimum revision")
+				}
+				if current >= minimum {
+					return current, nil
+				}
+			}
+		}
+	default:
+		return 0, status.Error(codes.InvalidArgument, "unsupported transaction read_context selector")
+	}
 }
 
 func (s *TransactionService) GetTransaction(ctx context.Context, req *clientv1.GetTransactionRequest) (*clientv1.GetTransactionResponse, error) {

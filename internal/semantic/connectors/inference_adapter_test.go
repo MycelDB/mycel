@@ -143,6 +143,20 @@ func TestInferenceAdapterRequestsDecisionReuseOnlyForUnbudgetedQueryEmbeddings(t
 	}
 }
 
+func TestInferenceAdapterRoutesManagedProfileThroughAuthoritativeBudget(t *testing.T) {
+	requestID := uuid.NewString()
+	profileVersionID := uuid.NewString()
+	invoker := &managedCapturingInferenceInvoker{managed: true}
+	adapter := InferenceAdapter{Invoker: invoker}
+	if _, err := adapter.Embed(context.Background(), EmbedInput{SpaceID: domainspace.SpaceID(uuid.New()), SemanticRuleID: domainsemantic.SemanticRuleID(uuid.New()), EmbeddingBindingKey: "search", InferenceProfile: profileVersionID, Input: "semantic text", QueryEmbedding: true, ProviderBudgetRequired: true, ProviderBudgetRequestID: requestID, ProviderBudgetRetry: true, ProviderBudgetRetryIndex: 2}); err != nil {
+		t.Fatalf("Embed() error=%v", err)
+	}
+	request := invoker.request
+	if request.ManagedProfileVersionID != profileVersionID || request.ManagedUsageMode != domaininference.WorkloadRetrieval || request.BudgetScopeID != "" || request.RequestID != requestID || !request.BudgetRetry || request.BudgetRetryIndex != 2 || invoker.legacyBudgetReads != 0 {
+		t.Fatalf("managed inference request=%+v legacy budget reads=%d", request, invoker.legacyBudgetReads)
+	}
+}
+
 func TestInferenceAdapterForwardsStableBudgetRetryIdentity(t *testing.T) {
 	invoker := &capturingInferenceInvoker{}
 	requestID := uuid.NewString()
@@ -268,6 +282,21 @@ func (c *capturingInferenceInvoker) Invoke(_ context.Context, request inferencer
 
 func (c *capturingInferenceInvoker) CurrentSemanticBudgetScope(context.Context, string, string, string) (domaininference.BudgetScope, error) {
 	return domaininference.BudgetScope{ID: domaininference.BudgetScopeID(uuid.NewString())}, nil
+}
+
+type managedCapturingInferenceInvoker struct {
+	capturingInferenceInvoker
+	managed           bool
+	legacyBudgetReads int
+}
+
+func (m *managedCapturingInferenceInvoker) IsManagedProfileVersion(context.Context, string) (bool, error) {
+	return m.managed, nil
+}
+
+func (m *managedCapturingInferenceInvoker) CurrentSemanticBudgetScope(context.Context, string, string, string) (domaininference.BudgetScope, error) {
+	m.legacyBudgetReads++
+	return domaininference.BudgetScope{}, errors.New("legacy budget must not be read for managed profiles")
 }
 
 type semanticInferenceAdapterIDs struct {

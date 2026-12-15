@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,10 +19,13 @@ import (
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	"github.com/myceldb/mycel/internal/schema/storage"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Manager exposes schema lookup, resolution, and graph validation.
 type Manager interface {
+	EnsureLinearizableRead(ctx context.Context, domainID graph.DomainID) error
 	GetDomainSchema(ctx context.Context, domainID graph.DomainID) (schema.DomainSchema, error)
 	PutDomainSchema(ctx context.Context, schema schema.DomainSchema) error
 	DeleteDomainSchema(ctx context.Context, domainID graph.DomainID) error
@@ -42,10 +46,18 @@ type SchemaManager struct {
 	raftGroups         *consensus.MultiGroup
 	raftPartitionCount uint32
 	gate               *quiesce.Gate
+	catalogMu          sync.Mutex
+	planMu             sync.Mutex
+	planCache          *schemaPlanCache
+	domainAuthority    DomainTransactionAuthority
+	domainResolver     DomainSpaceResolver
+	embeddingTypes     EmbeddingTypeAuthority
+	inferenceDefaults  InferenceDefaultAuthority
+	schemaClaims       SchemaClaimAuthority
 }
 
 func NewManager(store storage.Store) *SchemaManager {
-	m := &SchemaManager{store: store, now: func() time.Time { return time.Now().UTC() }, cache: newValidationCache()}
+	m := &SchemaManager{store: store, now: func() time.Time { return time.Now().UTC() }, cache: newValidationCache(), planCache: newSchemaPlanCache(defaultSchemaPlanCacheEntries, defaultSchemaPlanCacheBytes)}
 	return m
 }
 
@@ -64,13 +76,19 @@ func (m *SchemaManager) WarmCache(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if !reflect.DeepEqual(item, compiled.Schema) {
+			if err := m.store.PutDomainSchema(ctx, compiled.Schema); err != nil {
+				return err
+			}
+		}
 		m.cache.put(item.DomainID, compiled)
 	}
 	return nil
 }
 
 func (m *SchemaManager) GetDomainSchema(ctx context.Context, domainID graph.DomainID) (schema.DomainSchema, error) {
-	return m.store.GetDomainSchema(ctx, domainID)
+	value, _, _, err := m.readDomainSchemaState(ctx, "", domainID)
+	return value, err
 }
 
 func (m *SchemaManager) PutDomainSchemaGWL(ctx context.Context, domainID graph.DomainID, source string) error {
@@ -85,12 +103,47 @@ func (m *SchemaManager) PutDomainSchemaGWL(ctx context.Context, domainID graph.D
 }
 
 func (m *SchemaManager) PutDomainSchema(ctx context.Context, value schema.DomainSchema) error {
+	return m.putDomainSchema(ctx, value, true)
+}
+
+func (m *SchemaManager) putDomainSchema(ctx context.Context, value schema.DomainSchema, preserveCatalog bool) error {
 	release, err := m.enterMutation(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
 	value = value.Normalize()
+	if schemaRequiresManagedPlanning(value) {
+		return status.Error(codes.FailedPrecondition, "schema defaults, analyzers, embeddings, and promotions require PlanSchema and ApplySchema")
+	}
+	var previous *schema.DomainSchema
+	expectedCatalogRevision := uint64(0)
+	current, domainRevision, _, getErr := m.readDomainSchemaState(ctx, "", value.DomainID)
+	if getErr == nil {
+		previous = &current
+		expectedCatalogRevision = current.Catalog.Revision
+		if preserveCatalog {
+			value.Catalog = current.Catalog
+			if m.domainAuthority != nil {
+				value.Catalog.Revision = domainRevision + 1
+			} else {
+				value.Catalog.Revision = expectedCatalogRevision + 1
+			}
+		}
+	} else if !errors.Is(getErr, schema.ErrNotFound) {
+		return getErr
+	}
+	if preserveCatalog && previous == nil {
+		if m.domainAuthority != nil {
+			value.Catalog.Revision = domainRevision + 1
+		} else {
+			value.Catalog.Revision = 1
+		}
+	}
+	value, err = schemacompile.AssignStableIDs(value, previous)
+	if err != nil {
+		return err
+	}
 	if value.ID == uuid.Nil {
 		value.ID = uuid.New()
 	}
@@ -106,7 +159,8 @@ func (m *SchemaManager) PutDomainSchema(ctx context.Context, value schema.Domain
 	if err != nil {
 		return err
 	}
-	return m.commitDomainSchema(ctx, compiled.Schema)
+	_, err = m.commitDomainSchemaExpectedAt(ctx, "", compiled.Schema, &expectedCatalogRevision, domainRevision, "schema-put-"+value.DomainID.String()+"-"+uuid.NewString())
+	return err
 }
 
 func (m *SchemaManager) DeleteDomainSchema(ctx context.Context, domainID graph.DomainID) error {
@@ -115,6 +169,22 @@ func (m *SchemaManager) DeleteDomainSchema(ctx context.Context, domainID graph.D
 		return err
 	}
 	defer release()
+	current, domainRevision, _, getErr := m.readDomainSchemaState(ctx, "", domainID)
+	if getErr == nil && !current.Catalog.Empty() {
+		now := m.now()
+		preserved := schema.DomainSchema{ID: uuid.New(), DomainID: domainID, Mode: schema.SchemaModePermissive, Catalog: current.Catalog, CreatedAt: now, UpdatedAt: now}
+		expectedCatalogRevision := current.Catalog.Revision
+		if m.domainAuthority != nil {
+			preserved.Catalog.Revision = domainRevision + 1
+		} else {
+			preserved.Catalog.Revision = expectedCatalogRevision + 1
+		}
+		_, err := m.commitDomainSchemaExpectedAt(ctx, "", preserved, &expectedCatalogRevision, domainRevision, "schema-delete-preserve-catalog-"+domainID.String()+"-"+uuid.NewString())
+		return err
+	}
+	if getErr != nil && !errors.Is(getErr, schema.ErrNotFound) {
+		return getErr
+	}
 	return m.commitDeleteDomainSchema(ctx, domainID)
 }
 
@@ -151,7 +221,7 @@ func (m *SchemaManager) applyDeleteDomainSchema(ctx context.Context, domainID gr
 }
 
 func (m *SchemaManager) ResolveNodeLabel(ctx context.Context, domainID graph.DomainID, label string) ([]schema.NodeType, error) {
-	value, err := m.store.GetDomainSchema(ctx, domainID)
+	value, err := m.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +236,7 @@ func (m *SchemaManager) ResolveNodeLabel(ctx context.Context, domainID graph.Dom
 }
 
 func (m *SchemaManager) ResolveEdgeLabel(ctx context.Context, domainID graph.DomainID, label string) ([]schema.EdgeType, error) {
-	value, err := m.store.GetDomainSchema(ctx, domainID)
+	value, err := m.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, err
 	}
@@ -181,10 +251,12 @@ func (m *SchemaManager) ResolveEdgeLabel(ctx context.Context, domainID graph.Dom
 }
 
 func (m *SchemaManager) compiledFor(ctx context.Context, domainID graph.DomainID) (*schemacompile.CompiledSchema, error) {
-	if compiled, ok := m.cache.get(domainID); ok {
-		return compiled, nil
+	if m.domainAuthority == nil {
+		if compiled, ok := m.cache.get(domainID); ok {
+			return compiled, nil
+		}
 	}
-	value, err := m.store.GetDomainSchema(ctx, domainID)
+	value, err := m.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +266,32 @@ func (m *SchemaManager) compiledFor(ctx context.Context, domainID graph.DomainID
 	}
 	m.cache.put(domainID, compiled)
 	return compiled, nil
+}
+
+// ResolveNodeField returns the stable declared identity for one concrete node
+// field. A false result denotes a permissive dynamic path.
+func (m *SchemaManager) ResolveNodeField(ctx context.Context, domainID graph.DomainID, node graph.Node, namespace, name string) (schemacompile.FieldBinding, bool, error) {
+	compiled, err := m.compiledFor(ctx, domainID)
+	if errors.Is(err, schema.ErrNotFound) {
+		return schemacompile.FieldBinding{}, false, nil
+	}
+	if err != nil {
+		return schemacompile.FieldBinding{}, false, err
+	}
+	return schemacompile.ResolveNodeField(compiled, node, namespace, name)
+}
+
+// ResolveEdgeField returns the stable declared identity for one concrete edge
+// field, or declared=false for permissive/dynamic values.
+func (m *SchemaManager) ResolveEdgeField(ctx context.Context, domainID graph.DomainID, edge graph.Edge, namespace, name string) (schemacompile.FieldBinding, bool, error) {
+	compiled, err := m.compiledFor(ctx, domainID)
+	if errors.Is(err, schema.ErrNotFound) {
+		return schemacompile.FieldBinding{}, false, nil
+	}
+	if err != nil {
+		return schemacompile.FieldBinding{}, false, err
+	}
+	return schemacompile.ResolveEdgeField(compiled, edge, namespace, name)
 }
 
 func (m *SchemaManager) ValidateNode(ctx context.Context, domainID graph.DomainID, node graph.Node) (schema.ValidationResult, error) {

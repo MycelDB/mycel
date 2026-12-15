@@ -183,6 +183,28 @@ func capabilityFromString(capability string) commonv1.Capability {
 		return commonv1.Capability_CAPABILITY_QUERY_RUN
 	case "semantic.search":
 		return commonv1.Capability_CAPABILITY_SEMANTIC_SEARCH
+	case "index.read":
+		return commonv1.Capability_CAPABILITY_INDEX_READ
+	case "index.manage":
+		return commonv1.Capability_CAPABILITY_INDEX_MANAGE
+	case "retrieval.execute":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_EXECUTE
+	case "retrieval.explain":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_EXPLAIN
+	case "retrieval.maintenance.read":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_MAINTENANCE_READ
+	case "retrieval.maintenance.manage":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_MAINTENANCE_MANAGE
+	case "retrieval.storage.inspect":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_STORAGE_INSPECT
+	case "retrieval.storage.apply":
+		return commonv1.Capability_CAPABILITY_RETRIEVAL_STORAGE_APPLY
+	case "search.profile.read":
+		return commonv1.Capability_CAPABILITY_SEARCH_PROFILE_READ
+	case "search.profile.manage":
+		return commonv1.Capability_CAPABILITY_SEARCH_PROFILE_MANAGE
+	case "search.profile.execute":
+		return commonv1.Capability_CAPABILITY_SEARCH_PROFILE_EXECUTE
 	default:
 		return commonv1.Capability_CAPABILITY_UNSPECIFIED
 	}

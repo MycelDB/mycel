@@ -27,7 +27,6 @@ REQUIRED_CLI_DOCS = [
     "principal",
     "query",
     "schema",
-    "semantic",
     "session",
     "space",
     "transaction",

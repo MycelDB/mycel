@@ -282,6 +282,18 @@ func (c *asyncLexicalCoordinator) runScope(key string, worker *asyncLexicalScope
 		worker.pending = false
 		c.mu.Unlock()
 
+		// Native authority intentionally closes legacy graph-change writes. Do
+		// not turn the expected replay gap into a rebuild-required fence while
+		// distributed rollback is preparing an exact replica-local catch-up.
+		if c.lexical != nil && !c.lexical.LegacyWritesEnabled() {
+			c.mu.Lock()
+			if c.workers[key] == worker {
+				delete(c.workers, key)
+			}
+			c.mu.Unlock()
+			return
+		}
+
 		var err error
 		if c.journal != nil {
 			err = replayAsyncLexicalJournalScope(c.ctx, c.logger, c.lexical, c.revisions, c.journal, c.partitionCount, c.consumer, worker.scope)

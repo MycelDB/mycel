@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"strings"
 
 	"github.com/myceldb/mycel/internal/clustering/model"
@@ -54,7 +55,25 @@ func (c Client) dial(ctx context.Context, addr string) (*grpc.ClientConn, error)
 	if len(opts) == 0 {
 		opts = []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	}
-	return grpc.DialContext(ctx, addr, opts...)
+	return grpc.DialContext(ctx, peerDialTarget(addr), opts...)
+}
+
+// peerDialTarget opts hostnames into gRPC's DNS resolver so long-lived peer
+// channels re-resolve Kubernetes pod addresses after rolling replacement.
+// Literal IPs and explicit resolver targets retain their original semantics.
+func peerDialTarget(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || strings.Contains(addr, "://") {
+		return addr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || port == "" {
+		return addr
+	}
+	if net.ParseIP(host) != nil || strings.Contains(host, ":") {
+		return addr
+	}
+	return "dns:///" + net.JoinHostPort(host, port)
 }
 
 type RegisterNodeInput struct {

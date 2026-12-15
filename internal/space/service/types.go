@@ -82,3 +82,9 @@ type EffectiveAccess struct {
 type ReadRevisionProvider interface {
 	ReadVisibilityRevisions(ctx context.Context, principalID string, spaceID string, domainID string) (authorizationRevision uint64, visibilityRevision uint64, err error)
 }
+
+// ReadSecurityRevisionProvider exposes the monotonic scoped authorization tuple
+// used for acquire/evaluate/re-read barriers and opaque security evidence.
+type ReadSecurityRevisionProvider interface {
+	ReadSecurityRevisions(ctx context.Context, principalID string, authSessionID string, spaceID string, domainID string) (principalRevision uint64, sessionRevision uint64, spaceRevision uint64, domainRevision uint64, err error)
+}

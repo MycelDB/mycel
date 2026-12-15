@@ -28,10 +28,11 @@ const (
 type Kind string
 
 const (
-	KindLexical    Kind = "lexical"
-	KindSemantic   Kind = "semantic"
-	KindAutomation Kind = "automation"
-	KindMetadata   Kind = "metadata"
+	KindLexical     Kind = "lexical"
+	KindSemantic    Kind = "semantic"
+	KindAutomation  Kind = "automation"
+	KindMetadata    Kind = "metadata"
+	KindVectorIndex Kind = "vector_index"
 )
 
 type State string
@@ -534,7 +535,7 @@ func validReason(reason Reason) bool {
 
 func validateKind(kind Kind) error {
 	switch kind {
-	case KindLexical, KindSemantic, KindAutomation, KindMetadata:
+	case KindLexical, KindSemantic, KindAutomation, KindMetadata, KindVectorIndex:
 		return nil
 	default:
 		return fmt.Errorf("unsupported projection kind %q", kind)

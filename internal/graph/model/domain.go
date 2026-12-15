@@ -137,16 +137,17 @@ type DomainID = uuid.UUID
 // indexing, and embedding-policy boundaries while access control remains at
 // the space layer.
 type Domain struct {
-	ID            DomainID
-	SpaceID       domainspace.SpaceID
-	Key           string
-	Name          string
-	Description   string
-	DiscoveryMode DomainDiscoveryMode
-	SearchMode    DomainSearchMode
-	SemanticMode  DomainSemanticMode
-	ReadOnly      bool
-	Default       bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID               DomainID
+	SpaceID          domainspace.SpaceID
+	Key              string
+	Name             string
+	Description      string
+	DiscoveryMode    DomainDiscoveryMode
+	SearchMode       DomainSearchMode
+	SemanticMode     DomainSemanticMode
+	ReadOnly         bool
+	Default          bool
+	SecurityRevision uint64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }

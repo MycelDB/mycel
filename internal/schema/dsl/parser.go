@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 )
@@ -83,6 +84,11 @@ func (p *parser) parse() (schema.DomainSchema, error) {
 				return p.out, err
 			}
 			p.pos++
+		case strings.HasPrefix(lower, "default "):
+			if err := p.parseDefault(current); err != nil {
+				return p.out, err
+			}
+			p.pos++
 		case strings.HasPrefix(lower, "node "):
 			nt, err := p.parseNode()
 			if err != nil {
@@ -103,7 +109,7 @@ func (p *parser) parse() (schema.DomainSchema, error) {
 			p.out.Indexes = append(p.out.Indexes, idx)
 			p.pos++
 		default:
-			return p.out, p.err(current, "expected schema, node, edge, or index declaration")
+			return p.out, p.err(current, "expected schema, default, node, edge, or index declaration")
 		}
 	}
 	return p.out.Normalize(), nil
@@ -145,6 +151,37 @@ func (p *parser) parseSchemaHeader(l line) error {
 				return p.err(l, fmt.Sprintf("unexpected schema option %q", tokens[i]))
 			}
 		}
+	}
+	return nil
+}
+
+func (p *parser) parseDefault(l line) error {
+	tokens, err := splitTokens(l.text)
+	if err != nil {
+		return p.err(l, err.Error())
+	}
+	if len(tokens) != 3 {
+		return p.err(l, "default requires: default RESOURCE UUID")
+	}
+	value := strings.TrimSpace(tokens[2])
+	if _, err := uuid.Parse(value); err != nil {
+		return p.err(l, "default resource identity must be a UUID")
+	}
+	switch strings.ToLower(tokens[1]) {
+	case "embedding_type":
+		p.out.Defaults.EmbeddingTypeID = value
+	case "embedding_definition_version":
+		p.out.Defaults.EmbeddingDefinitionVersionID = value
+	case "analyzer_version":
+		p.out.Defaults.AnalyzerVersionID = value
+	case "managed_generation_profile_version", "managed_profile_version":
+		p.out.Defaults.ManagedGenerationProfileVersionID = value
+	case "query_inference_profile_version", "query_profile_version":
+		p.out.Defaults.QueryInferenceProfileVersionID = value
+	case "budget_policy_version", "budget_version":
+		p.out.Defaults.BudgetPolicyVersionID = value
+	default:
+		return p.err(l, fmt.Sprintf("unknown default resource %q", tokens[1]))
 	}
 	return nil
 }
@@ -360,6 +397,107 @@ func parseField(text string) (schema.FieldSpec, error) {
 			}
 			field.Type = schema.FieldTypeEnum
 			field.EnumValues = splitList(tokens[i])
+		case "analyzer", "analyzer_version":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("analyzer requires a version UUID")
+			}
+			field.AnalyzerVersionID = tokens[i]
+		case "promote":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("promote requires a dynamic path")
+			}
+			field.PromotedDynamicPath = tokens[i]
+			if i+1 < len(tokens) && strings.EqualFold(tokens[i+1], "backfill") {
+				field.PromotionBackfill = true
+				i++
+			}
+		case "embedding":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("embedding requires a definition key")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			field.Embedding.Enabled = true
+			field.Embedding.Key = tokens[i]
+		case "embedding_type":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("embedding_type requires a UUID")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			field.Embedding.EmbeddingTypeID = tokens[i]
+		case "generation":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("generation requires managed, external, or either")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			switch strings.ToLower(tokens[i]) {
+			case "managed", "mycel_managed":
+				field.Embedding.GenerationMode = definition.GenerationMycelManaged
+			case "external":
+				field.Embedding.GenerationMode = definition.GenerationExternal
+			case "either":
+				field.Embedding.GenerationMode = definition.GenerationEither
+			default:
+				return field, fmt.Errorf("generation requires managed, external, or either")
+			}
+		case "managed_profile", "managed_generation_profile":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("managed_profile requires a version UUID")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			field.Embedding.ManagedGenerationProfileVersionID = tokens[i]
+		case "query_profile", "query_inference_profile":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("query_profile requires a version UUID")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			field.Embedding.QueryInferenceProfileVersionID = tokens[i]
+		case "budget", "budget_policy":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("budget requires a version UUID")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			field.Embedding.BudgetPolicyVersionID = tokens[i]
+		case "cardinality":
+			i++
+			if i >= len(tokens) {
+				return field, fmt.Errorf("cardinality requires single or multiple")
+			}
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			switch strings.ToLower(tokens[i]) {
+			case "single":
+				field.Embedding.Cardinality = definition.SourceSingle
+			case "multiple":
+				field.Embedding.Cardinality = definition.SourceMultiple
+			default:
+				return field, fmt.Errorf("cardinality requires single or multiple")
+			}
+		case "embedding_backfill":
+			if field.Embedding == nil {
+				field.Embedding = &schema.FieldEmbedding{}
+			}
+			field.Embedding.Backfill = true
 		default:
 			return field, fmt.Errorf("unexpected field option %q", tokens[i])
 		}
@@ -369,7 +507,7 @@ func parseField(text string) (schema.FieldSpec, error) {
 
 func isFieldKeyword(value string) bool {
 	switch strings.ToLower(value) {
-	case "required", "optional", "enum":
+	case "required", "optional", "enum", "analyzer", "analyzer_version", "promote", "embedding", "embedding_type", "generation", "managed_profile", "managed_generation_profile", "query_profile", "query_inference_profile", "budget", "budget_policy", "cardinality", "embedding_backfill":
 		return true
 	default:
 		return false

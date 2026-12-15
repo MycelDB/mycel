@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -101,6 +102,9 @@ func (m *defaultManager) Create(ctx context.Context, rec domainauth.RefreshSessi
 	}
 	if rec.Status == "" {
 		rec.Status = domainauth.RefreshSessionStatusActive
+	}
+	if rec.AuthorizationRevision == 0 {
+		rec.AuthorizationRevision = 1
 	}
 	now := time.Now().UTC()
 	if rec.CreatedAt.IsZero() {
@@ -220,6 +224,13 @@ func (m *defaultManager) Update(ctx context.Context, rec domainauth.RefreshSessi
 	}
 
 	old := m.sessions[idx]
+	if reflect.DeepEqual(rec, old) {
+		return old, nil
+	}
+	if old.AuthorizationRevision == ^uint64(0) {
+		return domainauth.RefreshSession{}, fmt.Errorf("%w: authorization revision exhausted", ErrInvalidInput)
+	}
+	rec.AuthorizationRevision = old.AuthorizationRevision + 1
 	m.sessions[idx] = rec
 	m.rebuildIndex()
 	if err := m.persist(); err != nil {
@@ -247,6 +258,13 @@ func (m *defaultManager) RevokeByID(ctx context.Context, id domainauth.RefreshSe
 		revokedAt = revokedAt.UTC()
 	}
 	rec := m.sessions[idx]
+	if rec.Status == domainauth.RefreshSessionStatusRevoked {
+		return rec, nil
+	}
+	if rec.AuthorizationRevision == ^uint64(0) {
+		return domainauth.RefreshSession{}, fmt.Errorf("%w: authorization revision exhausted", ErrInvalidInput)
+	}
+	rec.AuthorizationRevision++
 	rec.Status = domainauth.RefreshSessionStatusRevoked
 	rec.RevokedAt = revokedAt
 	rec.RevokedReason = strings.TrimSpace(reason)
@@ -280,6 +298,11 @@ func (m *defaultManager) RevokeFamily(ctx context.Context, familyID domainauth.T
 		if m.sessions[i].TokenFamilyID != familyID || m.sessions[i].Status == domainauth.RefreshSessionStatusRevoked {
 			continue
 		}
+		if m.sessions[i].AuthorizationRevision == ^uint64(0) {
+			m.sessions = oldSessions
+			return 0, fmt.Errorf("%w: authorization revision exhausted", ErrInvalidInput)
+		}
+		m.sessions[i].AuthorizationRevision++
 		m.sessions[i].Status = domainauth.RefreshSessionStatusRevoked
 		m.sessions[i].RevokedAt = revokedAt
 		m.sessions[i].RevokedReason = strings.TrimSpace(reason)
@@ -502,6 +525,9 @@ func normalizeSession(rec domainauth.RefreshSession) domainauth.RefreshSession {
 	rec.Metadata.UserAgentHash = strings.TrimSpace(rec.Metadata.UserAgentHash)
 	rec.Metadata.IPPrefixHash = strings.TrimSpace(rec.Metadata.IPPrefixHash)
 	rec.Metadata.ClientName = strings.TrimSpace(rec.Metadata.ClientName)
+	if rec.AuthorizationRevision == 0 {
+		rec.AuthorizationRevision = 1
+	}
 	rec.CreatedAt = rec.CreatedAt.UTC()
 	rec.LastUsedAt = rec.LastUsedAt.UTC()
 	rec.IdleExpiresAt = rec.IdleExpiresAt.UTC()

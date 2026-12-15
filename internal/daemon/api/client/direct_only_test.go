@@ -148,19 +148,6 @@ func TestExplicitOnlyGraphGetNodeByIDWorks(t *testing.T) {
 	}
 }
 
-func TestSemanticDisabledSearchReturnsFailedPreconditionBeforeIndexes(t *testing.T) {
-	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{SemanticMode: graphmodel.DomainSemanticModeDisabled})
-
-	_, err := NewSemanticService(nil, fixture.spaces, fixture.graphs).SemanticSearch(fixture.ctx, &clientv1.SemanticSearchRequest{
-		SpaceId:  fixture.spaceID,
-		DomainId: fixture.domainID,
-		Query:    "anything",
-	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("SemanticSearch() code = %v, want %v (err: %v)", status.Code(err), codes.FailedPrecondition, err)
-	}
-}
-
 func TestReadOnlyDomainRejectsReadWriteTransactions(t *testing.T) {
 	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{ReadOnly: true})
 

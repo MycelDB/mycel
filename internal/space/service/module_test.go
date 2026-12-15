@@ -135,8 +135,8 @@ func TestModuleWALUpdateDomainAppendsAndApplies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateDomain() error = %v", err)
 	}
-	if updated.Description != desc {
-		t.Fatalf("updated domain=%#v", updated)
+	if sp.SecurityRevision != 1 || domain.SecurityRevision != 1 || updated.Description != desc || updated.SecurityRevision != 2 {
+		t.Fatalf("space=%#v domain=%#v updated=%#v", sp, domain, updated)
 	}
 	if got := walManager.LastCommittedLSN(); got != 3 {
 		t.Fatalf("LastCommittedLSN() = %v, want 3", got)
@@ -311,6 +311,23 @@ func (f fakeSpaceAuthorizer) EffectiveAccess(ctx context.Context, principalID st
 		roles = append(roles, principalservice.RoleSpaceViewer)
 	}
 	return principalservice.EffectiveAccess{Roles: roles, Capabilities: capabilities}, nil
+}
+
+func TestOwnerCapabilitiesCoverReplacementRetrievalSurfaces(t *testing.T) {
+	available := map[string]bool{}
+	for _, capability := range ownerCapabilities() {
+		available[principalservice.CanonicalCapability(capability)] = true
+	}
+	for _, capability := range []string{
+		"index.read", "index.manage", "retrieval.execute", "retrieval.explain",
+		"retrieval.maintenance.read", "retrieval.maintenance.manage",
+		"retrieval.storage.inspect", "retrieval.storage.apply",
+		"search.profile.read", "search.profile.manage", "search.profile.execute",
+	} {
+		if !available[capability] {
+			t.Fatalf("owner capability %q is missing", capability)
+		}
+	}
 }
 
 func TestModuleIdentityScopedAccessControlsVisibility(t *testing.T) {

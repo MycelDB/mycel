@@ -106,8 +106,8 @@ func TestFromGQLPlanNormalizesOrderedReturnGraphAsSubtreeProjection(t *testing.T
 	}
 }
 
-func TestFromGQLPlanPreservesNamespacedTextAndSemanticPredicates(t *testing.T) {
-	plan, err := gql.Compile("MATCH (n:Note) WHERE (TEXT_CONTAINS(n.payload.text, 'alpha') OR SEMANTIC_SIMILAR(n, 'memory', TOP 7)) AND n.meta.archived IS NULL RETURN n.meta.owner AS owner")
+func TestFromGQLPlanPreservesDirectSearchAndNamespacedPredicates(t *testing.T) {
+	plan, err := gql.CompileWithParams("MATCH (n:Note) SEARCH n USING LEXICAL INDEX 'notes' VERSION 'v1' QUERY TEXT $query TOP $top AS hit WHERE TEXT_CONTAINS(n.payload.text, 'alpha') AND n.meta.archived IS NULL RETURN n.meta.owner AS owner, SCORE(hit) AS score, RANK(hit) AS rank, EVIDENCE(hit) AS evidence", map[string]any{"query": "memory", "top": 7})
 	if err != nil {
 		t.Fatalf("Compile() error = %v", err)
 	}
@@ -115,26 +115,41 @@ func TestFromGQLPlanPreservesNamespacedTextAndSemanticPredicates(t *testing.T) {
 	if !ok {
 		t.Fatal("FromGQLPlan() ok = false")
 	}
-	if len(query.Returns) != 1 || query.Returns[0].Field == nil || query.Returns[0].Field.Namespace != NamespaceMeta {
+	if query.Search == nil || query.Search.Kind != SearchKindLexical || query.Search.IndexID != "notes" || query.Search.IndexVersionID != "v1" || query.Search.QueryParameter != "query" || query.Search.TopParameter != "top" || query.Search.HitAlias != "hit" {
+		t.Fatalf("search = %+v", query.Search)
+	}
+	if len(query.Returns) != 4 || query.Returns[0].Field == nil || query.Returns[0].Field.Namespace != NamespaceMeta || query.Returns[1].Kind != ProjectionScore || query.Returns[2].Kind != ProjectionRank || query.Returns[3].Kind != ProjectionEvidence {
 		t.Fatalf("returns = %+v", query.Returns)
 	}
-	if query.Predicate == nil || query.Predicate.Op != PredicateAndOp || len(query.Predicate.Terms) != 2 || (query.Predicate.Terms[0].Op != PredicateOrOp && query.Predicate.Terms[1].Op != PredicateOrOp) {
-		t.Fatalf("predicate tree = %+v", query.Predicate)
+	if len(query.OrderBy) != 1 || query.OrderBy[0].Value.Kind != ValueScore || query.OrderBy[0].Value.Binding != "hit" || query.OrderBy[0].Direction != SortDescending {
+		t.Fatalf("default order = %+v", query.OrderBy)
 	}
 	leaves := append(append([]Leaf(nil), query.PredicatePlan.PushdownEligible...), query.PredicatePlan.Residual...)
-	seenText, seenSemantic, seenMetaNull := false, false, false
+	seenText, seenMetaNull := false, false
 	for _, leaf := range leaves {
 		switch leaf.Kind {
 		case LeafText:
 			seenText = leaf.Field != nil && leaf.Field.Namespace == NamespacePayload && leaf.Field.Name == "text" && leaf.Query == "alpha"
-		case LeafSemantic:
-			seenSemantic = leaf.Field != nil && leaf.Field.Alias == "n" && leaf.Query == "memory" && leaf.Limit == 7
 		case LeafNull:
 			seenMetaNull = leaf.Field != nil && leaf.Field.Namespace == NamespaceMeta && leaf.Field.Name == "archived" && leaf.IsNull
 		}
 	}
-	if !seenText || !seenSemantic || !seenMetaNull {
+	if !seenText || !seenMetaNull {
 		t.Fatalf("predicate leaves = %+v", leaves)
+	}
+}
+
+func TestFromGQLPlanPreservesProfileSearchBindings(t *testing.T) {
+	plan, err := gql.CompileWithParams("MATCH (n:Note) SEARCH n USING PROFILE 'hybrid-notes' VERSION 'v1' PARAMETERS {query: $query, locale: $locale} AS hit RETURN n, SCORE(hit) AS score", map[string]any{"query": "private", "locale": "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query, ok := FromGQLPlan(plan)
+	if !ok || query.Search == nil {
+		t.Fatalf("query=%+v ok=%v", query, ok)
+	}
+	if query.Search.Kind != SearchKindProfile || query.Search.ProfileID != "hybrid-notes" || query.Search.ProfileVersionID != "v1" || query.Search.ProfileParameters["query"] != "query" || query.Search.ProfileParameters["locale"] != "locale" {
+		t.Fatalf("search=%+v", query.Search)
 	}
 }
 

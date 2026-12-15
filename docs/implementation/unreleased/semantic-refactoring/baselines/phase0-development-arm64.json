@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "design_baseline": "2.0",
+  "captured_at": "2026-12-01T15:45:50Z",
+  "classification": "development-baseline-only",
+  "qualification_profile": null,
+  "latency_claims_allowed": false,
+  "source": {
+    "repository": "MycelDB/mycel",
+    "branch": "refactor_semantic",
+    "revision": "cf1214befb3db2b46384936844d453fb5c02e655",
+    "tree": "6bc2b1216e7e3826459fc53a237eb99ff2b5d103",
+    "dirty": false
+  },
+  "environment": {
+    "operating_system": "macOS 15.6.1 (24G90)",
+    "kernel": "Darwin 24.6.0 RELEASE_ARM64_T6041",
+    "architecture": "arm64",
+    "cpu": "Apple M4 Max",
+    "logical_cpu_count": 16,
+    "memory_bytes": 68719476736,
+    "go_version": "go1.26.5 darwin/arm64",
+    "swap": "host-default-not-controlled",
+    "storage": "host-default-not-controlled",
+    "exclusive_runner": false,
+    "cache_state": "uncontrolled",
+    "daemon_image_digest": null,
+    "daemon_configuration_sha256": null
+  },
+  "protocol": {
+    "repetitions": 5,
+    "benchmem": true,
+    "parallel_packages": true,
+    "commands": [
+      "GOWORK=off go test ./internal/search/lexical/index -run '^$' -bench '^BenchmarkSearchBroadTerm10000FirstPage$' -benchmem -benchtime=2s -count=5",
+      "GOWORK=off go test ./internal/semantic/vectorstore -run '^$' -bench '^BenchmarkLegacyCosineScan10000x768$' -benchmem -benchtime=2s -count=5",
+      "GOWORK=off go test ./internal/search/hybrid -run '^$' -bench '^BenchmarkFuse10000Candidates$' -benchmem -benchtime=2s -count=5",
+      "GOWORK=off go test ./internal/graph/storage -run '^$' -bench '^BenchmarkLocalStoreQueryIndexOpenAndScan$' -benchmem -benchtime=1s -count=5"
+    ]
+  },
+  "results": [
+    {
+      "name": "legacy-lexical-broad-term-first-page-10000",
+      "package": "internal/search/lexical/index",
+      "median_ns_per_op": 9217067,
+      "bytes_per_op": 8831253,
+      "allocations_per_op": 80095,
+      "raw_output": "phase0-development-arm64-lexical.txt",
+      "raw_output_sha256": "6f931b85b498c5dd1d63023a04c9f6bbb236e3e596bf43cb178045e37260c459"
+    },
+    {
+      "name": "legacy-cosine-scan-10000x768",
+      "package": "internal/semantic/vectorstore",
+      "median_ns_per_op": 6794038,
+      "median_megabytes_per_second": 9043.22,
+      "bytes_per_op": 0,
+      "allocations_per_op": 0,
+      "raw_output": "phase0-development-arm64-vector.txt",
+      "raw_output_sha256": "781f82024df5bd4f59cc997d93836556949a01bb81deaac809a9bc892412df34"
+    },
+    {
+      "name": "legacy-weighted-rrf-10000-candidates",
+      "package": "internal/search/hybrid",
+      "median_ns_per_op": 2736991,
+      "bytes_per_op": 3116720,
+      "allocations_per_op": 40128,
+      "raw_output": "phase0-development-arm64-hybrid.txt",
+      "raw_output_sha256": "670ba81984d54263b02d296a4926e00cab676c6b3d8f0d1e9b3ebe6d18a28546"
+    },
+    {
+      "name": "graph-open-scan-full-replay-10000-nodes-20000-edges",
+      "package": "internal/graph/storage",
+      "median_ns_per_op": 400979722,
+      "bytes_per_op": 320128773,
+      "allocations_per_op": 4667681,
+      "raw_output": "phase0-development-arm64-graph.txt",
+      "raw_output_sha256": "68190f68b7da52a310d948b42baa08e01a47a9c4e4a11d3c13e6a010e9a9e8ea"
+    },
+    {
+      "name": "graph-open-scan-checkpoint-rebuild-10000-nodes-20000-edges",
+      "package": "internal/graph/storage",
+      "median_ns_per_op": 156828107,
+      "bytes_per_op": 206569368,
+      "allocations_per_op": 2628849,
+      "raw_output": "phase0-development-arm64-graph.txt",
+      "raw_output_sha256": "68190f68b7da52a310d948b42baa08e01a47a9c4e4a11d3c13e6a010e9a9e8ea"
+    },
+    {
+      "name": "graph-open-scan-persistent-index-10000-nodes-20000-edges",
+      "package": "internal/graph/storage",
+      "median_ns_per_op": 143022720,
+      "bytes_per_op": 206894974,
+      "allocations_per_op": 2671334,
+      "raw_output": "phase0-development-arm64-graph.txt",
+      "raw_output_sha256": "68190f68b7da52a310d948b42baa08e01a47a9c4e4a11d3c13e6a010e9a9e8ea"
+    }
+  ],
+  "not_run": [
+    "daemon graph write throughput",
+    "daemon lexical/semantic/hybrid end-to-end retrieval",
+    "managed query embedding",
+    "restart recovery",
+    "leader failover",
+    "backup and restore",
+    "Compose or k3d disruption",
+    "controlled AMD64 or ARM64 qualification"
+  ],
+  "limitations": [
+    "This host is not one of the accepted controlled qualification profiles.",
+    "Cache, storage, swap and runner exclusivity were not controlled.",
+    "The cosine benchmark measures the legacy scalar Float64 scan kernel, not the target Float32 canonical engine.",
+    "The result is a reproducible development comparison point and establishes no release latency claim."
+  ]
+}

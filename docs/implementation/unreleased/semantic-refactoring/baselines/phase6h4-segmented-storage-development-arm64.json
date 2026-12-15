@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "phase": "6H.4",
+  "classification": "controlled-clean-source-segmented-storage-and-memory-qualification",
+  "qualification_status": "passed",
+  "source_revisions": {
+    "mycel": "ef2256d4b0f742c3a1ce3c7ce9910d35a5af5a5b",
+    "mycel_lab": "fe8cba50932e0c89bde079f0201da7a206d07dbd"
+  },
+  "source_trees_clean": true,
+  "contract_sha256": "sha256:5d8eadcf05eb78574a67d0b2ee551811f15000396e0e11353ac48cfb79bd331d",
+  "report_sha256": "sha256:cd935ba62eacd30dcfc99a0f48186fbe188b63291f462fda94660fc4031b1d76",
+  "segmented_generation": {
+    "manifest_version": 2,
+    "default_segment_entries": 25000,
+    "maximum_segment_entries": 100000,
+    "deterministic_identity_ranges": true,
+    "one_segment_built_at_a_time": true,
+    "one_committed_revision": true,
+    "aggregate_publication_atomic": true,
+    "partial_segment_serving": false,
+    "all_segments_validated_before_activation": true,
+    "missing_or_corrupt_segment_fences_aggregate": true,
+    "failed_replacement_preserves_predecessor": true,
+    "cancellation_cleans_private_artifacts": true,
+    "crash_private_build_quarantined": true,
+    "leadership_change_publishes_no_partial_generation": true,
+    "oversized_segment_rejected_before_vector_materialization": true,
+    "exact_identity_enumeration_across_segments": true,
+    "ann_execution_enabled": false
+  },
+  "construction_memory": {
+    "population": 25000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT",
+    "build_nanoseconds": 395669299041,
+    "build_total_allocated_bytes": 7044598256,
+    "peak_heap_bytes": 162820600,
+    "peak_system_bytes": 182221112,
+    "maintenance_memory_ceiling_bytes": 536870912,
+    "peak_heap_within_ceiling": true,
+    "owned_vector_build_path": true
+  },
+  "validation": {
+    "completed_checks": 14,
+    "redaction_passed": true,
+    "bounded_output_passed": true,
+    "full_serial_daemon_tests_passed": true,
+    "focused_race_tests_passed": true,
+    "lab_tests_passed": true
+  },
+  "decision": {
+    "tranche_6h4_complete": true,
+    "segmented_ann_search_complete": false,
+    "production_adaptive_defaults_enabled": false,
+    "next_tranche": "6H.5 segmented ANN execution"
+  }
+}

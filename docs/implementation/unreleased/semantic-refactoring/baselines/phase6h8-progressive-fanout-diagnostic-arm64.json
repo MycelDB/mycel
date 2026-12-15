@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8",
+  "classification": "clean-source-native-arm64-million-vector-progressive-fanout-diagnostic",
+  "qualification_status": "failed_no_progressive_strategy_qualified",
+  "source_revisions": {
+    "mycel": "cf966abc720ab4b58eff8b98217608e2d737c2f9",
+    "mycel_lab": "a665fb305b2e28291d930a7d8d0971fb499069d1"
+  },
+  "source_trees_clean": true,
+  "environment": {
+    "provider": "AWS EC2",
+    "region": "us-east-2",
+    "instance_type": "m7g.4xlarge",
+    "purchase_model": "on-demand",
+    "goos": "linux",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "logical_cpus": 16,
+    "total_memory_bytes_minimum": 64424509440,
+    "root_volume_type": "gp3",
+    "root_volume_bytes": 214748364800,
+    "root_volume_iops": 3000,
+    "root_volume_throughput_mib_per_second": 125,
+    "automatic_shutdown_guard_hours": 13,
+    "estimated_total_cost_usd_less_than": 3.5,
+    "ephemeral_resources_deleted": true
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-1m-768-v1",
+    "class": "STRESS",
+    "population": 1000000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT",
+    "queries": 100,
+    "exact_top_k": 100,
+    "filter_selectivity_basis_points": [10000, 1000, 100, 10],
+    "dataset_sha256": "72f0be8a81c7daf39449492b5f7e9121d3af1693c987068e934d11f301dfbd47",
+    "ground_truth_sha256": "c94ce0d22b1a0d722d7672295017c6eacef60e20c55f83ecfaf13bd37d81d3ae"
+  },
+  "physical_configuration": {
+    "maximum_connections": 16,
+    "maximum_base_connections": 32,
+    "construction_effort": 200,
+    "segment_entries": 25000,
+    "segment_count": 40,
+    "neighbor_selection_mode": "DIVERSIFIED",
+    "candidate_extension": false,
+    "navigation_mode": "DIRECT_METRIC",
+    "candidate_budget": 500000,
+    "maximum_concurrent_segment_searches": 8,
+    "vector_section_bytes": 3072000000,
+    "maximum_mapped_search_bytes": 536870912
+  },
+  "construction": {
+    "build_nanoseconds": 17509472872269,
+    "write_nanoseconds": 408050379015,
+    "open_nanoseconds": 21618937365,
+    "artifact_bytes": 3228606191,
+    "artifact_sha256": "47c4e745da702b44602c2d83302fd56c43c8db1e5eb82b488869af77de5c6dc7",
+    "total_test_nanoseconds": 18184990000000
+  },
+  "strategies": [
+    {
+      "id": "progressive-p200-d12-xf2048",
+      "probe_effort": 200,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 12,
+      "exact_filtered_threshold": 2048,
+      "recall_at_10": {"10000": 0.684, "1000": 0.633, "100": 0.625, "10": 1.0},
+      "p95_nanoseconds": 138852292,
+      "candidates_examined": 144286874,
+      "truncated_searches": 0,
+      "qualified": false
+    },
+    {
+      "id": "progressive-p64-d8-xf10000",
+      "probe_effort": 64,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 8,
+      "exact_filtered_threshold": 10000,
+      "recall_at_10": {"10000": 0.399, "1000": 0.383, "100": 0.363, "10": 1.0},
+      "p95_nanoseconds": 89199472,
+      "candidates_examined": 77994245,
+      "truncated_searches": 0,
+      "qualified": false
+    },
+    {
+      "id": "progressive-p64-d12-xf10000",
+      "probe_effort": 64,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 12,
+      "exact_filtered_threshold": 10000,
+      "recall_at_10": {"10000": 0.467, "1000": 0.467, "100": 0.436, "10": 1.0},
+      "p95_nanoseconds": 108818630,
+      "candidates_examined": 103163882,
+      "truncated_searches": 0,
+      "qualified": false
+    },
+    {
+      "id": "progressive-p128-d8-xf10000",
+      "probe_effort": 128,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 8,
+      "exact_filtered_threshold": 10000,
+      "recall_at_10": {"10000": 0.534, "1000": 0.48, "100": 0.48, "10": 1.0},
+      "p95_nanoseconds": 105381646,
+      "candidates_examined": 98664165,
+      "truncated_searches": 0,
+      "qualified": false
+    },
+    {
+      "id": "progressive-p128-d12-xf10000",
+      "probe_effort": 128,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 12,
+      "exact_filtered_threshold": 10000,
+      "recall_at_10": {"10000": 0.593, "1000": 0.545, "100": 0.556, "10": 1.0},
+      "p95_nanoseconds": 126127908,
+      "candidates_examined": 123834056,
+      "truncated_searches": 0,
+      "qualified": false
+    },
+    {
+      "id": "progressive-p200-d8-xf10000",
+      "probe_effort": 200,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 8,
+      "exact_filtered_threshold": 10000,
+      "recall_at_10": {"10000": 0.644, "1000": 0.575, "100": 0.568, "10": 1.0},
+      "p95_nanoseconds": 117526263,
+      "candidates_examined": 119115366,
+      "truncated_searches": 0,
+      "qualified": false
+    },
+    {
+      "id": "progressive-p200-d12-xf10000",
+      "probe_effort": 200,
+      "deep_effort": 1600,
+      "maximum_deepened_segments": 12,
+      "exact_filtered_threshold": 10000,
+      "recall_at_10": {"10000": 0.684, "1000": 0.633, "100": 0.625, "10": 1.0},
+      "p95_nanoseconds": 137241632,
+      "candidates_examined": 144286874,
+      "truncated_searches": 0,
+      "qualified": false
+    }
+  ],
+  "gates": {
+    "minimum_recall_at_10": 0.95,
+    "maximum_p95_nanoseconds": 50000000,
+    "maximum_truncated_searches": 0,
+    "any_strategy_recall_passed": false,
+    "any_strategy_latency_passed": false,
+    "all_strategies_no_truncation": true,
+    "any_strategy_qualified": false
+  },
+  "diagnosis": {
+    "progressive_fanout_eliminated_budget_truncation": true,
+    "progressive_fanout_preserved_release_recall": false,
+    "best_recall_strategy_ids": [
+      "progressive-p200-d12-xf2048",
+      "progressive-p200-d12-xf10000"
+    ],
+    "best_unfiltered_recall_at_10": 0.684,
+    "best_latency_strategy": "progressive-p64-d8-xf10000",
+    "best_p95_nanoseconds": 89199472,
+    "one_percent_population_exceeded_10000_exact_threshold": true,
+    "independent_segment_score_routing_rejected": true,
+    "hardware_only_remediation_rejected": true,
+    "hard_candidate_ceiling_raised": false,
+    "hard_memory_ceiling_raised": false
+  },
+  "evidence": {
+    "artifact_id": "ec2-arm64-corrective-20261209",
+    "qualification_log_sha256": "2b2e95e2f8581c66dca4c41ab3edf40cbff9ffbcadeab4ce59be19f483121230",
+    "ec2_instance_metadata_sha256": "d452d9f2526e2652581c21f27ab34086b089473b21801e5d59199822a4776895",
+    "ec2_volume_metadata_sha256": "9ff2eb0401fe2a766f4fae49afcce2db253fd690d1dc4d408a4837344194494e",
+    "host_metadata_sha256": "c7d6f23ce6c2f7fe2644ca7a2a6d137eb74de3be61a14eb1f0c2a8a33d771a95",
+    "manifest_sha256": "ee79997d65a2536b90f22f3463a1a316c1f50f7d9b9deb447fa5d3b2cb6a3e35",
+    "redaction_passed": true,
+    "output_bounded": true
+  },
+  "decision": {
+    "progressive_segment_search_selected": false,
+    "full_repeated_release_test_authorized": false,
+    "production_adaptive_defaults_enabled": false,
+    "phase_6_exit_unblocked": false,
+    "candidate_budget_ceiling_preserved": true,
+    "memory_ceiling_preserved": true,
+    "required_follow_up": [
+      "retire progressive independent-segment score routing as a release candidate",
+      "design a structural cross-segment navigation mechanism rather than deeper fanout",
+      "retain authoritative Float32 reranking and all existing security fences",
+      "qualify structural navigation at 100000 vectors before another million-vector run",
+      "do not run the repeated release protocol until the cold stress gate passes"
+    ]
+  }
+}

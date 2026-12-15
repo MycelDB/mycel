@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 )
@@ -146,17 +147,21 @@ type Change struct {
 // It is intentionally semantic-neutral so graph/session code does not depend on
 // semantic maintenance packages.
 type CommittedEvent struct {
-	ID            uuid.UUID
-	CommitID      uuid.UUID
-	TxnID         uuid.UUID
-	TransactionID uuid.UUID
-	GraphRevision uint64
-	Revision      uint64
-	SpaceID       domainspace.SpaceID
-	DomainID      graph.DomainID
-	DomainIDs     []graph.DomainID
-	Origin        OriginMetadata
-	Changes       []Change
+	ID                     uuid.UUID
+	CommitID               uuid.UUID
+	TxnID                  uuid.UUID
+	TransactionID          uuid.UUID
+	GraphRevision          uint64
+	Revision               uint64
+	SpaceID                domainspace.SpaceID
+	DomainID               graph.DomainID
+	DomainIDs              []graph.DomainID
+	Origin                 OriginMetadata
+	Changes                []Change                          `json:"changes,omitempty"`
+	ChangedDataRefs        []derived.DataRef                 `json:"changed_data_refs,omitempty"`
+	InvalidatedDataRefs    []derived.DataRef                 `json:"invalidated_data_refs,omitempty"`
+	DependencyPublications []derived.DerivedState            `json:"dependency_publications,omitempty"`
+	SecurityMutations      []derived.SecurityOverlayMutation `json:"security_mutations,omitempty"`
 
 	CreatedNodeIDs  []graph.NodeID
 	UpdatedNodeIDs  []graph.NodeID
@@ -174,7 +179,7 @@ type CommittedEvent struct {
 
 // Empty reports whether this event has no graph changes.
 func (e CommittedEvent) Empty() bool {
-	return len(e.Changes) == 0 && len(e.CreatedNodeIDs) == 0 && len(e.UpdatedNodeIDs) == 0 && len(e.DeletedNodeIDs) == 0 && len(e.ChangedEdges) == 0
+	return len(e.Changes) == 0 && len(e.CreatedNodeIDs) == 0 && len(e.UpdatedNodeIDs) == 0 && len(e.DeletedNodeIDs) == 0 && len(e.ChangedEdges) == 0 && len(e.ChangedDataRefs) == 0 && len(e.InvalidatedDataRefs) == 0 && len(e.DependencyPublications) == 0 && len(e.SecurityMutations) == 0
 }
 
 // Normalize fills compatibility and aggregate fields that can be derived from
@@ -297,6 +302,10 @@ func (e *CommittedEvent) Normalize() {
 func (e CommittedEvent) NormalizedCopy() CommittedEvent {
 	e.DomainIDs = append([]graph.DomainID(nil), e.DomainIDs...)
 	e.Changes = append([]Change(nil), e.Changes...)
+	e.ChangedDataRefs = append([]derived.DataRef(nil), e.ChangedDataRefs...)
+	e.InvalidatedDataRefs = append([]derived.DataRef(nil), e.InvalidatedDataRefs...)
+	e.DependencyPublications = append([]derived.DerivedState(nil), e.DependencyPublications...)
+	e.SecurityMutations = append([]derived.SecurityOverlayMutation(nil), e.SecurityMutations...)
 	for i := range e.Changes {
 		e.Changes[i].ChangedFields = append([]string(nil), e.Changes[i].ChangedFields...)
 		e.Changes[i].AffectedNodeIDs = append([]string(nil), e.Changes[i].AffectedNodeIDs...)

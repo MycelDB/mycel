@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-11T08:20:18Z",
+  "status": "IVF_PQ_MILLION_VECTOR_FEASIBILITY_REJECTED",
+  "authority": {
+    "technical_baseline": "2.1",
+    "architecture_gate": "ADR-SR-013",
+    "mycel_revision": "3d1254da42dc15ad4125afabf84b7d8b3412f9e7",
+    "mycel_lab_revision": "b6673831e86f62674333e2fabf1500f4aacc34b9",
+    "source_clean": true
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "population": 100000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT"
+  },
+  "configuration": {
+    "routing_mode": "SPHERICAL_INNER_PRODUCT",
+    "lists": 1024,
+    "coarse_training_samples": 32768,
+    "coarse_training_iterations": 8,
+    "subquantizers": 96,
+    "subvector_dimensions": 8,
+    "pq_training_samples": 4096,
+    "pq_training_iterations": 4,
+    "nprobes": [16, 32, 64, 128, 192, 256],
+    "candidate_limit": 3200,
+    "candidate_budget": 500000
+  },
+  "build": {
+    "nanoseconds": 241819191000,
+    "resident_graph_bytes": 15136260,
+    "projected_million_working_bytes": 149490692,
+    "graph_sha256": "17a5cbd3c6e88b8c8644e97639da6f96b9b47dab6a75abfd4a33f5c4fefcc055",
+    "result_sha256": "0e978a9df340c4f7589e3a5a9d76718bd345fb8e04f224baba918c45769348ce"
+  },
+  "list_population": {
+    "minimum": 65,
+    "p50": 97,
+    "p95": 114,
+    "maximum": 136
+  },
+  "results": [
+    {"nprobe": 16, "recall_at_10": {"10000": 0.069, "1000": 0.058, "100": 0.044, "10": 1.0}, "maximum_examined": 1643},
+    {"nprobe": 32, "recall_at_10": {"10000": 0.104, "1000": 0.097, "100": 0.071, "10": 1.0}, "maximum_examined": 3241},
+    {"nprobe": 64, "recall_at_10": {"10000": 0.176, "1000": 0.167, "100": 0.121, "10": 1.0}, "maximum_examined": 6425},
+    {"nprobe": 128, "recall_at_10": {"10000": 0.298, "1000": 0.267, "100": 0.224, "10": 1.0}, "maximum_examined": 12741},
+    {"nprobe": 192, "recall_at_10": {"10000": 0.388, "1000": 0.359, "100": 0.31, "10": 1.0}, "maximum_examined": 19062},
+    {"nprobe": 256, "recall_at_10": {"10000": 0.479, "1000": 0.432, "100": 0.384, "10": 1.0}, "maximum_examined": 25328}
+  ],
+  "decision": {
+    "advancement_qualified": false,
+    "million_vector_run_authorized": false,
+    "ivf_pq_serving_authorized": false,
+    "physical_format_selected": false,
+    "reason": "Spherical routing produced balanced lists and bounded work, but recall tracked probe fraction and reached only 0.479 unfiltered at 25.3% of the population. The augmented-L2 control required 95.789% of the population and still missed recall. Neither routing family can plausibly satisfy recall before the million-vector 500,000-candidate hard ledger, so stress-first screening stops without a dominated cold million-vector run.",
+    "further_ivf_routing_or_quantization_sweeps_authorized": false,
+    "next_step": "Return to explicit ANN architecture review without weakening recall, latency, candidate, memory or truncation gates."
+  },
+  "artifacts": {
+    "root": "mycel-lab/artifacts/phase6-contract/sr-ann-ivf-pq-spherical-001-20261211-081549.082270000",
+    "report_sha256": "64a295eec231a92ba6ae0ea0b7f4b0bac0cdb789010e0d0bddb6bb354abe1656",
+    "controlled_log_sha256": "afa5731fb3506fdc2d36fa2939147a7a17a243df2b9276c8fd459d0a47f313b8",
+    "redaction_scan_sha256": "ad99cf241f5a1761fd7d6ffcef8a8df79f57ba189e9a35d427489d6cbf6fa6c2"
+  }
+}

@@ -13,9 +13,6 @@ import (
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	"github.com/myceldb/mycel/internal/schema/storage"
-	domainsemantic "github.com/myceldb/mycel/internal/semantic/model"
-	semanticsearch "github.com/myceldb/mycel/internal/semantic/search"
-	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -1198,60 +1195,6 @@ func TestQueryServiceExecuteGQLUnindexedTextPropertyFailsClosed(t *testing.T) {
 	}
 }
 
-func TestQueryServiceExecuteQueryUsesSemanticVectorSearch(t *testing.T) {
-	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{SearchMode: graphmodel.DomainSearchModeDisabled})
-	graphSvc := NewGraphService(fixture.sessions, fixture.graphs)
-	txSvc := NewTransactionService(fixture.sessions, fixture.graphs, fixture.spaces)
-	writeTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE)
-	created, err := graphSvc.CreateNode(fixture.ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx, Node: &clientv1.NodeCreate{Labels: []string{"Note"}, Properties: mustStruct(t, map[string]any{"title": "not a textual match"})}})
-	if err != nil {
-		t.Fatalf("CreateNode() error = %v", err)
-	}
-	if _, err := txSvc.CommitTransaction(fixture.ctx, &clientv1.CommitTransactionRequest{TransactionId: writeTx}); err != nil {
-		t.Fatalf("CommitTransaction() error = %v", err)
-	}
-	readTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY)
-	indexID := domainsemantic.SemanticIndexID(uuid.New())
-	searcher := &fakeSemanticQuerySearcher{results: []semanticsearch.SearchResult{{SemanticIndexID: indexID, NodeID: graphmodel.NodeID(uuid.MustParse(created.GetNode().GetNodeId())), Score: 0.93}}}
-	query := &clientv1.GraphQuery{Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}}, Where: &clientv1.Expr{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "n", Query: "semantic-only needle", Limit: 10}}}, Returns: []*clientv1.ReturnProjection{{Alias: "n.title", OutputName: "title", Kind: clientv1.ReturnProjectionKind_RETURN_PROJECTION_KIND_SCALAR}}}
-	queryService := newQRX8QueryService(fixture, nil).
-		WithSemanticManager(searcher).
-		WithQueryEngine(queryEngineForSemanticTest(fixture.graphs, nil, searcher))
-	res, err := queryService.ExecuteQuery(fixture.ctx, &clientv1.ExecuteQueryRequest{TransactionId: readTx, Query: query, PageSize: 10})
-	if err != nil {
-		t.Fatalf("ExecuteQuery() error = %v", err)
-	}
-	if got := scalarStrings(res.GetRows(), "title"); !reflect.DeepEqual(got, []string{"not a textual match"}) {
-		t.Fatalf("titles = %+v", got)
-	}
-	if diag := res.GetDiagnostics(); diag.GetPlan() != "SemanticVectorSearch" || diag.GetFullScan() || !containsString(diag.GetIndexes(), "semantic") {
-		t.Fatalf("unexpected diagnostics: %+v", diag)
-	}
-	if searcher.last.Text != "semantic-only needle" || searcher.last.Limit != 10 {
-		t.Fatalf("semantic search input = %+v", searcher.last)
-	}
-	gqlRes, err := queryService.ExecuteGQL(fixture.ctx, &clientv1.ExecuteGQLRequest{TransactionId: readTx, Query: "MATCH (n:Note) WHERE SEMANTIC_SIMILAR(n, 'semantic-only needle', TOP 10) RETURN n.title AS title", PageSize: 10})
-	if err != nil {
-		t.Fatalf("ExecuteGQL() error = %v", err)
-	}
-	if got := scalarStrings(gqlRes.GetResult().GetRows(), "title"); !reflect.DeepEqual(got, []string{"not a textual match"}) {
-		t.Fatalf("GQL titles = %+v", got)
-	}
-	if diag := gqlRes.GetDiagnostics(); diag.GetPlan() != "SemanticVectorSearch" || diag.GetFullScan() {
-		t.Fatalf("unexpected GQL diagnostics: %+v", diag)
-	}
-}
-
-func TestQueryServiceExecuteQuerySemanticPredicateFailsClosedWithoutSearcher(t *testing.T) {
-	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{SearchMode: graphmodel.DomainSearchModeDisabled})
-	readTx := fixture.beginTransaction(t, clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY)
-	query := &clientv1.GraphQuery{Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}}, Where: &clientv1.Expr{Expr: &clientv1.Expr_Semantic{Semantic: &clientv1.SemanticSearchExpr{Alias: "n", Query: "needle", Limit: 10}}}}
-	_, err := newQRX8QueryService(fixture, nil).ExecuteQuery(fixture.ctx, &clientv1.ExecuteQueryRequest{TransactionId: readTx, Query: query, PageSize: 10})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("ExecuteQuery() code=%v err=%v, want FailedPrecondition", status.Code(err), err)
-	}
-}
-
 func TestQueryServiceExecuteQueryCombinesIndexedPredicateAndOrder(t *testing.T) {
 	fixture := initDomainPolicyClientAPITest(t, domainPolicyFixtureOptions{})
 	manager := journalSchemaManagerForQueryTest(t, fixture.domainID, true)
@@ -1932,14 +1875,4 @@ func TestQueryServiceExecuteQueryStructuredAggregationAndPathValue(t *testing.T)
 	if path == nil || len(path.GetNodes()) != 3 || len(path.GetEdges()) != 2 || pathRes.GetDiagnostics().GetPlan() != "IndexedMultiHopAdjacencyPathScan" {
 		t.Fatalf("path=%+v diagnostics=%+v", path, pathRes.GetDiagnostics())
 	}
-}
-
-type fakeSemanticQuerySearcher struct {
-	results []semanticsearch.SearchResult
-	last    daemonsemantic.SearchInput
-}
-
-func (f *fakeSemanticQuerySearcher) Search(ctx context.Context, in daemonsemantic.SearchInput) (semanticsearch.Result, error) {
-	f.last = in
-	return semanticsearch.Result{Results: append([]semanticsearch.SearchResult(nil), f.results...)}, nil
 }

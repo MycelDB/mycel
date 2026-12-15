@@ -375,10 +375,18 @@ func (m *Module) runClusterBackupOperation(ctx context.Context, input StartClust
 		}
 	}
 	for _, result := range results {
+		if len(result.RetrievalEvidenceSHA256) != sha256.Size*2 || result.RetrievalEvidenceSHA256 != strings.ToLower(result.RetrievalEvidenceSHA256) {
+			fail(clusterBackupPhaseValidating, fmt.Errorf("node %s retrieval backup evidence checksum is missing or invalid", result.PodName))
+			return
+		}
+		if _, err := hex.DecodeString(result.RetrievalEvidenceSHA256); err != nil {
+			fail(clusterBackupPhaseValidating, fmt.Errorf("node %s retrieval backup evidence checksum is invalid", result.PodName))
+			return
+		}
 		if result.RaftFreeze.ReleasedAt.IsZero() {
 			result.RaftFreeze.ReleasedAt = releasedAt
 		}
-		artifact := clusterbackup.NodeArtifact{PodName: result.PodName, NodeID: result.NodeID, Ordinal: result.Ordinal, RaftNodeID: result.RaftNodeID, ArchiveName: result.ArchiveName, ArchiveURI: result.ArchiveURI, ManifestName: result.ManifestName, ManifestURI: result.ManifestURI, InventoryName: result.InventoryName, InventoryURI: result.InventoryURI, InventoryChecksumSHA256: result.InventoryChecksumSHA256, SizeBytes: result.SizeBytes, ChecksumSHA256: result.ChecksumSHA256, AppliedIndexes: result.AppliedIndexes, RaftFreeze: clusterbackup.RaftFreezeEvidence{LeaseID: result.RaftFreeze.LeaseID, AcquiredAt: result.RaftFreeze.AcquiredAt, ReleasedAt: result.RaftFreeze.ReleasedAt, ExpiresAt: result.RaftFreeze.ExpiresAt, Groups: clusterFreezeGroupsFromBackend(result.RaftFreeze.Groups)}}
+		artifact := clusterbackup.NodeArtifact{PodName: result.PodName, NodeID: result.NodeID, Ordinal: result.Ordinal, RaftNodeID: result.RaftNodeID, ArchiveName: result.ArchiveName, ArchiveURI: result.ArchiveURI, ManifestName: result.ManifestName, ManifestURI: result.ManifestURI, InventoryName: result.InventoryName, InventoryURI: result.InventoryURI, InventoryChecksumSHA256: result.InventoryChecksumSHA256, RetrievalEvidenceSHA256: result.RetrievalEvidenceSHA256, SizeBytes: result.SizeBytes, ChecksumSHA256: result.ChecksumSHA256, AppliedIndexes: result.AppliedIndexes, RaftFreeze: clusterbackup.RaftFreezeEvidence{LeaseID: result.RaftFreeze.LeaseID, AcquiredAt: result.RaftFreeze.AcquiredAt, ReleasedAt: result.RaftFreeze.ReleasedAt, ExpiresAt: result.RaftFreeze.ExpiresAt, Groups: clusterFreezeGroupsFromBackend(result.RaftFreeze.Groups)}}
 		if err := m.commitClusterBackupRecord(ctx, recordTypeClusterBackupNodeResult, clusterBackupNodeResultRecord{BackupSetID: backupSetID, Node: artifact, UpdatedAt: time.Now().UTC()}); err != nil {
 			fail(clusterBackupPhaseArchiving, err)
 			return
@@ -668,7 +676,7 @@ func (m *Module) buildProductionBackupSetManifest(input StartClusterBackupInput,
 			return clusterbackup.BackupSetManifestV1{}, fmt.Errorf("snapshot capture source evidence is required for pod %s", node.PodName)
 		}
 		captureSource := captureSpec.nodeCaptureSource(node.PodName)
-		artifactNodes = append(artifactNodes, clusterbackup.BackupSetNodeArtifact{ArtifactID: fmt.Sprintf("node:%d", node.Ordinal), PodName: node.PodName, NodeID: node.NodeID, NodeName: firstNonEmptyString(node.NodeID, node.PodName), Ordinal: node.Ordinal, RaftNodeID: decimalUint64(node.RaftNodeID), SourcePVCRef: "pvc/myceld-data-" + node.PodName, SourceDataDir: m.dataDir, ArchiveName: node.ArchiveName, ArchiveURI: node.ArchiveURI, ManifestName: node.ManifestName, ManifestURI: node.ManifestURI, InventoryURI: node.InventoryURI, InventoryChecksumSHA256: node.InventoryChecksumSHA256, SizeBytes: decimalInt64(node.SizeBytes), ChecksumSHA256: node.ChecksumSHA256, CaptureSource: captureSource, AppliedIndexes: uint64MapToDecimalStrings(node.AppliedIndexes), RaftFreeze: productionNodeRaftFreeze(node.RaftFreeze)})
+		artifactNodes = append(artifactNodes, clusterbackup.BackupSetNodeArtifact{ArtifactID: fmt.Sprintf("node:%d", node.Ordinal), PodName: node.PodName, NodeID: node.NodeID, NodeName: firstNonEmptyString(node.NodeID, node.PodName), Ordinal: node.Ordinal, RaftNodeID: decimalUint64(node.RaftNodeID), SourcePVCRef: "pvc/myceld-data-" + node.PodName, SourceDataDir: m.dataDir, ArchiveName: node.ArchiveName, ArchiveURI: node.ArchiveURI, ManifestName: node.ManifestName, ManifestURI: node.ManifestURI, InventoryURI: node.InventoryURI, InventoryChecksumSHA256: node.InventoryChecksumSHA256, RetrievalEvidenceSHA256: node.RetrievalEvidenceSHA256, SizeBytes: decimalInt64(node.SizeBytes), ChecksumSHA256: node.ChecksumSHA256, CaptureSource: captureSource, AppliedIndexes: uint64MapToDecimalStrings(node.AppliedIndexes), RaftFreeze: productionNodeRaftFreeze(node.RaftFreeze)})
 	}
 	barrierSet := m.productionBarrierSet(input, backupSetID, clusterID, createdAt, sourceNodes, artifactNodes, membershipHash, placementHash)
 	derivedState := productionDerivedState(policy.DerivedSubsystems, artifactNodes, input.ArchiveFormat)
@@ -1364,7 +1372,7 @@ func productionBackupSetManifestSummary(manifest clusterbackup.BackupSetManifest
 				inventoryName = filepath.Base(node.InventoryURI)
 			}
 		}
-		out.Nodes = append(out.Nodes, clusterbackup.NodeArtifact{PodName: node.PodName, NodeID: node.NodeID, Ordinal: node.Ordinal, RaftNodeID: decimalStringToUint64(node.RaftNodeID), ArchiveName: node.ArchiveName, ArchiveURI: node.ArchiveURI, ManifestName: node.ManifestName, ManifestURI: node.ManifestURI, InventoryName: inventoryName, InventoryURI: node.InventoryURI, InventoryChecksumSHA256: node.InventoryChecksumSHA256, SizeBytes: decimalStringToInt64(node.SizeBytes), ChecksumSHA256: node.ChecksumSHA256, AppliedIndexes: decimalMapToUint64(node.AppliedIndexes)})
+		out.Nodes = append(out.Nodes, clusterbackup.NodeArtifact{PodName: node.PodName, NodeID: node.NodeID, Ordinal: node.Ordinal, RaftNodeID: decimalStringToUint64(node.RaftNodeID), ArchiveName: node.ArchiveName, ArchiveURI: node.ArchiveURI, ManifestName: node.ManifestName, ManifestURI: node.ManifestURI, InventoryName: inventoryName, InventoryURI: node.InventoryURI, InventoryChecksumSHA256: node.InventoryChecksumSHA256, RetrievalEvidenceSHA256: node.RetrievalEvidenceSHA256, SizeBytes: decimalStringToInt64(node.SizeBytes), ChecksumSHA256: node.ChecksumSHA256, AppliedIndexes: decimalMapToUint64(node.AppliedIndexes)})
 	}
 	return out
 }

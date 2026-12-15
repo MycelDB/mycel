@@ -104,6 +104,10 @@ func (s *ImportExportService) ExportDomain(req *clientv1.ExportDomainRequest, st
 	if tx.State != sessionmodel.TransactionStateActive {
 		return status.Error(codes.FailedPrecondition, "transaction is not active")
 	}
+	recheckSecurity, err := recordReadRevisionDependencies(ctx, s.spaces, tx, s.graphs)
+	if err != nil {
+		return err
+	}
 	format := req.GetFormat()
 	if format == clientv1.DomainExportFormat_DOMAIN_EXPORT_FORMAT_UNSPECIFIED {
 		format = clientv1.DomainExportFormat_DOMAIN_EXPORT_FORMAT_MYCEL_STREAM
@@ -115,6 +119,9 @@ func (s *ImportExportService) ExportDomain(req *clientv1.ExportDomainRequest, st
 		return status.Error(codes.Unimplemented, "semantic rule export is not supported by the client API")
 	}
 	manifest := &clientv1.DomainExportManifest{Format: format, SpaceId: tx.SpaceID, DomainId: tx.DomainID, BaseRevision: tx.BaseRevision, ExportTime: timestamppb.Now(), Options: req.GetOptions()}
+	if err := recheckSecurity(); err != nil {
+		return err
+	}
 	if err := stream.Send(&clientv1.ExportDomainResponse{Part: &clientv1.ExportDomainResponse_Manifest{Manifest: manifest}}); err != nil {
 		return err
 	}
@@ -123,11 +130,14 @@ func (s *ImportExportService) ExportDomain(req *clientv1.ExportDomainRequest, st
 		return mapGraphError(err, "export nodes")
 	}
 	if req.GetOptions().GetIncludeBlobs() {
-		if err := s.exportBlobs(ctx, tx.SpaceID, nodes, stream); err != nil {
+		if err := s.exportBlobs(ctx, tx.SpaceID, nodes, stream, recheckSecurity); err != nil {
 			return err
 		}
 	}
 	for _, node := range nodes {
+		if err := recheckSecurity(); err != nil {
+			return err
+		}
 		if err := stream.Send(&clientv1.ExportDomainResponse{Part: &clientv1.ExportDomainResponse_Record{Record: &clientv1.ImportExportRecord{Record: &clientv1.ImportExportRecord_Node{Node: mapProtoNode(node)}}}}); err != nil {
 			return err
 		}
@@ -137,11 +147,14 @@ func (s *ImportExportService) ExportDomain(req *clientv1.ExportDomainRequest, st
 		return mapGraphError(err, "export edges")
 	}
 	for _, edge := range edges {
+		if err := recheckSecurity(); err != nil {
+			return err
+		}
 		if err := stream.Send(&clientv1.ExportDomainResponse{Part: &clientv1.ExportDomainResponse_Record{Record: &clientv1.ImportExportRecord{Record: &clientv1.ImportExportRecord_Edge{Edge: mapProtoEdge(edge)}}}}); err != nil {
 			return err
 		}
 	}
-	return nil
+	return recheckSecurity()
 }
 
 func (s *ImportExportService) ImportDomain(stream clientv1.ImportExportService_ImportDomainServer) error {
@@ -349,7 +362,7 @@ func (s *ImportExportService) importRecord(ctx context.Context, tx sessionmodel.
 	}
 }
 
-func (s *ImportExportService) exportBlobs(ctx context.Context, spaceID string, nodes []domaingraph.Node, stream clientv1.ImportExportService_ExportDomainServer) error {
+func (s *ImportExportService) exportBlobs(ctx context.Context, spaceID string, nodes []domaingraph.Node, stream clientv1.ImportExportService_ExportDomainServer, recheckSecurity func() error) error {
 	seen := map[string]bool{}
 	for _, node := range nodes {
 		if node.BlobRef == nil || strings.TrimSpace(string(*node.BlobRef)) == "" {
@@ -365,6 +378,10 @@ func (s *ImportExportService) exportBlobs(ctx context.Context, spaceID string, n
 			return mapBlobError(err, "export blob")
 		}
 		metadata := &clientv1.BlobImportMetadata{ImportBlobId: blobID, DeclaredMimeType: meta.DeclaredMimeType, OriginalFilename: meta.OriginalFilename, Digest: meta.Digest, SizeBytes: meta.SizeBytes}
+		if err := recheckSecurity(); err != nil {
+			_ = reader.Close()
+			return err
+		}
 		if err := stream.Send(&clientv1.ExportDomainResponse{Part: &clientv1.ExportDomainResponse_Record{Record: &clientv1.ImportExportRecord{Record: &clientv1.ImportExportRecord_BlobMetadata{BlobMetadata: metadata}}}}); err != nil {
 			_ = reader.Close()
 			return err
@@ -374,6 +391,10 @@ func (s *ImportExportService) exportBlobs(ctx context.Context, spaceID string, n
 			n, readErr := reader.Read(buf)
 			if n > 0 {
 				chunk := append([]byte(nil), buf[:n]...)
+				if err := recheckSecurity(); err != nil {
+					_ = reader.Close()
+					return err
+				}
 				if err := stream.Send(&clientv1.ExportDomainResponse{Part: &clientv1.ExportDomainResponse_Record{Record: &clientv1.ImportExportRecord{Record: &clientv1.ImportExportRecord_BlobChunk{BlobChunk: &clientv1.BlobImportChunk{ImportBlobId: blobID, Chunk: chunk}}}}}); err != nil {
 					_ = reader.Close()
 					return err

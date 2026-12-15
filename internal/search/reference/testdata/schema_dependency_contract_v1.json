@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "declared_field_participates_by_stable_id",
+      "schema_mode": "STRICT",
+      "field_name": "title",
+      "field_id": "field-title-v1",
+      "declared": true,
+      "requested_contract": "LEXICAL_INDEX",
+      "expected_allowed": true,
+      "expected_reason": ""
+    },
+    {
+      "name": "permissive_dynamic_field_cannot_enter_index",
+      "schema_mode": "PERMISSIVE",
+      "field_name": "ad_hoc_summary",
+      "field_id": "",
+      "declared": false,
+      "requested_contract": "LEXICAL_INDEX",
+      "expected_allowed": false,
+      "expected_reason": "STABLE_FIELD_ID_REQUIRED"
+    },
+    {
+      "name": "permissive_dynamic_field_cannot_enter_embedding_dependency",
+      "schema_mode": "PERMISSIVE",
+      "field_name": "ad_hoc_summary",
+      "field_id": "",
+      "declared": false,
+      "requested_contract": "EMBEDDING_DEPENDENCY",
+      "expected_allowed": false,
+      "expected_reason": "STABLE_FIELD_ID_REQUIRED"
+    },
+    {
+      "name": "dynamic_field_remains_available_to_non_durable_graph_read",
+      "schema_mode": "PERMISSIVE",
+      "field_name": "ad_hoc_summary",
+      "field_id": "",
+      "declared": false,
+      "requested_contract": "GRAPH_READ",
+      "expected_allowed": true,
+      "expected_reason": ""
+    },
+    {
+      "name": "explicit_promotion_assigns_new_stable_id",
+      "schema_mode": "PERMISSIVE",
+      "field_name": "ad_hoc_summary",
+      "field_id": "field-summary-v2",
+      "declared": true,
+      "promotion_from_dynamic": true,
+      "requested_contract": "EMBEDDING_DEPENDENCY",
+      "expected_allowed": true,
+      "expected_reason": ""
+    },
+    {
+      "name": "name_based_rename_without_stable_id_is_ambiguous",
+      "schema_mode": "STRICT",
+      "field_name": "renamed_title",
+      "field_id": "",
+      "declared": true,
+      "rename_from": "title",
+      "requested_contract": "LEXICAL_INDEX",
+      "expected_allowed": false,
+      "expected_reason": "STABLE_FIELD_ID_REQUIRED"
+    },
+    {
+      "name": "name_reuse_with_new_id_does_not_inherit_dependency",
+      "schema_mode": "STRICT",
+      "field_name": "title",
+      "field_id": "field-title-v3",
+      "previous_field_id": "field-title-v1",
+      "declared": true,
+      "requested_contract": "INHERIT_PREVIOUS_DEPENDENCY",
+      "expected_allowed": false,
+      "expected_reason": "FIELD_IDENTITY_MISMATCH"
+    }
+  ]
+}

@@ -122,6 +122,17 @@ func TestValidateGraphStoreManifestSegmentRejectsWhitespaceAndUnsafePaths(t *tes
 	}
 }
 
+func TestValidateExistingGraphStoreRequiresJournalFamilyForVersionTwo(t *testing.T) {
+	spacePath := t.TempDir()
+	manifest := `{"format_version":2,"node_segments":["segments/nodes-000001.kseg"],"edge_segments":["segments/edges-000001.kseg"],"txn_segments":["segments/txns-000001.kseg"],"active_node_segment":"segments/nodes-000001.kseg","active_edge_segment":"segments/edges-000001.kseg","active_txn_segment":"segments/txns-000001.kseg"}`
+	if err := os.WriteFile(filepath.Join(spacePath, "manifest.mycel"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateExistingGraphStoreForReadOnlyOpen(spacePath); err == nil {
+		t.Fatal("expected version two manifest without journal family to fail")
+	}
+}
+
 func TestModuleLocalGraphConsistencyStatsRejectsUnsafeManifestWithoutCreatingSegments(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()

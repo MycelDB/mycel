@@ -57,7 +57,11 @@ func (s *MetadataCatalogService) ListTags(ctx context.Context, req *clientv1.Lis
 	if err != nil {
 		return nil, err
 	}
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	nodes, err := allExportNodes(readCtx, s.graphs, tx)
@@ -95,6 +99,9 @@ func (s *MetadataCatalogService) ListTags(ctx context.Context, req *clientv1.Lis
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
+	}
 	return &clientv1.ListTagsResponse{Tags: page, NextPageToken: next, ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }
 
@@ -114,7 +121,11 @@ func (s *MetadataCatalogService) ListPropertyNames(ctx context.Context, req *cli
 	if err != nil {
 		return nil, err
 	}
-	if err := recordReadRevisionDependencies(readCtx, s.spaces, tx); err != nil {
+	if err := enforceReadContext(req.GetReadOptions(), req.GetTransactionId(), tx); err != nil {
+		return nil, err
+	}
+	recheckSecurity, err := recordReadRevisionDependencies(readCtx, s.spaces, tx)
+	if err != nil {
 		return nil, err
 	}
 	nodes, err := allExportNodes(readCtx, s.graphs, tx)
@@ -151,6 +162,9 @@ func (s *MetadataCatalogService) ListPropertyNames(ctx context.Context, req *cli
 	page, next, err := paginateMetadata(items, int(req.GetPageSize()), req.GetPageToken())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := recheckSecurity(); err != nil {
+		return nil, err
 	}
 	return &clientv1.ListPropertyNamesResponse{Properties: page, NextPageToken: next, ReadMetadata: protoReadMetadata(recorder.Summary())}, nil
 }

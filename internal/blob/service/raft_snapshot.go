@@ -62,10 +62,13 @@ func (m *Module) snapshotRaftPartition(ctx context.Context, partitionID, partiti
 	}
 	m.mu.Unlock()
 	sort.SliceStable(metas, func(i, j int) bool {
-		if metas[i].SpaceID == metas[j].SpaceID {
+		if metas[i].SpaceID != metas[j].SpaceID {
+			return metas[i].SpaceID < metas[j].SpaceID
+		}
+		if metas[i].BlobID != metas[j].BlobID {
 			return metas[i].BlobID < metas[j].BlobID
 		}
-		return metas[i].SpaceID < metas[j].SpaceID
+		return blobMetaStorageKey(metas[i]) < blobMetaStorageKey(metas[j])
 	})
 	sort.Strings(applied)
 	return json.Marshal(blobRaftSnapshot{Version: blobRaftSnapshotVersion, PartitionID: partitionID, PartitionCount: partitionCount, Metas: metas, AppliedCommands: applied})
@@ -106,15 +109,19 @@ func (m *Module) restoreRaftPartition(ctx context.Context, data []byte, partitio
 			snap.Metas[idx] = meta
 		}
 	}
-	if err := m.deletePartitionBlobMetadata(ctx, partitionID, partitionCount); err != nil {
-		return err
-	}
 	bySpace := map[string]map[string]blobmodel.BlobMeta{}
 	for _, meta := range snap.Metas {
 		if bySpace[meta.SpaceID] == nil {
 			bySpace[meta.SpaceID] = map[string]blobmodel.BlobMeta{}
 		}
-		bySpace[meta.SpaceID][meta.BlobID] = meta
+		key := blobMetaStorageKey(meta)
+		if _, exists := bySpace[meta.SpaceID][key]; exists {
+			return fmt.Errorf("duplicate blob metadata key in snapshot")
+		}
+		bySpace[meta.SpaceID][key] = meta
+	}
+	if err := m.deletePartitionBlobMetadata(ctx, partitionID, partitionCount); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	for spaceID, metas := range bySpace {

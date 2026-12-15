@@ -381,6 +381,14 @@ func verifyNodeManifestLocal(node NodeArtifact, path string) error {
 	if node.SizeBytes >= 0 && manifest.SizeBytes != node.SizeBytes {
 		return fmt.Errorf("node manifest ordinal %d size=%d want %d", node.Ordinal, manifest.SizeBytes, node.SizeBytes)
 	}
+	if node.RetrievalEvidenceSHA256 != "" {
+		if manifest.RetrievalEvidence == nil {
+			return fmt.Errorf("node manifest ordinal %d is missing retrieval evidence", node.Ordinal)
+		}
+		if manifest.RetrievalEvidence.EvidenceSHA256 != node.RetrievalEvidenceSHA256 {
+			return fmt.Errorf("node manifest ordinal %d retrieval evidence checksum mismatch", node.Ordinal)
+		}
+	}
 	return nil
 }
 

@@ -175,7 +175,30 @@ func TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead(t *testing.T) 
 	if diag := ingress.router.Diagnostics(); diag.ForwardSuccesses == 0 || diag.ForwardFailures != 0 {
 		t.Fatalf("ingress route diagnostics=%#v", diag)
 	}
-	gotNode, err := ingress.graphsAPI.GetNode(ctx, &clientv1.GetNodeRequest{TransactionId: readTx.GetTransaction().GetTransactionId(), NodeId: created.GetNode().GetNodeId()})
+	// Discovery follows the transaction home, but the standalone capability
+	// must remain absent in Raft and refusal must not touch the Graph group.
+	group := cluster.partitionGroup(t, home, spaceID)
+	beforeBounded := group.ReadDiagnostics().ReadIndexAttempts
+	txID := readTx.GetTransaction().GetTransactionId()
+	caps, err := ingress.queryAPI.GetQueryCapabilities(ctx, &clientv1.GetQueryCapabilitiesRequest{TransactionId: txID})
+	if err != nil || caps.GetBoundedPredicateNegation() != nil {
+		t.Fatalf("Raft bounded capability = %v, %v", caps, err)
+	}
+	gql := "MATCH (n:Doc) WHERE n.node_id = '" + created.GetNode().GetNodeId() + "' AND NOT n.title = 'archived' RETURN n"
+	if result, err := ingress.queryAPI.ExecuteGQL(ctx, &clientv1.ExecuteGQLRequest{TransactionId: txID, Query: gql}); result.GetResult() != nil || status.Code(err) != codes.Unimplemented {
+		t.Fatalf("Raft GQL NOT = %v, %v", result, err)
+	}
+	bounded := boundedQuery(created.GetNode().GetNodeId())
+	if result, err := ingress.queryAPI.ExecuteBoundedQuery(ctx, &clientv1.ExecuteBoundedQueryRequest{TransactionId: txID, Query: bounded}); result.GetResult() != nil || status.Code(err) != codes.Unimplemented {
+		t.Fatalf("Raft bounded execution = %v, %v", result, err)
+	}
+	if result, err := ingress.queryAPI.ExplainBoundedQuery(ctx, &clientv1.ExplainBoundedQueryRequest{TransactionId: txID, Query: bounded}); err != nil || result.GetDiagnostics().GetPlanKind() != "rejected" {
+		t.Fatalf("Raft bounded explain = %v, %v", result, err)
+	}
+	if group.ReadDiagnostics().ReadIndexAttempts != beforeBounded {
+		t.Fatal("unsupported bounded requests accessed the Graph group")
+	}
+	gotNode, err := ingress.graphsAPI.GetNode(ctx, &clientv1.GetNodeRequest{TransactionId: txID, NodeId: created.GetNode().GetNodeId()})
 	if err != nil {
 		t.Fatalf("GetNode(non-home ingress) error = %v", err)
 	}
@@ -192,7 +215,6 @@ func TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead(t *testing.T) 
 		t.Fatalf("metadata tags=%#v", metadata.GetTags())
 	}
 	assertStrongReadMetadata(t, metadata.GetReadMetadata())
-	group := cluster.partitionGroup(t, home, spaceID)
 	if diag := group.ReadDiagnostics(); diag.ReadIndexAttempts < 3 || diag.ReadIndexSuccesses < 3 || diag.ReadIndexFailures != 0 {
 		t.Fatalf("leader read diagnostics after query+metadata=%#v", diag)
 	}

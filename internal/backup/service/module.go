@@ -65,6 +65,7 @@ type Module struct {
 	encryption                         *encryption.Service
 	projectionRegistries               *projection.RegistryManager
 	projectionArtifacts                func(context.Context) ([]projection.ArtifactManifest, error)
+	retrievalEvidence                  func(context.Context) ([]backupcore.RetrievalVectorPoolEvidence, error)
 	externalObjectDependencyProvider   ExternalObjectDependencyProvider
 	externalObjectDependencyValidator  ExternalObjectDependencyValidator
 }
@@ -86,6 +87,11 @@ func (m *Module) WithProjectionRegistryManager(manager *projection.RegistryManag
 
 func (m *Module) WithProjectionArtifactProvider(provider func(context.Context) ([]projection.ArtifactManifest, error)) *Module {
 	m.projectionArtifacts = provider
+	return m
+}
+
+func (m *Module) WithRetrievalEvidenceProvider(provider func(context.Context) ([]backupcore.RetrievalVectorPoolEvidence, error)) *Module {
+	m.retrievalEvidence = provider
 	return m
 }
 
@@ -137,7 +143,13 @@ func (m *Module) Init(ctx context.Context, host runtime.Host) runtime.InitResult
 	if m.projectionRegistries != nil {
 		projectionCatalog = m.projectionBackupCatalog
 	}
-	m.manager = backupcore.NewManager(backupcore.ManagerConfig{DataDir: host.DataDir(), Policy: policy, Logger: host.Log(), Quiesce: quiesceCoordinator, Encryption: m.encryption, PreArchive: m.prepareBackupSnapshot, ProjectionCatalog: projectionCatalog})
+	retrievalEvidence := func(ctx context.Context) ([]backupcore.RetrievalVectorPoolEvidence, error) {
+		if m.retrievalEvidence == nil {
+			return nil, nil
+		}
+		return m.retrievalEvidence(ctx)
+	}
+	m.manager = backupcore.NewManager(backupcore.ManagerConfig{DataDir: host.DataDir(), Policy: policy, Logger: host.Log(), Quiesce: quiesceCoordinator, Encryption: m.encryption, PreArchive: m.prepareBackupSnapshot, ProjectionCatalog: projectionCatalog, RetrievalEvidence: retrievalEvidence})
 	policy = m.manager.Policy()
 	m.policy = policy
 	m.logger = host.Log()

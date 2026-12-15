@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-11T07:57:44Z",
+  "status": "IVF_PQ_FORMAT_AND_RECOVERY_VALIDATED",
+  "authority": {
+    "technical_baseline": "2.1",
+    "architecture_gate": "ADR-SR-013",
+    "mycel_revision": "b9a3b1f840a92449aba8c55bc85fb8d395d61bfa",
+    "mycel_lab_revision": "cc03f5f5f092d9252111f949edb0a1e92f191c07",
+    "source_clean": true
+  },
+  "format": {
+    "magic": "MYCLIVP1",
+    "version": 1,
+    "little_endian": true,
+    "sha256_trailer": true,
+    "aggregate_binding_required": true,
+    "atomic_same_directory_write": true,
+    "file_sync": true,
+    "directory_sync": true,
+    "maximum_artifact_bytes": 536870912,
+    "transient_and_final_memory_admission": true
+  },
+  "validated": {
+    "deterministic_bytes": true,
+    "round_trip_digest": true,
+    "round_trip_search_equivalence": true,
+    "permissions_0600": true,
+    "missing_file_fenced": true,
+    "binding_mismatch_fenced": true,
+    "checksum_corruption_fenced": true,
+    "truncation_fenced": true,
+    "trailing_bytes_fenced": true,
+    "incompatible_version_fenced": true,
+    "malformed_offsets_fenced": true,
+    "duplicate_identity_fenced": true,
+    "non_finite_codebook_fenced": true,
+    "canceled_write_leaves_no_partial_artifact": true,
+    "race_clean": true,
+    "redaction_passed": true
+  },
+  "decision": {
+    "format_qualification_passed": true,
+    "compact_streaming_build_work_authorized": true,
+    "million_vector_stress_run_authorized_after_scale_configuration_screen": true,
+    "serving_integration_authorized": false
+  },
+  "artifacts": {
+    "root": "mycel-lab/artifacts/phase6-contract/sr-ann-ivf-pq-format-001-20261211-075740.815518000",
+    "report_sha256": "ad1aed4c5a52df4f923c05c5250acfb5daaf6b4ef303dae2dbdc31cd312ae14a",
+    "format_log_sha256": "78c9e1ac7e076fb545d3415b7e80fcfd1173eac45c63278de6c76d95034124db",
+    "race_log_sha256": "d09e55409533453ff89ca43078e422e3e610a8a7f30b72fbd40a1b8cc141cfda",
+    "redaction_scan_sha256": "14b66ffbde85e59e04fb973727967a0517a33de8a0f4b472c2c000ab33ce8d01"
+  }
+}

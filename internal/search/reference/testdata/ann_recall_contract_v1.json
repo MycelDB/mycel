@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "contract_id": "myceldb-ann-reference-v1",
+  "generator": "xorshift64star-float32-v1",
+  "seed": "6840227782638526189",
+  "metric": "INNER_PRODUCT",
+  "dimensions": 32,
+  "population": 2048,
+  "queries": 32,
+  "top_k": 10,
+  "filter_selectivity_basis_points": [10000, 5000, 1000],
+  "minimum_recall_at_10": 0.95,
+  "dataset_sha256": "d685fbf2273d79ccab60d451673ed27d5de39eff9172e732d6fd35e809017fb2",
+  "exact_top_k_sha256": "5bd2c1b4f531ee6b6cef633505ea6f5b8449c43b473e17a0a44ef7f44ffc8a83"
+}

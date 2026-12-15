@@ -156,6 +156,15 @@ func TestDefaultQuiesceExemptsAdminClusterBackupRPCs(t *testing.T) {
 	}
 }
 
+func TestDefaultQuiesceExemptsRetrievalStorageApplyAndCancel(t *testing.T) {
+	exempt := defaultQuiesceExemptMethods()
+	for _, method := range []string{adminv1.AdminRetrievalStorageService_ApplyRetrievalStorageAction_FullMethodName, adminv1.AdminRetrievalStorageService_CancelRetrievalStorageOperation_FullMethodName} {
+		if !exempt[method] {
+			t.Fatalf("method %s is not quiesce-exempt", method)
+		}
+	}
+}
+
 func TestDefaultPublicMethodsAllowsClusterBackupArchiveRPC(t *testing.T) {
 	public := defaultPublicMethods()
 	for _, method := range []string{clusterpb.ClusterBackendService_CheckLocalBackupReadiness_FullMethodName, clusterpb.ClusterBackendService_AcquireLocalBackupQuiesce_FullMethodName, clusterpb.ClusterBackendService_ReleaseLocalBackupQuiesce_FullMethodName, clusterpb.ClusterBackendService_AcquireLocalRaftBackupFreeze_FullMethodName, clusterpb.ClusterBackendService_ReleaseLocalRaftBackupFreeze_FullMethodName, clusterpb.ClusterBackendService_CreateLocalBackupArchive_FullMethodName} {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ type Store interface {
 	ApplyRoleBindingPut(ctx context.Context, binding RoleBinding) (RoleBinding, error)
 	ListCapabilityGrants(ctx context.Context, principalID string) ([]CapabilityGrant, error)
 	ApplyCapabilityGrantPut(ctx context.Context, grant CapabilityGrant) (CapabilityGrant, error)
+	AuthorizationRevision(ctx context.Context, principalID string) (uint64, error)
 }
 
 type FileStore struct {
@@ -34,9 +36,10 @@ type FileStore struct {
 }
 
 type storeDocument struct {
-	Principals       []Principal       `json:"principals"`
-	RoleBindings     []RoleBinding     `json:"role_bindings"`
-	CapabilityGrants []CapabilityGrant `json:"capability_grants"`
+	Principals             []Principal       `json:"principals"`
+	RoleBindings           []RoleBinding     `json:"role_bindings"`
+	CapabilityGrants       []CapabilityGrant `json:"capability_grants"`
+	AuthorizationRevisions map[string]uint64 `json:"authorization_revisions,omitempty"`
 }
 
 func OpenStore(dir string) (*FileStore, bool, error) {
@@ -149,7 +152,13 @@ func (s *FileStore) ApplyPrincipalPut(ctx context.Context, principal Principal) 
 			if err := ensureNoPrincipalConflict(doc, principal, principal.ID); err != nil {
 				return Principal{}, err
 			}
+			if reflect.DeepEqual(normalizePrincipal(existing), principal) {
+				return principal, nil
+			}
 			doc.Principals[i] = principal
+			if err := incrementAuthorizationRevision(&doc, principal.ID, true); err != nil {
+				return Principal{}, err
+			}
 			return principal, s.write(doc)
 		}
 	}
@@ -157,6 +166,9 @@ func (s *FileStore) ApplyPrincipalPut(ctx context.Context, principal Principal) 
 		return Principal{}, err
 	}
 	doc.Principals = append(doc.Principals, principal)
+	if err := incrementAuthorizationRevision(&doc, principal.ID, false); err != nil {
+		return Principal{}, err
+	}
 	return principal, s.write(doc)
 }
 
@@ -199,11 +211,20 @@ func (s *FileStore) ApplyRoleBindingPut(ctx context.Context, binding RoleBinding
 	}
 	for i, existing := range doc.RoleBindings {
 		if existing.ID == binding.ID {
+			if reflect.DeepEqual(normalizeRoleBinding(existing), binding) {
+				return binding, nil
+			}
 			doc.RoleBindings[i] = binding
+			if err := incrementAuthorizationRevision(&doc, binding.PrincipalID, true); err != nil {
+				return RoleBinding{}, err
+			}
 			return binding, s.write(doc)
 		}
 	}
 	doc.RoleBindings = append(doc.RoleBindings, binding)
+	if err := incrementAuthorizationRevision(&doc, binding.PrincipalID, true); err != nil {
+		return RoleBinding{}, err
+	}
 	return binding, s.write(doc)
 }
 
@@ -246,12 +267,61 @@ func (s *FileStore) ApplyCapabilityGrantPut(ctx context.Context, grant Capabilit
 	}
 	for i, existing := range doc.CapabilityGrants {
 		if existing.ID == grant.ID {
+			if reflect.DeepEqual(normalizeCapabilityGrant(existing), grant) {
+				return grant, nil
+			}
 			doc.CapabilityGrants[i] = grant
+			if err := incrementAuthorizationRevision(&doc, grant.PrincipalID, true); err != nil {
+				return CapabilityGrant{}, err
+			}
 			return grant, s.write(doc)
 		}
 	}
 	doc.CapabilityGrants = append(doc.CapabilityGrants, grant)
+	if err := incrementAuthorizationRevision(&doc, grant.PrincipalID, true); err != nil {
+		return CapabilityGrant{}, err
+	}
 	return grant, s.write(doc)
+}
+
+func (s *FileStore) AuthorizationRevision(ctx context.Context, principalID string) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	principalID = strings.TrimSpace(principalID)
+	if principalID == "" {
+		return 0, ErrPrincipalNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.read()
+	if err != nil {
+		return 0, err
+	}
+	if !documentHasPrincipal(doc, principalID) {
+		return 0, ErrPrincipalNotFound
+	}
+	if revision := doc.AuthorizationRevisions[principalID]; revision != 0 {
+		return revision, nil
+	}
+	// Legacy stores predate persisted counters. Existing principals begin at a
+	// nonzero baseline; their next authoritative mutation advances to two.
+	return 1, nil
+}
+
+func incrementAuthorizationRevision(doc *storeDocument, principalID string, principalExisted bool) error {
+	if doc.AuthorizationRevisions == nil {
+		doc.AuthorizationRevisions = map[string]uint64{}
+	}
+	current := doc.AuthorizationRevisions[principalID]
+	if current == 0 && principalExisted {
+		current = 1
+	}
+	if current == ^uint64(0) {
+		return fmt.Errorf("authorization revision exhausted for principal %s", principalID)
+	}
+	doc.AuthorizationRevisions[principalID] = current + 1
+	return nil
 }
 
 func (s *FileStore) read() (storeDocument, error) {
@@ -271,6 +341,9 @@ func (s *FileStore) read() (storeDocument, error) {
 	}
 	if doc.CapabilityGrants == nil {
 		doc.CapabilityGrants = []CapabilityGrant{}
+	}
+	if doc.AuthorizationRevisions == nil {
+		doc.AuthorizationRevisions = map[string]uint64{}
 	}
 	for i := range doc.Principals {
 		doc.Principals[i] = normalizePrincipal(doc.Principals[i])

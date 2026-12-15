@@ -996,6 +996,30 @@ func TestResolveBudgetUsesFiniteDefaultsAndStaticCaps(t *testing.T) {
 	}
 }
 
+func TestTrackerBoundsExactVectorScoringAndAuthoritativeBytes(t *testing.T) {
+	budget := queryexecution.ResolveBudget(queryexecution.Budget{MaxVectorsScored: 2, MaxAuthoritativeVectorBytes: 8}, queryexecution.Budget{})
+	tracker, err := queryexecution.NewTracker(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.ScoreVectors(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.ReadAuthoritativeVectorBytes(8); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.ScoreVectors(1); err == nil {
+		t.Fatal("vector scoring limit was not enforced")
+	}
+	if err := tracker.ReadAuthoritativeVectorBytes(1); err == nil {
+		t.Fatal("authoritative vector byte limit was not enforced")
+	}
+	usage := tracker.Snapshot()
+	if usage.VectorsScored != 2 || usage.AuthoritativeVectorBytes != 8 {
+		t.Fatalf("usage=%+v", usage)
+	}
+}
+
 func shape(t *testing.T, rows []queryexecution.BindingRow, query querylogical.Query, requested queryexecution.Budget) querylogical.Result {
 	t.Helper()
 	budget := queryexecution.ResolveBudget(requested, queryexecution.Budget{})

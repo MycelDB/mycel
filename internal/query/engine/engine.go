@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
 
 	querybinding "github.com/myceldb/mycel/internal/query/binding"
+	querycache "github.com/myceldb/mycel/internal/query/cache"
 	queryexecution "github.com/myceldb/mycel/internal/query/execution"
 	querylogical "github.com/myceldb/mycel/internal/query/logical"
 	queryphysical "github.com/myceldb/mycel/internal/query/physical"
@@ -17,8 +19,10 @@ import (
 const (
 	// PlannerName and PlannerVersion identify the extracted planner in neutral
 	// and transport diagnostics.
-	PlannerName    = "mycel-query-engine"
-	PlannerVersion = "qrx11"
+	PlannerName                  = "mycel-query-engine"
+	PlannerVersion               = "qrx12"
+	GQLRetrievalExtensionVersion = "search-v1"
+	PlannerResourcePolicyVersion = "query-resource-v1"
 )
 
 // Facade is the daemon-independent query engine boundary.
@@ -42,6 +46,7 @@ type PlanningContext struct {
 	Domain      DomainPolicy
 	Limits      BindingLimits
 	Parameters  map[string]querylogical.Value
+	Budget      WorkBudget
 }
 
 // ExecutionContext contains state and work limits for one execution.
@@ -49,6 +54,10 @@ type ExecutionContext struct {
 	Transaction sessionmodel.GraphTransaction
 	Budget      WorkBudget
 	Now         time.Time
+	// NegationSecurityView binds bounded-read continuations to the caller's
+	// verified authorization and graph visibility epochs. The caller rechecks
+	// those epochs before returning the result.
+	NegationSecurityView string
 }
 
 // WorkBudget is the shared bounded-runtime resource vocabulary.
@@ -66,12 +75,18 @@ type PreparedQuery struct {
 // Engine implements the neutral query facade. Reads and mutations execute
 // through their selected native physical plan.
 type Engine struct {
-	ports Ports
+	ports           Ports
+	plans           *querycache.Cache[string, cachedPhysicalPlan]
+	retrievalStates *querycache.Cache[string, retrievalCursorState]
 }
 
 // New constructs a query engine from consumer-owned access ports.
 func New(ports Ports) *Engine {
-	return &Engine{ports: ports}
+	return &Engine{
+		ports:           ports,
+		plans:           querycache.New[string, cachedPhysicalPlan](4096, 64<<20, 15*time.Minute),
+		retrievalStates: querycache.New[string, retrievalCursorState](4096, 64<<20, 2*time.Minute),
+	}
 }
 
 // Capabilities reports which access ports were supplied by composition.
@@ -80,11 +95,13 @@ func (e *Engine) Capabilities() CapabilitySet {
 		return CapabilitySet{}
 	}
 	return CapabilitySet{
+		BoundedNegation:    e.ports.NegationNodes != nil,
 		EntityReads:        e.ports.Entities != nil,
 		Traversals:         e.ports.Traversals != nil,
 		Indexes:            e.ports.Indexes != nil,
 		Catalog:            e.ports.Catalog != nil,
 		SemanticCandidates: e.ports.SemanticCandidates != nil,
+		Retrievals:         e.ports.Retrievals != nil,
 		Mutations:          e.ports.Mutations != nil,
 	}
 }
@@ -95,6 +112,7 @@ func (e *Engine) Prepare(ctx context.Context, planning PlanningContext, statemen
 	if err := contextQueryError("prepare query", ctx.Err()); err != nil {
 		return PreparedQuery{}, err
 	}
+	statement, planning = parameterizePlanLiterals(statement, planning)
 	bound, err := querybinding.Bind(statement, querybinding.Environment{
 		Transaction: planning.Transaction,
 		Schema:      planning.Schema,
@@ -105,19 +123,31 @@ func (e *Engine) Prepare(ctx context.Context, planning PlanningContext, statemen
 	if err != nil {
 		return PreparedQuery{}, err
 	}
+	cacheKey, cacheable := planTemplateKey(statement, bound, planning)
+	if cacheable {
+		if cached, ok := e.plans.Get(cacheKey); ok {
+			return PreparedQuery{Statement: statement, Binding: bound, Physical: cached.Physical, Planning: planning}, nil
+		}
+	}
 	capabilities := e.Capabilities()
 	physicalPlan, err := queryphysical.Build(bound, queryphysical.Environment{
 		Schema:        planning.Schema,
 		Domain:        planning.Domain,
 		BindingLimits: planning.Limits,
 		Capabilities: queryphysical.Capabilities{
-			EntityReads: capabilities.EntityReads, Traversals: capabilities.Traversals,
+			BoundedNegation: capabilities.BoundedNegation,
+			EntityReads:     capabilities.EntityReads, Traversals: capabilities.Traversals,
 			Indexes: capabilities.Indexes, SemanticCandidates: capabilities.SemanticCandidates,
-			Mutations: capabilities.Mutations,
+			Retrievals: capabilities.Retrievals, Mutations: capabilities.Mutations,
 		},
 	})
 	if err != nil {
 		return PreparedQuery{}, err
+	}
+	if cacheable {
+		if encoded, marshalErr := json.Marshal(physicalPlan); marshalErr == nil {
+			e.plans.Put(cacheKey, cachedPhysicalPlan{Physical: physicalPlan}, uint64(len(encoded))+256)
+		}
 	}
 	return PreparedQuery{Statement: statement, Binding: bound, Physical: physicalPlan, Planning: planning}, nil
 }
@@ -132,6 +162,13 @@ func (e *Engine) Explain(ctx context.Context, planning PlanningContext, statemen
 	diagnostics := queryphysical.Explain(prepared.Physical)
 	diagnostics.Planner = PlannerName
 	diagnostics.PlannerVersion = PlannerVersion
+	diagnostics.GQLRetrievalExtensionVersion = GQLRetrievalExtensionVersion
+	diagnostics.PlannerResourcePolicyVersion = PlannerResourcePolicyVersion
+	effectiveBudget := queryexecution.ResolveBudget(planning.Budget, physicalBudget(prepared.Physical))
+	applyEffectiveResourceLimits(&diagnostics, effectiveBudget)
+	applyResourceLimitEvidence(&diagnostics, planning.Budget, effectiveBudget)
+	applyExecutionPreconditions(&diagnostics, prepared.Physical, planning.Transaction)
+	e.applyPlanCacheStatistics(&diagnostics)
 	return diagnostics, nil
 }
 
@@ -157,18 +194,31 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 	if execution.Now.IsZero() {
 		execution.Now = time.Now()
 	}
-	budget := queryexecution.ResolveBudget(execution.Budget, physicalBudget(prepared.Physical))
+	requestedBudget := execution.Budget
+	if requestedBudget == (WorkBudget{}) {
+		requestedBudget = prepared.Planning.Budget
+	}
+	budget := queryexecution.ResolveBudget(requestedBudget, physicalBudget(prepared.Physical))
 	tracker, err := queryexecution.NewTracker(budget)
 	if err != nil {
 		return querylogical.Result{}, err
 	}
 
 	query := *prepared.Statement.Read
+	if query.Predicate.ContainsNot() != (prepared.Physical.Family == queryphysical.FamilyBoundedNegation) {
+		return querylogical.Result{}, querylogical.NewError(querylogical.ErrorUnsupportedPlan, "execute query", "predicate NOT requires a bounded complement plan", nil)
+	}
+	if query.Search != nil && execution.Transaction.Mode == sessionmodel.TransactionModeReadWrite {
+		return querylogical.Result{}, querylogical.NewError(querylogical.ErrorTransactionLocalRetrievalUnsupported, "execute query", "retrieval execution requires a read-only transaction", nil)
+	}
 	readViewIdentity, err := e.readViewIdentity(ctx, execution.Transaction)
 	if err != nil {
 		return querylogical.Result{}, err
 	}
 	prepared.readViewIdentity = readViewIdentity
+	if prepared.Physical.Family == queryphysical.FamilyBoundedNegation && execution.NegationSecurityView != "" {
+		prepared.readViewIdentity += ":security:" + execution.NegationSecurityView
+	}
 	cursor, err := decodeIndexedCursor(prepared)
 	if err != nil {
 		return querylogical.Result{}, err
@@ -177,6 +227,12 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 	prepared.Planning.Transaction = execution.Transaction
 	pageRows := indexedPageRows(query, cursor)
 	continuation := &executionContinuation{}
+	keepNewRetrievalState := false
+	defer func() {
+		if continuation.newRetrievalState && !keepNewRetrievalState && continuation.retrievalStateID != "" && e.retrievalStates != nil {
+			e.retrievalStates.Delete(continuation.retrievalStateID)
+		}
+	}()
 	var source queryexecution.Operator
 	if pageRows == 0 {
 		source = queryexecution.NewSliceSource([]queryexecution.BindingRow{}, budget.BatchSize, tracker)
@@ -187,6 +243,9 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 		}
 		if !nativeTraversalFamily(prepared.Physical.Family) {
 			source = queryexecution.NewNodePatternFilter(source, query.Start, prepared.Planning.Parameters, execution.Now, tracker)
+		}
+		if prepared.Physical.Family == queryphysical.FamilyBoundedNegation {
+			source = queryexecution.NewFilter(source, prepared.Physical.ResidualPredicate, prepared.Planning.Parameters, execution.Now, tracker)
 		}
 	}
 	originalQuery := query
@@ -215,9 +274,14 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 	if currentReadView != readViewIdentity {
 		return querylogical.Result{}, staleCursor("transaction overlay changed during query execution", nil)
 	}
-	result.NextCursor = wrapIndexedNextCursor(prepared, result.NextCursor, continuation.semanticIdentity)
+	result.NextCursor = wrapIndexedNextCursor(prepared, result.NextCursor, continuation)
 	if indexedQueryLimitExhausted(originalQuery, cursor, len(result.Rows)) {
 		result.NextCursor = ""
+	}
+	if result.NextCursor == "" && continuation.retrievalStateID != "" && e.retrievalStates != nil {
+		e.retrievalStates.Delete(continuation.retrievalStateID)
+	} else if result.NextCursor != "" {
+		keepNewRetrievalState = true
 	}
 	result.Diagnostics = mergeRuntimeDiagnostics(queryphysical.Explain(prepared.Physical), result.Diagnostics)
 	if prepared.Physical.Family == queryphysical.FamilyIndexedSubtree {
@@ -225,16 +289,109 @@ func (e *Engine) Execute(ctx context.Context, execution ExecutionContext, prepar
 	}
 	result.Diagnostics.Planner = PlannerName
 	result.Diagnostics.PlannerVersion = PlannerVersion
+	result.Diagnostics.GQLRetrievalExtensionVersion = GQLRetrievalExtensionVersion
+	result.Diagnostics.PlannerResourcePolicyVersion = PlannerResourcePolicyVersion
+	applyEffectiveResourceLimits(&result.Diagnostics, budget)
+	applyResourceLimitEvidence(&result.Diagnostics, requestedBudget, budget)
+	applyExecutionPreconditions(&result.Diagnostics, prepared.Physical, execution.Transaction)
+	e.applyPlanCacheStatistics(&result.Diagnostics)
 	return result, nil
+}
+
+func (e *Engine) applyPlanCacheStatistics(diagnostics *querylogical.Diagnostics) {
+	if e == nil || diagnostics == nil || e.plans == nil {
+		return
+	}
+	statistics := e.plans.Statistics()
+	diagnostics.PlanCacheStatistics = querylogical.PlanCacheStatistics{
+		Hits: statistics.Hits, Misses: statistics.Misses, Evictions: statistics.Evictions,
+		Entries: statistics.Entries, RetainedBytes: statistics.RetainedBytes,
+	}
+}
+
+func applyEffectiveResourceLimits(diagnostics *querylogical.Diagnostics, budget queryexecution.Budget) {
+	if diagnostics == nil {
+		return
+	}
+	diagnostics.ResourceLimits = querylogical.DiagnosticResourceLimits{
+		MaxRetrievalPaths: budget.MaxRetrievalPaths, MaxTermExpansions: budget.MaxTermExpansions,
+		MaxCandidates: budget.MaxCandidates, MaxIndexEntries: budget.MaxIndexEntries, MaxStartNodes: budget.MaxStartNodes,
+		MaxNodesLoaded: budget.MaxNodesLoaded, MaxEdgesLoaded: budget.MaxEdgesLoaded, MaxAdjacencyCalls: budget.MaxAdjacencyCalls,
+		MaxIntermediateRows: budget.MaxIntermediateRows, MaxOutputRows: budget.MaxOutputRows, MaxMemoryBytes: budget.MaxMemoryBytes,
+		MaxSemanticCandidates: budget.MaxSemanticCandidates, MaxVectorsScored: budget.MaxVectorsScored,
+		MaxAuthoritativeVectorBytes: budget.MaxAuthoritativeVectorBytes, MaxTraversalDepth: budget.MaxTraversalDepth,
+		MaxParallelWorkers: budget.MaxParallelWorkers, MaxExecutionMillis: budget.MaxExecutionMillis,
+	}
+}
+
+func applyResourceLimitEvidence(diagnostics *querylogical.Diagnostics, requested queryexecution.Budget, effective queryexecution.Budget) {
+	if diagnostics == nil {
+		return
+	}
+	type item struct {
+		resource string
+		reason   string
+		caller   int64
+		limit    int64
+		used     int64
+	}
+	items := []item{
+		{"retrieval_paths", "RETRIEVAL_PATH_LIMIT_EXCEEDED", requested.MaxRetrievalPaths, effective.MaxRetrievalPaths, diagnostics.RetrievalPaths},
+		{"term_expansions", "TERM_EXPANSION_LIMIT_EXCEEDED", requested.MaxTermExpansions, effective.MaxTermExpansions, diagnostics.TermExpansions},
+		{"postings_or_index_entries", "POSTINGS_OR_INDEX_ENTRY_LIMIT_EXCEEDED", requested.MaxIndexEntries, effective.MaxIndexEntries, diagnostics.IndexEntriesScanned},
+		{"candidates", "CANDIDATE_LIMIT_EXCEEDED", requested.MaxCandidates, effective.MaxCandidates, diagnostics.CandidateCount},
+		{"vectors", "VECTOR_LIMIT_EXCEEDED", requested.MaxVectorsScored, effective.MaxVectorsScored, diagnostics.VectorsScored},
+		{"graph_start_nodes", "GRAPH_START_LIMIT_EXCEEDED", requested.MaxStartNodes, effective.MaxStartNodes, diagnostics.RootCount},
+		{"nodes", "NODE_LIMIT_EXCEEDED", requested.MaxNodesLoaded, effective.MaxNodesLoaded, diagnostics.NodesLoaded},
+		{"edges", "EDGE_LIMIT_EXCEEDED", requested.MaxEdgesLoaded, effective.MaxEdgesLoaded, diagnostics.EdgesLoaded},
+		{"adjacency_calls", "ADJACENCY_CALL_LIMIT_EXCEEDED", requested.MaxAdjacencyCalls, effective.MaxAdjacencyCalls, diagnostics.AdjacencyScanCalls},
+		{"intermediate_rows", "INTERMEDIATE_ROW_LIMIT_EXCEEDED", requested.MaxIntermediateRows, effective.MaxIntermediateRows, diagnostics.IntermediateRows},
+		{"output_rows", "OUTPUT_ROW_LIMIT_EXCEEDED", requested.MaxOutputRows, effective.MaxOutputRows, diagnostics.RowsReturned},
+		{"retained_memory_bytes", "RETAINED_MEMORY_LIMIT_EXCEEDED", requested.MaxMemoryBytes, effective.MaxMemoryBytes, diagnostics.PeakMemoryBytes},
+		{"parallel_workers", "PARALLEL_WORKER_LIMIT_EXCEEDED", int64(requested.MaxParallelWorkers), int64(effective.MaxParallelWorkers), 0},
+		{"traversal_depth", "TRAVERSAL_DEPTH_LIMIT_EXCEEDED", int64(requested.MaxTraversalDepth), int64(effective.MaxTraversalDepth), int64(diagnostics.TraversalDepth)},
+		{"deadline_millis", "DEADLINE_EXCEEDED", requested.MaxExecutionMillis, effective.MaxExecutionMillis, diagnostics.ExecutionMillis},
+	}
+	diagnostics.ResourceLimitEvidence = make([]querylogical.ResourceLimitEvidence, 0, len(items))
+	for _, value := range items {
+		if value.limit <= 0 {
+			continue
+		}
+		evidence := querylogical.ResourceLimitEvidence{Resource: value.resource, EffectiveLimit: uint64(value.limit), Used: uint64(max(value.used, 0)), ExhaustionReason: value.reason}
+		if value.caller > 0 {
+			evidence.HasCallerLimit = true
+			evidence.CallerLimit = uint64(value.caller)
+		}
+		evidence.Exhausted = value.used > value.limit
+		diagnostics.ResourceLimitEvidence = append(diagnostics.ResourceLimitEvidence, evidence)
+	}
+}
+
+func applyExecutionPreconditions(diagnostics *querylogical.Diagnostics, plan queryphysical.Plan, tx sessionmodel.GraphTransaction) {
+	if diagnostics == nil {
+		return
+	}
+	diagnostics.ExecutableInSelectedTransaction = true
+	if plan.Family != queryphysical.FamilyLexicalRetrieval && plan.Family != queryphysical.FamilyVectorRetrieval && plan.Family != queryphysical.FamilyProfileRetrieval {
+		return
+	}
+	readOnly := tx.Mode == sessionmodel.TransactionModeReadOnly
+	diagnostics.ExecutableInSelectedTransaction = readOnly
+	diagnostics.ExecutionPreconditions = []querylogical.ExecutionPrecondition{{
+		Code: "READ_ONLY_TRANSACTION_REQUIRED", Description: "retrieval execution requires a read-only transaction without a mutable overlay", Satisfied: readOnly,
+	}}
 }
 
 func physicalBudget(plan queryphysical.Plan) queryexecution.Budget {
 	return queryexecution.Budget{
+		MaxRetrievalPaths: plan.Limits.MaxRetrievalPaths, MaxTermExpansions: plan.Limits.MaxTermExpansions,
 		MaxCandidates: plan.Limits.MaxCandidates, MaxIndexEntries: plan.Limits.MaxIndexEntries,
 		MaxStartNodes: plan.Limits.MaxStartNodes, MaxNodesLoaded: plan.Limits.MaxNodesLoaded, MaxEdgesLoaded: plan.Limits.MaxEdgesLoaded,
 		MaxAdjacencyCalls: plan.Limits.MaxAdjacencyCalls, MaxIntermediateRows: plan.Limits.MaxIntermediateRows,
 		MaxOutputRows: plan.Limits.MaxOutputRows, MaxMemoryBytes: plan.Limits.MaxMemoryBytes,
-		MaxSemanticCandidates: plan.Limits.MaxSemanticCandidates, MaxTraversalDepth: plan.Limits.MaxTraversalDepth,
+		MaxSemanticCandidates: plan.Limits.MaxSemanticCandidates, MaxVectorsScored: plan.Limits.MaxVectorsScored,
+		MaxAuthoritativeVectorBytes: plan.Limits.MaxAuthoritativeVectorBytes, MaxTraversalDepth: plan.Limits.MaxTraversalDepth,
+		MaxParallelWorkers: plan.Limits.MaxParallelWorkers, MaxExecutionMillis: plan.Limits.MaxExecutionMillis,
 	}
 }
 
@@ -273,6 +430,10 @@ func indexedPageRows(query querylogical.Query, cursor indexedCursor) int {
 
 func executionQuery(query querylogical.Query, plan queryphysical.Plan, cursor indexedCursor) querylogical.Query {
 	query.Predicate = plan.ResidualPredicate
+	if plan.Family == queryphysical.FamilyBoundedNegation {
+		// Already evaluated by the complement operator, before result shaping.
+		query.Predicate = nil
+	}
 	if plan.Family == queryphysical.FamilyIndexedSubtree {
 		pageSize := query.Page.Size
 		if pageSize <= 0 || pageSize > 500 {
@@ -309,7 +470,7 @@ func executionQuery(query querylogical.Query, plan queryphysical.Plan, cursor in
 	return query
 }
 
-func wrapIndexedNextCursor(prepared PreparedQuery, next string, semanticIdentity string) string {
+func wrapIndexedNextCursor(prepared PreparedQuery, next string, continuation *executionContinuation) string {
 	if next == "" || strings.HasPrefix(next, indexedCursorPrefix) {
 		return next
 	}
@@ -317,12 +478,21 @@ func wrapIndexedNextCursor(prepared PreparedQuery, next string, semanticIdentity
 	if err != nil || offset < 0 {
 		return ""
 	}
-	return encodeIndexedCursor(prepared, indexedCursor{Mode: cursorModeOutput, OutputOffset: offset, RowsReturned: int64(offset), SemanticIdentity: semanticIdentity})
+	cursor := indexedCursor{Mode: cursorModeOutput, OutputOffset: offset, RowsReturned: int64(offset)}
+	if continuation != nil {
+		cursor.SemanticIdentity = continuation.semanticIdentity
+		cursor.RetrievalStateID = continuation.retrievalStateID
+	}
+	return encodeIndexedCursor(prepared, cursor)
 }
 
 func mergeRuntimeDiagnostics(plan querylogical.Diagnostics, runtime querylogical.Diagnostics) querylogical.Diagnostics {
 	plan.ExplainOnly = false
 	plan.IndexEntriesScanned = runtime.IndexEntriesScanned
+	plan.RetrievalPaths = runtime.RetrievalPaths
+	plan.TermExpansions = runtime.TermExpansions
+	plan.VectorsScored = runtime.VectorsScored
+	plan.AuthoritativeVectorBytes = runtime.AuthoritativeVectorBytes
 	plan.NodesLoaded = runtime.NodesLoaded
 	plan.EdgesLoaded = runtime.EdgesLoaded
 	plan.RowsScanned = runtime.RowsScanned

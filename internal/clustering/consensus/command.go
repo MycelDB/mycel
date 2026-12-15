@@ -35,17 +35,29 @@ type RaftCommand struct {
 }
 
 func NewCommand(scope CommandScope, recordType wal.RecordType, payload []byte, commandID string) RaftCommand {
-	cmd := RaftCommand{Version: CommandVersion, Scope: scope, RecordType: recordType, SchemaVersion: 1, Encoding: wal.PayloadEncodingJSON, Payload: append([]byte(nil), payload...), CommandID: strings.TrimSpace(commandID)}
+	return NewVersionedCommand(scope, recordType, 1, payload, commandID)
+}
+
+// NewVersionedCommand constructs a deterministic command envelope for one
+// versioned state-machine record schema.
+func NewVersionedCommand(scope CommandScope, recordType wal.RecordType, schemaVersion uint16, payload []byte, commandID string) RaftCommand {
+	cmd := RaftCommand{Version: CommandVersion, Scope: scope, RecordType: recordType, SchemaVersion: schemaVersion, Encoding: wal.PayloadEncodingJSON, Payload: append([]byte(nil), payload...), CommandID: strings.TrimSpace(commandID)}
 	cmd.CommandHash = cmd.ComputeHash()
 	return cmd
 }
 
 func NewSpaceCommand(spaceID domainspace.SpaceID, partitionCount uint32, recordType wal.RecordType, payload []byte, commandID string) (RaftCommand, error) {
+	return NewVersionedSpaceCommand(spaceID, partitionCount, recordType, 1, payload, commandID)
+}
+
+// NewVersionedSpaceCommand binds a versioned command envelope to its
+// deterministic space partition.
+func NewVersionedSpaceCommand(spaceID domainspace.SpaceID, partitionCount uint32, recordType wal.RecordType, schemaVersion uint16, payload []byte, commandID string) (RaftCommand, error) {
 	partitionID, err := partitioning.PartitionForSpaceID(spaceID, partitionCount)
 	if err != nil {
 		return RaftCommand{}, err
 	}
-	cmd := NewCommand(CommandScopeSpacePartition, recordType, payload, commandID)
+	cmd := NewVersionedCommand(CommandScopeSpacePartition, recordType, schemaVersion, payload, commandID)
 	cmd.SpaceID = spaceID.String()
 	cmd.PartitionID = partitionID.Uint32()
 	cmd.CommandHash = cmd.ComputeHash()
@@ -84,6 +96,9 @@ func (c RaftCommand) Validate(partitionCount uint32) error {
 	}
 	if c.RecordType == "" {
 		return fmt.Errorf("record_type is required")
+	}
+	if c.SchemaVersion == 0 {
+		return fmt.Errorf("schema_version is required")
 	}
 	if c.Encoding == 0 {
 		return fmt.Errorf("encoding is required")

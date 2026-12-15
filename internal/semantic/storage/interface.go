@@ -11,6 +11,15 @@ import (
 )
 
 // GlobalManager stores deployment/principal-level semantic and inference metadata under meta/.
+// AuthorizationRevisionManager persists one monotonic nonzero authorization
+// counter alongside authoritative semantic state. Snapshot restore and
+// replay-stable authoritative mutation apply may set an already-validated target.
+type AuthorizationRevisionManager interface {
+	AuthorizationRevision(ctx context.Context) (uint64, error)
+	AdvanceAuthorizationRevision(ctx context.Context) (uint64, error)
+	RestoreAuthorizationRevision(ctx context.Context, revision uint64) error
+}
+
 type GlobalManager interface {
 	Init(ctx context.Context, metaDir string) error
 	EnsureDefaultVectorStore(ctx context.Context) (domainsemantic.VectorStoreBackend, error)

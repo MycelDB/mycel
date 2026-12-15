@@ -186,6 +186,8 @@ func (m *Module) logGraphApplyTiming(record graphCommitRecord, committedRevision
 		"put_edges", len(record.PutEdges),
 		"delete_nodes", len(record.DeleteNodeIDs),
 		"delete_edges", len(record.DeleteEdgeIDs),
+		"put_domain_schema", record.DomainSchema != nil,
+		"delete_domain_schema", record.DeleteDomainSchema,
 	}
 	attrs = appendStorageTimingAttrs(attrs, timing.CommitTiming)
 	m.logger.Info("graph write apply timing", attrs...)
@@ -201,11 +203,16 @@ func appendStorageTimingAttrs(attrs []any, timing graphstorage.CommitTiming) []a
 		"storage_txn_begin_append_ms", writetrace.MS(timing.TxnBeginAppend),
 		"storage_node_append_ms", writetrace.MS(timing.NodeAppend),
 		"storage_edge_append_ms", writetrace.MS(timing.EdgeAppend),
+		"storage_schema_append_ms", writetrace.MS(timing.SchemaAppend),
 		"storage_txn_commit_append_ms", writetrace.MS(timing.TxnCommitAppend),
 		"storage_node_sync_ms", writetrace.MS(timing.NodeSync),
 		"storage_edge_sync_ms", writetrace.MS(timing.EdgeSync),
+		"storage_schema_sync_ms", writetrace.MS(timing.SchemaSync),
+		"storage_journal_sync_ms", writetrace.MS(timing.JournalSync),
 		"storage_txn_sync_ms", writetrace.MS(timing.TxnSync),
 		"storage_in_memory_apply_ms", writetrace.MS(timing.InMemoryApply),
+		"storage_schema_puts", timing.SchemaPuts,
+		"storage_schema_deletes", timing.SchemaDeletes,
 		"storage_touched_domains", timing.TouchedDomains,
 	)
 }

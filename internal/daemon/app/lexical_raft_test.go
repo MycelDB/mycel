@@ -17,13 +17,14 @@ import (
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	graphnotification "github.com/myceldb/mycel/internal/graph/notification"
 	identity "github.com/myceldb/mycel/internal/identity/model"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	"github.com/myceldb/mycel/internal/runtime/runtimetest"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
+	lexicalindex "github.com/myceldb/mycel/internal/search/lexical/index"
 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
 	sessionservice "github.com/myceldb/mycel/internal/session/service"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
-	"go.etcd.io/raft/v3/raftpb"
-	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // Exercise the production graph-apply -> notification -> asynchronous lexical
@@ -51,8 +52,8 @@ func TestClusteredNewDomainLexicalIndexWithoutRebuild(t *testing.T) {
 	node := cluster.nodes[leader]
 	write := clusteredLexicalWriterForTest(t, userCtx, node, spaceID, created.Domain.ID.String())
 	oldNodeID := write("retained baseline")
-	search := clientapi.NewSearchService(lexical.modules[leader], node.space, node.graph)
-	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, created.Domain.ID.String(), "baseline", oldNodeID)
+	search := lexical.modules[leader]
+	eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, created.Domain.ID.String(), "baseline", oldNodeID)
 
 	// Retain existing metadata, graph stores and lexical state before creating
 	// the normal user content domain, matching the reported deployment lifecycle.
@@ -73,27 +74,24 @@ func TestClusteredNewDomainLexicalIndexWithoutRebuild(t *testing.T) {
 	}
 	cluster.waitForSchema(ctx, t, domain.ID)
 	write = clusteredLexicalWriterForTest(t, userCtx, node, spaceID, domain.ID.String())
-	search = clientapi.NewSearchService(lexical.modules[leader], node.space, node.graph)
-	before, err := search.GetLexicalIndexStatus(userCtx, &clientv1.GetLexicalIndexStatusRequest{SpaceId: spaceID, DomainId: domain.ID.String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before.GetStatus().GetState() != clientv1.SearchFreshnessState_SEARCH_FRESHNESS_STATE_UNAVAILABLE {
+	search = lexical.modules[leader]
+	before := search.Status(ctx, spaceID, domain.ID.String(), 0)
+	if before.State != lexicalservice.StateUnavailable {
 		t.Fatalf("new unwritten domain unexpectedly has an index: %+v", before)
 	}
 	nodeID := write("Quasar marmalade lexical status")
 	for i := 1; i < 12; i++ {
 		write("unrelated committed content")
 	}
-	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "quasar", nodeID)
-	assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), 12)
+	eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "quasar", nodeID)
+	assertClusteredLexicalFresh(t, ctx, search, spaceID, domain.ID.String(), 13)
 
 	// Followers persist every notification but do not receive live indexing
 	// wake-ups. Promote each replica, including the original owner again after
 	// a graph delta. Promotion alone must replay the new owner's local history.
 	var deltaNodeID string
 	for round := 0; round < 3; round++ {
-		revision := uint64(12)
+		revision := uint64(13)
 		if deltaNodeID != "" {
 			revision++
 		}
@@ -112,16 +110,16 @@ func TestClusteredNewDomainLexicalIndexWithoutRebuild(t *testing.T) {
 		leader = promoteClusteredLexicalNodeForTest(t, ctx, cluster, spaceID, leader, nextLeader)
 		node = cluster.nodes[leader]
 		node.space.WithPrincipalAuthorizer(allowLexicalSpaceAccess{})
-		search = clientapi.NewSearchService(lexical.modules[leader], node.space, node.graph)
-		eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "quasar", nodeID)
+		search = lexical.modules[leader]
+		eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "quasar", nodeID)
 		if deltaNodeID != "" {
-			assertLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
+			assertClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
 		}
-		assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), int64(revision))
+		assertClusteredLexicalFresh(t, ctx, search, spaceID, domain.ID.String(), int64(revision))
 		if round == 0 {
 			write = clusteredLexicalWriterForTest(t, userCtx, node, spaceID, domain.ID.String())
 			deltaNodeID = write("incremental delta")
-			eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
+			eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
 		}
 	}
 
@@ -133,11 +131,11 @@ func TestClusteredNewDomainLexicalIndexWithoutRebuild(t *testing.T) {
 	leader = cluster.leaderForSpace(ctx, t, spaceID)
 	node = cluster.nodes[leader]
 	node.space.WithPrincipalAuthorizer(allowLexicalSpaceAccess{})
-	search = clientapi.NewSearchService(lexical.modules[leader], node.space, node.graph)
-	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "quasar", nodeID)
-	assertLexicalSearchResult(t, userCtx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
-	assertClusteredLexicalFresh(t, userCtx, search, spaceID, domain.ID.String(), 13)
-	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, created.Domain.ID.String(), "baseline", oldNodeID)
+	search = lexical.modules[leader]
+	eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "quasar", nodeID)
+	assertClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
+	assertClusteredLexicalFresh(t, ctx, search, spaceID, domain.ID.String(), 14)
+	eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, created.Domain.ID.String(), "baseline", oldNodeID)
 }
 
 func TestClusteredLexicalCorruptionFailsClosed(t *testing.T) {
@@ -163,21 +161,18 @@ func TestClusteredLexicalCorruptionFailsClosed(t *testing.T) {
 	userCtx := daemonauth.ContextWithPrincipal(ctx, daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: ownerID, Username: "alice"})
 	write := clusteredLexicalWriterForTest(t, userCtx, node, spaceID, domainID)
 	nodeID := write("corruption sentinel")
-	search := clientapi.NewSearchService(lexical.modules[leader], node.space, node.graph)
-	eventuallyLexicalSearchResult(t, userCtx, search, spaceID, domainID, "sentinel", nodeID)
+	search := lexical.modules[leader]
+	eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domainID, "sentinel", nodeID)
 
 	segment := filepath.Join(node.dataDir, "search", "lexical", spaceID, domainID, "segments", "seg_000001", "postings.bin")
 	if err := os.WriteFile(segment, []byte("corrupt"), 0o644); err != nil {
 		t.Fatalf("corrupt lexical segment: %v", err)
 	}
-	status, err := search.GetLexicalIndexStatus(userCtx, &clientv1.GetLexicalIndexStatusRequest{SpaceId: spaceID, DomainId: domainID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := status.GetStatus().GetState(); got != clientv1.SearchFreshnessState_SEARCH_FRESHNESS_STATE_UNAVAILABLE {
+	status := search.Status(ctx, spaceID, domainID, 1)
+	if got := status.State; got != lexicalservice.StateUnavailable {
 		t.Fatalf("corrupt lexical status = %v, want unavailable", got)
 	}
-	if _, err := search.Search(userCtx, &clientv1.SearchRequest{SpaceId: spaceID, DomainId: domainID, Mode: clientv1.SearchMode_SEARCH_MODE_LEXICAL, Lexical: &clientv1.LexicalSearchOptions{Query: proto.String("sentinel")}}); err == nil {
+	if _, err := search.Search(ctx, spaceID, domainID, "sentinel", lexicalindex.SearchOptions{PageSize: 10}); err == nil {
 		t.Fatal("corrupt lexical search succeeded")
 	}
 }
@@ -202,14 +197,14 @@ func waitForClusteredLexicalSpace(t *testing.T, ctx context.Context, cluster *ph
 	cluster.waitForSpace(ctx, t, spaceID)
 }
 
-func assertClusteredLexicalFresh(t *testing.T, ctx context.Context, search *clientapi.SearchService, spaceID, domainID string, revision int64) {
+func assertClusteredLexicalFresh(t *testing.T, ctx context.Context, search *lexicalservice.Module, spaceID, domainID string, revision int64) {
 	t.Helper()
-	status, err := search.GetLexicalIndexStatus(ctx, &clientv1.GetLexicalIndexStatusRequest{SpaceId: spaceID, DomainId: domainID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := status.GetStatus(); got.GetState() != clientv1.SearchFreshnessState_SEARCH_FRESHNESS_STATE_FRESH || got.GetIndexedGraphRevision() != revision || got.GetLatestKnownGraphRevision() != revision || got.GetRevisionLag() != 0 {
-		t.Fatalf("lexical status = %+v, want fresh revision %d", got, revision)
+	var observed lexicalservice.Status
+	if err := consensus.WaitUntil(ctx, 10*time.Millisecond, func() bool {
+		observed = search.Status(ctx, spaceID, domainID, uint64(revision))
+		return observed.State == lexicalservice.StateFresh && observed.IndexedGraphRevision == uint64(revision) && observed.LatestKnownGraphRevision == uint64(revision) && observed.RevisionLag == 0
+	}); err != nil {
+		t.Fatalf("lexical status = %+v, want fresh revision %d: %v", observed, revision, err)
 	}
 }
 
@@ -230,46 +225,69 @@ func clusteredLexicalWriterForTest(t *testing.T, ctx context.Context, node *phas
 	}
 }
 
-func promoteClusteredLexicalNodeForTest(t *testing.T, ctx context.Context, cluster *phaseDIntegrationCluster, spaceID string, oldLeader, newLeader consensus.NodeID) consensus.NodeID {
+func assertClusteredLexicalSearchResult(t *testing.T, ctx context.Context, search *lexicalservice.Module, spaceID, domainID, query, nodeID string) {
 	t.Helper()
-	groupID := consensus.PartitionGroupID(phaseDSpacePartition(t, spaceID, cluster.partitionCount))
-	promoteCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	oldGroup, ok := cluster.nodes[oldLeader].groups.Group(groupID)
-	if !ok {
-		t.Fatalf("old leader %d has no group %s", oldLeader, groupID)
+	result, err := search.Search(ctx, spaceID, domainID, query, lexicalindex.SearchOptions{PageSize: 10})
+	if err != nil {
+		t.Fatalf("Search(%q) error = %v", query, err)
 	}
-	_, leaderCommit, _ := oldGroup.Progress()
-	if err := consensus.WaitUntil(promoteCtx, 10*time.Millisecond, func() bool {
-		target, ok := cluster.nodes[newLeader].groups.Group(groupID)
-		if !ok {
-			return false
+	if len(result.Results) != 1 || result.Results[0].NodeID != nodeID {
+		t.Fatalf("Search(%q) results = %+v, want node %s", query, result.Results, nodeID)
+	}
+}
+
+func eventuallyClusteredLexicalSearchResult(t *testing.T, ctx context.Context, search *lexicalservice.Module, spaceID, domainID, query, nodeID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		result, err := search.Search(ctx, spaceID, domainID, query, lexicalindex.SearchOptions{PageSize: 10})
+		if err == nil && len(result.Results) == 1 && result.Results[0].NodeID == nodeID {
+			return
 		}
-		_, targetCommit, targetApplied := target.Progress()
-		return targetCommit >= leaderCommit && targetApplied >= leaderCommit
-	}); err != nil {
-		t.Logf("target leader %d did not catch up to commit index %d before bounded promotion; using consensus leader: %v", newLeader, leaderCommit, err)
-		return cluster.leaderForSpace(ctx, t, spaceID)
-	}
-	group, _ := cluster.nodes[newLeader].groups.Group(groupID)
-	term, _, _ := group.Progress()
-	if err := group.Step(promoteCtx, raftpb.Message{Type: raftpb.MsgTimeoutNow, From: uint64(oldLeader), To: uint64(newLeader), Term: term}); err != nil {
-		t.Logf("timeout-now promotion to %d failed; using consensus leader: %v", newLeader, err)
-		return cluster.leaderForSpace(ctx, t, spaceID)
-	}
-	if err := consensus.WaitUntil(promoteCtx, 10*time.Millisecond, func() bool {
-		for _, node := range cluster.nodes {
-			group, _ := node.groups.Group(groupID)
-			if group.Leader() != newLeader {
-				return false
-			}
+		if time.Now().After(deadline) {
+			t.Fatalf("Search(%q) did not return node %s before deadline: result=%+v err=%v", query, nodeID, result, err)
 		}
-		return true
-	}); err != nil {
-		t.Logf("bounded promotion to %d did not converge; using consensus leader: %v", newLeader, err)
-		return cluster.leaderForSpace(ctx, t, spaceID)
+		time.Sleep(10 * time.Millisecond)
 	}
-	return newLeader
+}
+
+type allowLexicalSpaceAccess struct{}
+
+func (allowLexicalSpaceAccess) Authorize(context.Context, string, string, principalservice.AccessScope) error {
+	return nil
+}
+
+func (allowLexicalSpaceAccess) EffectiveAccess(context.Context, string, principalservice.AccessScope) (principalservice.EffectiveAccess, error) {
+	return principalservice.EffectiveAccess{}, nil
+}
+
+func openLexicalTestSession(t *testing.T, ctx context.Context, sessions *clientapi.SessionService, spaceID, domainID string) string {
+	t.Helper()
+	opened, err := sessions.OpenSession(ctx, &clientv1.OpenSessionRequest{SpaceId: spaceID, DomainId: domainID})
+	if err != nil {
+		t.Fatalf("OpenSession() error = %v", err)
+	}
+	return opened.GetSession().GetSessionId()
+}
+
+func writeLexicalTestNode(t *testing.T, ctx context.Context, transactions *clientapi.TransactionService, graphs *clientapi.GraphService, sessionID, text string) string {
+	t.Helper()
+	begun, err := transactions.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: sessionID, Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE})
+	if err != nil {
+		t.Fatalf("BeginTransaction() error = %v", err)
+	}
+	properties, err := structpb.NewStruct(map[string]any{"title": text})
+	if err != nil {
+		t.Fatalf("NewStruct() error = %v", err)
+	}
+	created, err := graphs.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: begun.GetTransaction().GetTransactionId(), Node: &clientv1.NodeCreate{Labels: []string{"Page"}, Properties: properties}})
+	if err != nil {
+		t.Fatalf("CreateNode() error = %v", err)
+	}
+	if _, err := transactions.CommitTransaction(ctx, &clientv1.CommitTransactionRequest{TransactionId: begun.GetTransaction().GetTransactionId()}); err != nil {
+		t.Fatalf("CommitTransaction() error = %v", err)
+	}
+	return created.GetNode().GetNodeId()
 }
 
 type clusteredLexicalForTest struct {

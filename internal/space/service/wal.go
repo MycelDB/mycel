@@ -59,8 +59,8 @@ func (m *Module) buildCreateSpaceRecord(input CreateSpaceInput) createSpaceWithD
 			name = key
 		}
 	}
-	sp := domainspace.Space{SpaceID: spaceID, OwnerID: input.OwnerPrincipalID, Name: input.Name, Status: "active", CreatedAt: now, UpdatedAt: now}
-	domain := graph.Domain{ID: uuid.New(), SpaceID: spaceID, Key: key, Name: name, DiscoveryMode: graph.DomainDiscoveryModeNormal, SearchMode: graph.DomainSearchModeNormal, SemanticMode: graph.DomainSemanticModeNormal, Default: true, CreatedAt: now, UpdatedAt: now}
+	sp := domainspace.Space{SpaceID: spaceID, OwnerID: input.OwnerPrincipalID, Name: input.Name, Status: "active", SecurityRevision: 1, CreatedAt: now, UpdatedAt: now}
+	domain := graph.Domain{ID: uuid.New(), SpaceID: spaceID, Key: key, Name: name, DiscoveryMode: graph.DomainDiscoveryModeNormal, SearchMode: graph.DomainSearchModeNormal, SemanticMode: graph.DomainSemanticModeNormal, Default: true, SecurityRevision: 1, CreatedAt: now, UpdatedAt: now}
 	return createSpaceWithDefaultDomainRecord{Space: sp, DefaultDomain: domain}
 }
 
@@ -83,7 +83,7 @@ func (m *Module) buildCreateDomainRecord(spaceID domainspace.SpaceID, input Crea
 	if name == "" {
 		name = key
 	}
-	return createDomainRecord{Domain: graph.Domain{ID: uuid.New(), SpaceID: spaceID, Key: key, Name: name, Description: strings.TrimSpace(input.Description), DiscoveryMode: graph.NormalizeDomainDiscoveryMode(input.DiscoveryMode), SearchMode: graph.NormalizeDomainSearchMode(input.SearchMode), SemanticMode: graph.NormalizeDomainSemanticMode(input.SemanticMode), ReadOnly: input.ReadOnly, CreatedAt: now, UpdatedAt: now}}
+	return createDomainRecord{Domain: graph.Domain{ID: uuid.New(), SpaceID: spaceID, Key: key, Name: name, Description: strings.TrimSpace(input.Description), DiscoveryMode: graph.NormalizeDomainDiscoveryMode(input.DiscoveryMode), SearchMode: graph.NormalizeDomainSearchMode(input.SearchMode), SemanticMode: graph.NormalizeDomainSemanticMode(input.SemanticMode), ReadOnly: input.ReadOnly, SecurityRevision: 1, CreatedAt: now, UpdatedAt: now}}
 }
 
 func (m *Module) applyCreateDomain(ctx context.Context, rec wal.Record) error {

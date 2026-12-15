@@ -15,6 +15,7 @@ import (
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferencestorage "github.com/myceldb/mycel/internal/inference/storage"
 	mycelruntime "github.com/myceldb/mycel/internal/runtime"
+	"github.com/myceldb/mycel/internal/runtime/faultinject"
 	"github.com/myceldb/mycel/internal/runtime/quiesce"
 	"github.com/myceldb/mycel/internal/wal"
 	"google.golang.org/grpc/codes"
@@ -30,6 +31,11 @@ type Module struct {
 	mu                   sync.Mutex
 	budgetMu             sync.Mutex
 	budgetApplyMu        sync.Mutex
+	controlMu            sync.RWMutex
+	controlApplyMu       sync.Mutex
+	observabilityMu      sync.Mutex
+	controlPath          string
+	controlState         inferenceControlState
 	budgetPersistenceErr error
 	dataDir              string
 	globalBase           inferencestorage.GlobalManager
@@ -46,16 +52,20 @@ type Module struct {
 	connectors           map[domaininference.ConnectorType]connectors.Connector
 	secretResolver       SecretResolver
 	principals           PrincipalStatusChecker
+	embeddingTypes       EmbeddingTypeResolver
 	authorizationSource  AuthorizationRevisionSource
 	derivedProjectionErr string
+	faults               *faultinject.Controller
 	logger               *slog.Logger
 	gate                 *quiesce.Gate
 	raftGroups           *consensus.MultiGroup
 	startedAt            time.Time
+	observer             ObservabilityObserver
+	observedTerminals    map[string]struct{}
 }
 
 func NewModule() *Module {
-	return &Module{spaces: map[string]inferencestorage.SpaceManager{}, connectors: defaultConnectors(), secretResolver: EnvelopeSecretResolver{}, gate: quiesce.NewGate(ModuleName)}
+	return &Module{spaces: map[string]inferencestorage.SpaceManager{}, connectors: defaultConnectors(), secretResolver: EnvelopeSecretResolver{}, gate: quiesce.NewGate(ModuleName), controlState: newInferenceControlState(), observedTerminals: map[string]struct{}{}}
 }
 
 func (m *Module) Name() string { return ModuleName }
@@ -67,11 +77,45 @@ func (m *Module) WithPrincipalStatusChecker(checker PrincipalStatusChecker) *Mod
 	return m
 }
 
+func (m *Module) SetEmbeddingTypeResolver(resolver EmbeddingTypeResolver) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.embeddingTypes = resolver
+}
+
+func (m *Module) SetObservabilityObserver(observer ObservabilityObserver) {
+	m.observabilityMu.Lock()
+	defer m.observabilityMu.Unlock()
+	m.observer = observer
+}
+
+func (m *Module) embeddingTypeResolver() EmbeddingTypeResolver {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.embeddingTypes
+}
+
 func (m *Module) WithAuthorizationRevisionSource(source AuthorizationRevisionSource) *Module {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.authorizationSource = source
 	return m
+}
+
+// WithFaultInjection installs an instance-scoped, disabled-by-default fault
+// controller. Production construction does not call this method.
+func (m *Module) WithFaultInjection(controller *faultinject.Controller) *Module {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.faults = controller
+	return m
+}
+
+func (m *Module) hitFault(point faultinject.Point) error {
+	m.mu.Lock()
+	controller := m.faults
+	m.mu.Unlock()
+	return controller.Hit(point)
 }
 
 func (m *Module) authorizationRevisionSource() AuthorizationRevisionSource {
@@ -98,6 +142,9 @@ func (m *Module) Init(ctx context.Context, host mycelruntime.Host) mycelruntime.
 	usage := inferencestorage.NewEncryptedUsageLedger(enc)
 	if err := usage.Init(ctx, filepath.Join(host.DataDir(), "meta", "inference_runtime", "accounting")); err != nil {
 		return mycelruntime.Abort(ModuleName, "store", "failed to open inference usage ledger", err)
+	}
+	if err := m.initInferenceControlPlane(ctx, host.DataDir(), enc); err != nil {
+		return mycelruntime.Abort(ModuleName, "store", "failed to open inference control-plane store", err)
 	}
 	m.mu.Lock()
 	m.dataDir = host.DataDir()
@@ -167,6 +214,9 @@ func (m *Module) ReloadDerivedProjection(ctx context.Context) error {
 	}
 	global := inferencestorage.NewEncryptedGlobalManager(m.encryption)
 	if err := global.Init(ctx, filepath.Join(m.dataDir, "meta", "inference_runtime")); err != nil {
+		return err
+	}
+	if err := m.initInferenceControlPlane(ctx, m.dataDir, m.encryption); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -541,6 +591,9 @@ func (m *Module) spaceInferenceDir(spaceID string) string {
 func (m *Module) ReloadAfterSnapshot(ctx context.Context) error {
 	global := inferencestorage.NewEncryptedGlobalManager(m.encryption)
 	if err := global.Init(ctx, filepath.Join(m.dataDir, "meta", "inference_runtime")); err != nil {
+		return err
+	}
+	if err := m.initInferenceControlPlane(ctx, m.dataDir, m.encryption); err != nil {
 		return err
 	}
 	usage := inferencestorage.NewEncryptedUsageLedger(m.encryption)

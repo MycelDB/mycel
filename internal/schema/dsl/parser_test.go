@@ -3,6 +3,7 @@ package dsl
 import (
 	"testing"
 
+	definition "github.com/myceldb/mycel/internal/embedding/definition"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 )
 
@@ -85,6 +86,37 @@ node JournalEntry labels [JournalEntry,Journal] {
 	}
 	if len(got.NodeTypes[0].Labels) != 2 || got.NodeTypes[0].Labels[1] != "Journal" {
 		t.Fatalf("bracket labels not parsed: %+v", got.NodeTypes[0].Labels)
+	}
+}
+
+func TestParseSchemaDefaultsEmbeddingAndPromotionDirectives(t *testing.T) {
+	got, err := Parse(`schema "Semantic" version "1" mode permissive domain 00000000-0000-0000-0000-000000000001
+
+default embedding_type 00000000-0000-0000-0000-000000000010
+default analyzer_version 00000000-0000-0000-0000-000000000011
+default managed_profile_version 00000000-0000-0000-0000-000000000012
+default query_profile_version 00000000-0000-0000-0000-000000000013
+default budget_version 00000000-0000-0000-0000-000000000014
+node Document {
+  body: string embedding discovery generation managed cardinality multiple embedding_backfill
+  summary?: string promote properties.summary backfill
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Defaults.EmbeddingTypeID == "" || got.Defaults.AnalyzerVersionID == "" || got.Defaults.ManagedGenerationProfileVersionID == "" || got.Defaults.QueryInferenceProfileVersionID == "" || got.Defaults.BudgetPolicyVersionID == "" {
+		t.Fatalf("defaults=%+v", got.Defaults)
+	}
+	body := got.NodeTypes[0].Properties[0]
+	if body.Embedding == nil || !body.Embedding.Enabled || body.Embedding.Key != "discovery" || body.Embedding.GenerationMode != definition.GenerationMycelManaged || body.Embedding.Cardinality != definition.SourceMultiple || !body.Embedding.Backfill {
+		t.Fatalf("embedding directive=%+v", body.Embedding)
+	}
+	summary := got.NodeTypes[0].Properties[1]
+	if summary.PromotedDynamicPath != "properties.summary" || !summary.PromotionBackfill {
+		t.Fatalf("promotion=%+v", summary)
+	}
+	if err := schema.Validate(got); err != nil {
+		t.Fatalf("Validate() error = %v", err)
 	}
 }
 

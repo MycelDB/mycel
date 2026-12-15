@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "phase": "6H.3",
+  "classification": "controlled-clean-source-tier-1-construction-qualification",
+  "qualification_status": "passed",
+  "source_revisions": {
+    "mycel": "cfe1e5f49a3bf60efe1c87d8e3107832dba8142f",
+    "mycel_api": "f9035ae924cec86e833bd22ab4ed446a316b33d3",
+    "mycel_lab": "f2e9610470a22038e891b9bb594cae4f91c79cd4"
+  },
+  "source_trees_clean": true,
+  "contract_sha256": "sha256:8ef5dbfea4f5b9e815c66dfd1b210616deaa60259655a8717ca92ba488c02fa3",
+  "report_sha256": "sha256:4b9880cdf3fc1073a81abc3a85e4b9235c1e32f9ebbfc8790b938557a8d2b440",
+  "format": {
+    "family": "MYCLHNW1",
+    "current_version": 3,
+    "topology_version": 2,
+    "legacy_version": 1,
+    "prior_versions_readable": true,
+    "default_neighbor_selection": "DIVERSIFIED",
+    "default_navigation_mode": "DIRECT_METRIC",
+    "candidate_extension_default": false
+  },
+  "construction": {
+    "level_zero_capacity": "2*M",
+    "upper_level_capacity": "M",
+    "retained_pruned_candidates": true,
+    "bounded_reciprocal_pruning": true,
+    "targeted_connectivity_repair": true,
+    "universal_chain_repair_removed": true,
+    "context_cancellation_aware": true,
+    "internal_navigation_candidates": [
+      "DIRECT_METRIC",
+      "NORMALIZED_COSINE",
+      "MIPS_AUGMENTED_L2"
+    ],
+    "authoritative_score_changed": false
+  },
+  "tier_1": {
+    "committed_reference_recall_at_10": 1.0,
+    "committed_reference_matches": 960,
+    "committed_reference_denominator": 960,
+    "minimum_recall_at_10": 0.95,
+    "deterministic_topology_passed": true,
+    "level_specific_degree_invariants_passed": true,
+    "targeted_repair_fixture_passed": true,
+    "metric_navigation_fixture_passed": true,
+    "build_cancellation_fixture_passed": true,
+    "format_v1_v2_restart_compatibility_passed": true,
+    "race_tests_passed": true
+  },
+  "controlled_benchmark": {
+    "population_1000": {
+      "dimensions": 64,
+      "build_nanoseconds": 571814666,
+      "build_total_allocated_bytes": 115576648,
+      "artifact_bytes": 414084,
+      "ann_p95_nanoseconds": 178375
+    },
+    "population_25000": {
+      "dimensions": 64,
+      "build_nanoseconds": 30187809666,
+      "build_total_allocated_bytes": 6502577120,
+      "artifact_bytes": 10315295,
+      "ann_p95_nanoseconds": 551542,
+      "exact_scan_p95_nanoseconds": 794416
+    }
+  },
+  "decision": {
+    "tranche_6h3_complete": true,
+    "tier_2_parameter_selection_complete": false,
+    "construction_memory_gate_complete": false,
+    "production_adaptive_defaults_enabled": false,
+    "next_tranche": "6H.4 segmented generation storage and bounded build"
+  }
+}

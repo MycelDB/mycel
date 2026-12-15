@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-11T08:08:14Z",
+  "status": "AUGMENTED_L2_IVF_PQ_SCALE_SCREEN_FAILED",
+  "authority": {
+    "mycel_revision": "2426c087e8e92306408508c6029703e27980bfb2",
+    "mycel_lab_revision": "eca8a5aa55638ba2296f805e3e655d57a7785a0b",
+    "source_clean": true
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "population": 100000,
+    "dimensions": 768,
+    "metric": "INNER_PRODUCT"
+  },
+  "configuration": {
+    "routing_mode": "MIPS_AUGMENTED_L2",
+    "lists": 1024,
+    "coarse_training_samples": 32768,
+    "coarse_training_iterations": 8,
+    "subquantizers": 96,
+    "pq_training_samples": 4096,
+    "pq_training_iterations": 4,
+    "nprobes": [64, 128, 192, 256, 384, 512],
+    "candidate_limit": 3200
+  },
+  "list_population": {
+    "minimum": 1,
+    "p50": 18,
+    "p95": 474,
+    "maximum": 1497
+  },
+  "results": [
+    {"nprobe": 64, "recall_at_10": {"10000": 0.38, "1000": 0.351, "100": 0.342, "10": 1.0}, "maximum_examined": 29572},
+    {"nprobe": 128, "recall_at_10": {"10000": 0.603, "1000": 0.587, "100": 0.565, "10": 1.0}, "maximum_examined": 50902},
+    {"nprobe": 192, "recall_at_10": {"10000": 0.733, "1000": 0.735, "100": 0.743, "10": 1.0}, "maximum_examined": 66098},
+    {"nprobe": 256, "recall_at_10": {"10000": 0.827, "1000": 0.829, "100": 0.851, "10": 1.0}, "maximum_examined": 78207},
+    {"nprobe": 384, "recall_at_10": {"10000": 0.942, "1000": 0.94, "100": 0.942, "10": 1.0}, "maximum_examined": 91147},
+    {"nprobe": 512, "recall_at_10": {"10000": 0.964, "1000": 0.971, "100": 0.977, "10": 1.0}, "maximum_examined": 95789}
+  ],
+  "decision": {
+    "advancement_qualified": false,
+    "million_vector_augmented_l2_candidate_authorized": false,
+    "reason": "At the largest tested effort, recall still missed 0.98 while examining 95.789% of the population. Extrapolation would exceed the million-vector 500,000-candidate hard ledger before recall could pass.",
+    "bounded_spherical_inner_product_routing_control_authorized": true
+  },
+  "artifacts": {
+    "root": "mycel-lab/artifacts/phase6-contract/sr-ann-ivf-pq-scale-001-20261211-080330.377089000",
+    "report_sha256": "9faad4b8c8f1e241c4fa3bdefceaf6bc88a6ef3960958d8593f54a99756c3d36",
+    "controlled_log_sha256": "c8ae1dc1374e09948978e7555152a898c106f292c16291944edb546c4d4aa2a2",
+    "redaction_scan_sha256": "ba61d217f6c402a9d69738eb9b103ed1c5dcfa2ba6e99fc09028fda1a796cb5d"
+  }
+}

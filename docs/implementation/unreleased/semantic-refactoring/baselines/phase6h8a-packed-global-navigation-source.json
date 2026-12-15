@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8A",
+  "classification": "source-qualified-packed-global-navigation-builder-search",
+  "qualification_status": "passed_source_builder_checkpoint",
+  "source_revisions": {
+    "mycel": "2286b83ea436c8dd4b55b5438338cb17e0d0818a",
+    "mycel_lab": "de091fdad42aecd5ff9b99872854a6cff2ca2cff"
+  },
+  "source_trees_clean": true,
+  "serving_behavior_changed": false,
+  "physical_format_changed": false,
+  "production_policy_changed": false,
+  "builder": {
+    "qualification_only": true,
+    "streaming_sorted_identities": true,
+    "strict_admitted_population": true,
+    "packed_identity_bytes": 16,
+    "packed_level_bytes": 1,
+    "packed_offset_bytes": 4,
+    "packed_neighbor_ordinal_bytes": 4,
+    "level_zero_slots": 32,
+    "upper_level_slots": 16,
+    "cross_range_adjacency": true,
+    "targeted_level_zero_repair": true,
+    "candidate_extension_supported": false,
+    "non_direct_navigation_supported": false
+  },
+  "navigation_encodings": {
+    "float32": {
+      "supported_in_feasibility_builder": true,
+      "topology_fixture_sha256": "d43dd28850184f0c7525a4747ffe9ce7195e184fd87909120d60ba15af7e907c"
+    },
+    "signed_int8": {
+      "supported_in_feasibility_builder": true,
+      "topology_fixture_sha256": "afd7608d31792f342b331557620355a985f775e306494e925bdb2dfecfbd240b"
+    }
+  },
+  "search_source": {
+    "single_logical_entry_point": true,
+    "single_execution_wide_frontier": true,
+    "inner_product_supported": true,
+    "cosine_supported": true,
+    "squared_l2_supported": true,
+    "eligibility_supported": true,
+    "context_cancellation_supported": true,
+    "hard_candidate_budget_supported": true,
+    "authoritative_score_source": false
+  },
+  "memory_admission": {
+    "maximum_working_bytes": 536870912,
+    "reserved_workspace_bytes": 33554432,
+    "million_vector_256_dimension_signed_int8_reserved_bytes": 413266688,
+    "million_vector_256_dimension_signed_int8_with_workspace_bytes": 446821120,
+    "million_vector_768_dimension_float32_reserved_bytes": 3225266688,
+    "million_vector_768_dimension_float32_admitted": false,
+    "post_append_resident_recheck": true
+  },
+  "invariants": {
+    "authoritative_float32_unchanged": true,
+    "exact_uses_global_navigation": false,
+    "navigation_scores_public": false,
+    "candidate_ceiling_raised": false,
+    "memory_ceiling_raised": false,
+    "physical_generation_published": false,
+    "adaptive_defaults_enabled": false
+  },
+  "validation": {
+    "serial_make_test_passed": true,
+    "focused_race_passed": true,
+    "docs_check_passed": true,
+    "lab_scenario": "SR-ANN-MATRIX-001",
+    "lab_scenario_status": "passed",
+    "lab_report_sha256": "badcabf6a63af0405d99f30d379e68d39ca687516cad570603d94285985efede",
+    "lab_contract_sha256": "2876d9cf64d666ef05a9333a6b903d28c424661846af618c3c71105b8fbdb068",
+    "redaction_passed": true,
+    "output_bounded": true,
+    "completed_checks": [
+      "ann-global-navigation-packed-builder-deterministic",
+      "ann-global-navigation-cross-range-topology",
+      "ann-global-navigation-search-source-bounded",
+      "ann-global-navigation-memory-admission-bounded"
+    ]
+  },
+  "decision": {
+    "global_builder_source_checkpoint_complete": true,
+    "projection_dimension_selected": false,
+    "navigation_encoding_selected": false,
+    "physical_format_selected": false,
+    "serving_integration_authorized": false,
+    "million_vector_run_authorized": false,
+    "next_step": "run and record the controlled 100000-vector global-navigation feasibility matrix"
+  }
+}

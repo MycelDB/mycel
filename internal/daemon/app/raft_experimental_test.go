@@ -15,6 +15,7 @@ import (
 	automationservice "github.com/myceldb/mycel/internal/automation/service"
 	backupservice "github.com/myceldb/mycel/internal/backup/service"
 	blobservice "github.com/myceldb/mycel/internal/blob/service"
+	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/daemon/config"
@@ -316,6 +317,7 @@ func TestCompositeStateMachineRecordOwnershipIsUnique(t *testing.T) {
 		consensus.NewSystemStateMachine(),
 		identityservice.PrincipalRaftStateMachine{},
 		backupservice.RaftStateMachine{},
+		catalogservice.RaftStateMachine{},
 		semanticservice.RaftStateMachine{},
 	}
 	partitionSMs := []consensus.StateMachine{
@@ -334,6 +336,7 @@ func TestCompositeStateMachineRecordOwnershipIsUnique(t *testing.T) {
 		"identity.capability_grant.put.v1":      "identity.principal",
 		"identity.principal.session.put.v1":     "identity.principal",
 		"semantic.global.mutation.v1":           "semantic",
+		"catalog.embedding-type.v1":             "embedding.catalog",
 		"daemon.backup.policy.update.v1":        "backup",
 		"daemon.backup.delete.v1":               "backup",
 		"daemon.backup.repository.upsert.v1":    "backup",

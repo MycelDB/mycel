@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "phase": "6H.8A",
+  "classification": "development-arm64-global-hnsw-topology-upper-bounds",
+  "qualification_status": "failed_hnsw_advancement_gate",
+  "source_revisions": {
+    "mycel": "0f9179cc948b2b51de9e7acd9e3ef1da69e15fe0",
+    "mycel_lab_m16": "af74d89fb77bd59dc96fc085a2535624a4c3f4c5",
+    "mycel_lab_m32": "fc3e922b710c6fcfe94139613904bcb6b98e33a7"
+  },
+  "source_trees_clean": true,
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go_version": "go1.26.5",
+    "cpu": "Apple M4 Max",
+    "logical_cpus": 16,
+    "total_memory_bytes": 68719476736,
+    "latency_classification": "development_directional_only"
+  },
+  "dataset": {
+    "id": "ann-stress-random-ip-100k-768-v1",
+    "metric": "INNER_PRODUCT",
+    "population": 100000,
+    "dimensions": 768,
+    "queries": 100,
+    "selectivity_basis_points": [10000, 1000, 100, 10],
+    "dataset_sha256": "b68ce6d28d9761ef0accb1a1967e1a467415ba83bdfe48354e3fc74ab6ff765b",
+    "ground_truth_sha256": "3481c0697ed24178bc649eb26c7bb1a09139ef40823fdc94243ad42f525ef549"
+  },
+  "fixed_search_contract": {
+    "navigation_dimensions": 768,
+    "projection": "IDENTITY",
+    "encoding": "FLOAT32",
+    "neighbor_selection_mode": "DIVERSIFIED",
+    "candidate_extension": false,
+    "navigation_mode": "DIRECT_METRIC",
+    "upper_layer_beam": 64,
+    "candidate_budget": 500000,
+    "exact_filtered_candidate_threshold": 256,
+    "exact_fallback_selectivity_basis_points": [10],
+    "authoritative_float32_reranking": true,
+    "navigation_scores_public": false
+  },
+  "advancement_gate": {
+    "minimum_recall_at_10_every_selectivity": 0.98,
+    "maximum_headroom_p95_nanoseconds": 25000000,
+    "release_maximum_p95_nanoseconds": 50000000,
+    "maximum_headroom_candidates_per_search": 250000,
+    "maximum_candidates_per_search": 500000,
+    "maximum_working_bytes": 536870912,
+    "zero_truncation_required": true
+  },
+  "greedy_full_dimensional_control": {
+    "maximum_connections": 16,
+    "maximum_base_connections": 32,
+    "construction_effort": 200,
+    "upper_layer_beam": 1,
+    "search_effort": 1600,
+    "recall_at_10_by_selectivity": {
+      "10000": 0.688,
+      "1000": 0.664,
+      "100": 0.588,
+      "10": 1.0
+    },
+    "unfiltered_p95_nanoseconds": 40655875
+  },
+  "upper_bound_runs": [
+    {
+      "configuration_id": "global-float32-d768-m16-efc200-ub64-xf256",
+      "maximum_connections": 16,
+      "maximum_base_connections": 32,
+      "construction_effort": 200,
+      "search_efforts": [800, 1600],
+      "build_nanoseconds": 1847577096459,
+      "resident_graph_bytes": 325839648,
+      "admitted_working_bytes": 359394080,
+      "peak_heap_allocated_bytes": 1281913280,
+      "peak_system_memory_bytes": 1424567880,
+      "graph_sha256": "b0332db288f613bb991231ee47d7b53f0286c94c2328971776341dd439816a73",
+      "result_sha256": "4f90974adb4a1908d46c21ba9a3396b2f777ef6bf0a84c5e796291f892bd4f09",
+      "recall_at_10_at_effort_800": {
+        "10000": 0.495,
+        "1000": 0.423,
+        "100": 0.371,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_800": {
+        "10000": 24109667,
+        "1000": 21186625,
+        "100": 21024749,
+        "10": 104167
+      },
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.695,
+        "1000": 0.668,
+        "100": 0.589,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 40704666,
+        "1000": 36069292,
+        "100": 35589541,
+        "10": 72041
+      },
+      "maximum_examined_per_search_at_effort_1600": 39192,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    },
+    {
+      "configuration_id": "global-float32-d768-m32-efc400-ub64-xf256",
+      "maximum_connections": 32,
+      "maximum_base_connections": 64,
+      "construction_effort": 400,
+      "search_efforts": [800, 1600],
+      "build_nanoseconds": 10569435742833,
+      "resident_graph_bytes": 341822240,
+      "admitted_working_bytes": 375376672,
+      "peak_heap_allocated_bytes": 1368060568,
+      "peak_system_memory_bytes": 1514589800,
+      "graph_sha256": "0d1449b5e21fd7cbd9242cf4ffa1ad2b1d82c20d37926bb6c12990632d6e7c04",
+      "result_sha256": "9b0d11bf4812ca087df339e33624ac3f98e39f60bf6450ba4fe8cf77a26c4097",
+      "recall_at_10_at_effort_800": {
+        "10000": 0.784,
+        "1000": 0.721,
+        "100": 0.645,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_800": {
+        "10000": 41405042,
+        "1000": 37643208,
+        "100": 37495418,
+        "10": 107917
+      },
+      "recall_at_10_at_effort_1600": {
+        "10000": 0.946,
+        "1000": 0.903,
+        "100": 0.857,
+        "10": 1.0
+      },
+      "p95_nanoseconds_at_effort_1600": {
+        "10000": 63696625,
+        "1000": 60809625,
+        "100": 59706292,
+        "10": 73625
+      },
+      "maximum_examined_per_search_at_effort_1600": 63041,
+      "truncated_searches": 0,
+      "qualified_efforts": [],
+      "advancement_qualified": false
+    }
+  ],
+  "diagnostic_conclusions": {
+    "upper_layer_beam_materially_improved_m16_recall": false,
+    "denser_topology_improved_recall": true,
+    "denser_topology_met_advancement_recall": false,
+    "denser_topology_met_release_latency": false,
+    "higher_search_effort_is_dominated_by_latency": true,
+    "zero_truncation_preserved": true,
+    "candidate_ceiling_preserved": true,
+    "development_memory_admission_preserved": true,
+    "full_dimensional_million_vector_memory_admitted": false,
+    "tested_compact_encodings_exceeded_full_dimensional_topology_quality": false,
+    "bounded_hnsw_viable_for_stress_contract": false
+  },
+  "evidence": {
+    "m16_scenario": "SR-ANN-GLOBAL-TOPOLOGY-001",
+    "m16_report_sha256": "bf4c410b3c99922dadbd3ca68a357ecc969fdc8e47792528514f93617d3e309d",
+    "m16_contract_sha256": "58e2542ef5581535614b2c9c51b32549f079a1f620de2a1ba91345cd859c4d3f",
+    "m16_log_sha256": "763fd0e952ba044dcf9878f23108d44b86c9b936996d57202957b9ae1886fc42",
+    "m16_redaction_sha256": "5e39686c3b476e7e3f56a8d360b21c561ec2df408808cc9bb676b1cecfb7e13d",
+    "m16_redaction_passed": true,
+    "m32_scenario": "SR-ANN-GLOBAL-DENSE-001",
+    "m32_report_sha256": "6712d22cad8b4364587e1aea717935e33db7c8c1a3fd675ec0f5a963c6b029ea",
+    "m32_contract_sha256": "1b6967dfdc3ad6fbe527985273e8ef8a17bcb9d6aa585ecdfe28e11024ee1250",
+    "m32_log_sha256": "98f7614c7a6b84054a418e3458a3ca1b7bf5d9b23ed38914255e35e1a2f6293e",
+    "m32_redaction_sha256": "e421b09adcd3127af053a6ef5adf9b9f8b3d5ae8b059e7411a9b884f4a025dee",
+    "m32_redaction_passed": true,
+    "output_bounded": true
+  },
+  "decision": {
+    "hnsw_selected_for_global_stress_navigation": false,
+    "projected_or_quantized_hnsw_selected": false,
+    "physical_format_selected": false,
+    "serving_integration_authorized": false,
+    "representative_hnsw_runs_authorized": false,
+    "million_vector_hnsw_run_authorized": false,
+    "technical_design_review_required": true,
+    "next_algorithm_options": [
+      "DiskANN or Vamana global graph with deterministic product-quantized navigation",
+      "IVF-PQ or inverted multi-index with authoritative Float32 reranking",
+      "an explicit Technical Design Baseline amendment if the random-inner-product stress contract is reclassified"
+    ]
+  }
+}

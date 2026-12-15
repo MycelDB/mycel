@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "phase": "6H.7",
+  "classification": "clean-source-non-destructive-segmented-ann-recovery-qualification",
+  "qualification_status": "source_qualified_operational_qualification_pending",
+  "source_revisions": {
+    "mycel": "fac21043ce07ce48431f5ae10de3bdd2839b3f7c",
+    "mycel_lab": "3004ee91ed6153e9bb057be5614adb4055718742"
+  },
+  "source_trees_clean": true,
+  "scenario": {
+    "id": "SR-ANN-RECOVERY-001",
+    "name": "segmented-restart-corruption-promotion-and-security-recovery",
+    "status": "passed",
+    "non_destructive": true,
+    "duration_nanoseconds": 23684651000,
+    "completed_checks": 14,
+    "report_sha256": "7487258b815165c415968b731042065146bf00b83cb0248560e1f6e4d004a2e2",
+    "contract_sha256": "b0fed13496681e2177e765e6fa46116f7581782175fb847a8e055a50e7f4eaf8",
+    "recovery_log_sha256": "9c8aee3aea08f0865d66a6ae9b53ecfb3f96b78d286b02923efe26b57373ac59",
+    "race_log_sha256": "7b6a8e09ebc63d6f3f1659802d0e7f65e8b4e5e4f00e6d2b80c0367bf8d281ef",
+    "redaction_passed": true,
+    "image_provenance": "not_applicable_no_environment_created"
+  },
+  "qualified_behavior": {
+    "segmented_restart": {
+      "all_manifest_segments_reopened": true,
+      "all_segments_searchable": true,
+      "exact_identity_enumeration_preserved": true,
+      "partial_segment_serving_allowed": false
+    },
+    "corruption_and_incomplete_builds": {
+      "missing_segment_fences_whole_aggregate": true,
+      "corrupt_segment_fences_whole_aggregate": true,
+      "corrupt_replacement_preserves_segmented_predecessor": true,
+      "predecessor_survives_restart_after_rejected_replacement": true,
+      "incomplete_private_build_quarantined_on_restart": true,
+      "cancelled_segment_build_private_artifacts_remaining": 0
+    },
+    "promotion": {
+      "lost_local_segmented_generation_rebuilt": true,
+      "replacement_generation_identity_changed": true,
+      "new_leadership_fence_applied": true,
+      "segment_count_preserved": true
+    },
+    "security": {
+      "authorization_rechecked_immediately_before_authoritative_ann_scoring": true,
+      "security_revision_rechecked_immediately_before_authoritative_ann_scoring": true,
+      "current_entity_visibility_rechecked_immediately_before_authoritative_ann_scoring": true,
+      "traversal_time_revocation_authoritative_vectors_read": 0,
+      "traversal_time_erasure_authoritative_vectors_read": 0,
+      "revoked_or_erased_results_published": 0,
+      "final_publication_security_recheck_preserved": true
+    },
+    "adaptive_policy": {
+      "hysteresis_preserved": true,
+      "replacement_generation_required": true,
+      "benchmark_candidate_promotion_entry_count": 25000,
+      "benchmark_candidate_demotion_entry_count": 10000,
+      "production_default_enabled": false
+    },
+    "resource_and_concurrency": {
+      "hnsw_build_memory_fails_closed": true,
+      "race_detector_packages": [
+        "internal/index/hnsw",
+        "internal/index/storage",
+        "internal/index/service",
+        "internal/retrieval/service"
+      ],
+      "race_detector_passed": true,
+      "physical_work_outside_authoritative_apply": true
+    }
+  },
+  "unchanged_invariants": {
+    "authoritative_vector_authority": "canonical_little_endian_float32",
+    "authoritative_public_scoring_only": true,
+    "exact_uses_hnsw_graph_search": false,
+    "mixed_security_population_ann_allowed": false,
+    "partial_segment_serving_allowed": false,
+    "maintenance_memory_ceiling_bytes": 536870912,
+    "read_view_memory_ceiling_bytes": 536870912,
+    "hard_candidate_ceiling": 500000
+  },
+  "deferred": {
+    "destructive_compose_recovery": true,
+    "destructive_k3d_recovery": true,
+    "requires_confirm_destructive_and_separate_approval": true,
+    "million_vector_finalist_qualification": true,
+    "native_amd64_qualification": true,
+    "phase_6_exit_review": true
+  },
+  "decision": {
+    "tranche_6h7_non_destructive_source_qualification_complete": true,
+    "operational_qualification_complete": false,
+    "production_adaptive_defaults_enabled": false,
+    "phase_6_exit_unblocked": false,
+    "next_gate": "release benchmark environment preflight and one-million-vector ARM64 stress qualification"
+  }
+}

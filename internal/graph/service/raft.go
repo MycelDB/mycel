@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/clustering/partitioning"
+	derived "github.com/myceldb/mycel/internal/derived/model"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
@@ -55,11 +56,13 @@ func isGraphCommandRejection(err error) bool {
 	if err == nil {
 		return false
 	}
+	code := status.Code(err)
 	return errors.Is(err, ErrConflict) ||
 		errors.Is(err, ErrRevisionFenceConflict) ||
 		errors.Is(err, ErrIdempotencyConflict) ||
 		errors.Is(err, ErrIdempotencyCapacity) ||
-		status.Code(err) == codes.FailedPrecondition
+		errors.Is(err, ErrEmbeddingConflict) ||
+		code == codes.FailedPrecondition || code == codes.Aborted || code == codes.ResourceExhausted || code == codes.InvalidArgument
 }
 
 func (m *Module) graphChangeEventFromRaftRecord(ctx context.Context, record graphCommitRecord, commandID string) (graphchange.CommittedEvent, []graphchange.Change, error) {
@@ -72,6 +75,9 @@ func (m *Module) graphChangeEventFromRaftRecord(ctx context.Context, record grap
 	}
 	if record.Idempotency != nil && record.Idempotency.Metadata.Event != nil {
 		event := *record.Idempotency.Metadata.Event
+		if err := normalizeGraphEventCommandIdentity(&event, record, commandID); err != nil {
+			return graphchange.CommittedEvent{}, nil, err
+		}
 		event.Normalize()
 		return event, append([]graphchange.Change(nil), event.Changes...), nil
 	}
@@ -100,19 +106,30 @@ func (m *Module) graphChangeEventFromRaftRecord(ctx context.Context, record grap
 	if strings.TrimSpace(commandID) != "" {
 		event.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("mycel:graph-change:"+commandID))
 	}
-	if event.TxnID == uuid.Nil {
-		if strings.TrimSpace(commandID) != "" {
-			event.TxnID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("mycel:graph-txn:"+commandID))
-		} else if event.ID != uuid.Nil {
-			event.TxnID = event.ID
-		}
-		event.TransactionID = event.TxnID
+	if err := normalizeGraphEventCommandIdentity(&event, record, commandID); err != nil {
+		return graphchange.CommittedEvent{}, nil, err
 	}
 	changes, err := m.overlayChanges(ctx, store, snapshot)
 	if err != nil {
 		return graphchange.CommittedEvent{}, nil, err
 	}
 	return event, changes, nil
+}
+
+func normalizeGraphEventCommandIdentity(event *graphchange.CommittedEvent, record graphCommitRecord, commandID string) error {
+	if event == nil {
+		return fmt.Errorf("graph change event is required")
+	}
+	transactionID, err := graphStorageTransactionID(record.TransactionID, commandID)
+	if err != nil {
+		return err
+	}
+	event.TxnID = transactionID
+	event.TransactionID = transactionID
+	if !record.CommittedAt.IsZero() {
+		event.CommittedAt = record.CommittedAt.UTC()
+	}
+	return nil
 }
 
 func normalizeGraphCommitRecordDomain(record *graphCommitRecord) error {
@@ -125,9 +142,23 @@ func normalizeGraphCommitRecordDomain(record *graphCommitRecord) error {
 	if _, err := newDomainStoreKey(record.SpaceID, record.DomainID); err != nil {
 		return err
 	}
+	putNodeIDs := make(map[domaingraph.NodeID]bool, len(record.PutNodes))
 	for _, node := range record.PutNodes {
 		if node.DomainID.String() != record.DomainID {
 			return fmt.Errorf("%w: node domain_id %s does not match transaction domain_id %s", ErrInvalidInput, node.DomainID, record.DomainID)
+		}
+		putNodeIDs[node.ID] = true
+	}
+	seenPatchNodes := map[domaingraph.NodeID]bool{}
+	for _, patchRecord := range record.NodePatches {
+		if !putNodeIDs[patchRecord.NodeID] || seenPatchNodes[patchRecord.NodeID] || len(patchRecord.Patches) == 0 {
+			return fmt.Errorf("%w: invalid node patch record", ErrInvalidInput)
+		}
+		seenPatchNodes[patchRecord.NodeID] = true
+		for _, patch := range patchRecord.Patches {
+			if err := patch.Ref.Validate(); err != nil || patch.Ref.EntityKind != derived.EntityKindNode || patch.Ref.EntityID != patchRecord.NodeID.String() {
+				return fmt.Errorf("%w: invalid node patch data reference", ErrInvalidInput)
+			}
 		}
 	}
 	for _, edge := range record.PutEdges {
@@ -135,7 +166,15 @@ func normalizeGraphCommitRecordDomain(record *graphCommitRecord) error {
 			return fmt.Errorf("%w: edge domain_id %s does not match transaction domain_id %s", ErrInvalidInput, edge.DomainID, record.DomainID)
 		}
 	}
-	return nil
+	if record.DomainSchema != nil {
+		if record.DeleteDomainSchema || record.DomainSchema.DomainID.String() != record.DomainID {
+			return fmt.Errorf("%w: domain schema identity does not match transaction domain_id", ErrInvalidInput)
+		}
+	}
+	if record.DeleteDomainSchema && strings.TrimSpace(record.DomainID) == "" {
+		return fmt.Errorf("%w: deleted domain schema requires transaction domain_id", ErrInvalidInput)
+	}
+	return validateEmbeddingCommitRecordShape(*record)
 }
 
 func firstRecordDomainID(record graphCommitRecord) string {
@@ -148,6 +187,15 @@ func firstRecordDomainID(record graphCommitRecord) string {
 		if edge.DomainID != uuid.Nil {
 			return edge.DomainID.String()
 		}
+	}
+	if record.DomainSchema != nil && record.DomainSchema.DomainID != uuid.Nil {
+		return record.DomainSchema.DomainID.String()
+	}
+	if record.EmbeddingSet != nil {
+		return strings.TrimSpace(record.EmbeddingSet.DomainID)
+	}
+	if len(record.EmbeddingSets) != 0 {
+		return strings.TrimSpace(record.EmbeddingSets[0].Set.DomainID)
 	}
 	return ""
 }
@@ -267,7 +315,7 @@ func mapGraphRaftProposalError(partitionID uint32, err error) error {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrConflict) || errors.Is(err, ErrRevisionFenceConflict) || errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrIdempotencyCapacity) {
+		errors.Is(err, ErrConflict) || errors.Is(err, ErrRevisionFenceConflict) || errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrIdempotencyCapacity) || errors.Is(err, ErrEmbeddingConflict) {
 		return err
 	}
 	// Group.Propose returns deterministic state-machine status errors unchanged.
@@ -280,18 +328,35 @@ func mapGraphRaftProposalError(partitionID uint32, err error) error {
 }
 
 func (m *Module) buildGraphCommitRaftCommand(record graphCommitRecord, partitionCount uint32, commandID string) (consensus.RaftCommand, error) {
-	if strings.TrimSpace(commandID) == "" {
+	commandID = strings.TrimSpace(commandID)
+	if commandID == "" {
 		return consensus.RaftCommand{}, fmt.Errorf("command_id is required")
 	}
 	spaceID, err := uuid.Parse(strings.TrimSpace(record.SpaceID))
 	if err != nil || spaceID == uuid.Nil {
 		return consensus.RaftCommand{}, fmt.Errorf("space_id must be a UUID")
 	}
+	record.Version = 2
+	record.CommandID = commandID
+	if err := validateEmbeddingHardLimits(record); err != nil {
+		return consensus.RaftCommand{}, err
+	}
+	transactionID, err := graphStorageTransactionID(record.TransactionID, commandID)
+	if err != nil {
+		return consensus.RaftCommand{}, err
+	}
+	record.TransactionID = transactionID.String()
+	if record.CommittedAt.IsZero() {
+		record.CommittedAt = time.Now().UTC()
+	}
 	payload, err := json.Marshal(record)
 	if err != nil {
 		return consensus.RaftCommand{}, err
 	}
-	return consensus.NewSpaceCommand(domainspace.SpaceID(spaceID), partitionCount, recordTypeGraphCommit, payload, commandID)
+	if recordHasEmbeddingMutation(record) && len(payload) > HardEmbeddingCommandBytes {
+		return consensus.RaftCommand{}, embeddingResourceExhausted(EmbeddingReasonCommandBytes, HardEmbeddingCommandBytes, int64(len(payload)))
+	}
+	return consensus.NewVersionedSpaceCommand(domainspace.SpaceID(spaceID), partitionCount, recordTypeGraphCommit, 2, payload, commandID)
 }
 
 func (m *Module) applyGraphJournalCursorCommand(ctx context.Context, cmd consensus.RaftCommand) error {
@@ -336,10 +401,16 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 		return err
 	}
 	if cmd.RecordType == recordTypeGraphJournalCursor {
+		if cmd.SchemaVersion != 1 {
+			return fmt.Errorf("unsupported graph journal cursor schema version %d", cmd.SchemaVersion)
+		}
 		return m.applyGraphJournalCursorCommand(ctx, cmd)
 	}
 	if cmd.RecordType != recordTypeGraphCommit {
 		return fmt.Errorf("unsupported graph raft record type %s", cmd.RecordType)
+	}
+	if cmd.SchemaVersion != 1 && cmd.SchemaVersion != 2 {
+		return fmt.Errorf("unsupported graph commit schema version %d", cmd.SchemaVersion)
 	}
 	m.mu.Lock()
 	if _, ok := m.raftAppliedCommands[cmd.CommandID]; ok {
@@ -354,6 +425,9 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 	if strings.TrimSpace(record.SpaceID) != strings.TrimSpace(cmd.SpaceID) {
 		return fmt.Errorf("graph raft command space_id mismatch: command=%s payload=%s", cmd.SpaceID, record.SpaceID)
 	}
+	if err := validateEmbeddingHardLimits(record); err != nil {
+		return err
+	}
 	if err := m.validateBlobReferences(ctx, record.SpaceID, record.PutNodes); err != nil {
 		return err
 	}
@@ -364,26 +438,23 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 		return err
 	}
 	if record.IdempotencyRetention != nil || record.IdempotencyAcknowledgment != nil {
-		_, _, _, err := m.applyGraphCommitRecord(ctx, record)
+		_, _, _, err := m.applyGraphCommitRecordCommand(ctx, record, cmd.CommandID)
 		if err != nil && !(record.IdempotencyAcknowledgment != nil && errors.Is(err, ErrNotFound)) {
 			return err
 		}
 		return m.rememberRaftAppliedCommand(context.WithoutCancel(ctx), cmd.CommandID)
 	}
-	event, changes, err := m.graphChangeEventFromRaftRecord(ctx, record, cmd.CommandID)
-	if err != nil {
-		return err
-	}
-	journalEvent := func(revision uint64) error {
-		event.Changes = changes
-		if event.Empty() {
-			return nil
+	var event graphchange.CommittedEvent
+	if !recordHasEmbeddingMutation(record) {
+		var changes []graphchange.Change
+		var err error
+		event, changes, err = m.graphChangeEventFromRaftRecord(ctx, record, cmd.CommandID)
+		if err != nil {
+			return err
 		}
-		event.GraphRevision = revision
-		event.Revision = revision
-		return m.appendGraphChangeJournal(context.WithoutCancel(ctx), cmd.PartitionID, event)
+		event.Changes = changes
 	}
-	revision, _, info, err := m.applyGraphCommitRecord(ctx, record)
+	revision, appliedRecord, info, err := m.applyGraphCommitRecordCommand(ctx, record, cmd.CommandID)
 	if err != nil {
 		if record.Idempotency != nil && (errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrIdempotencyCapacity)) {
 			// Expected idempotency rejections are committed Raft no-ops. Persist
@@ -402,13 +473,6 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 				return verifyErr
 			}
 			if alreadyApplied {
-				store, storeErr := m.store(ctx, record.SpaceID, event.DomainID.String())
-				if storeErr != nil {
-					return storeErr
-				}
-				if journalErr := journalEvent(store.Revision()); journalErr != nil {
-					return journalErr
-				}
 				return m.rememberRaftAppliedCommand(context.WithoutCancel(ctx), cmd.CommandID)
 			}
 			if apply.Replay {
@@ -423,9 +487,9 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 		}
 		return err
 	}
-	if err := journalEvent(uint64(revision)); err != nil {
-		return err
-	}
+	event.CommittedAt = appliedRecord.CommittedAt
+	event.GraphRevision = uint64(revision)
+	event.Revision = uint64(revision)
 	if err := m.rememberRaftAppliedCommand(context.WithoutCancel(ctx), cmd.CommandID); err != nil {
 		return err
 	}
@@ -437,10 +501,10 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 		_ = m.deliverIdempotencyEvent(ctx, store, *info.Idempotency)
 		return nil
 	}
-	if info.IdempotentReplay {
+	if info.IdempotentReplay || recordHasEmbeddingMutation(record) {
 		return nil
 	}
-	m.notifyRaftApplyChangeSink(ctx, graphstorage.CommitInfo{TxnID: event.TxnID, NextRevision: uint64(revision)}, event)
+	m.notifyRaftApplyChangeSink(ctx, info, event)
 	return nil
 }
 

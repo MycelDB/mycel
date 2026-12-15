@@ -31,6 +31,9 @@ func TestSemanticSystemRaftStateMachineSnapshotRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertVectorStore() error = %v", err)
 	}
+	if err := source.globalBase.(storesemantic.AuthorizationRevisionManager).RestoreAuthorizationRevision(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := (RaftStateMachine{Module: source, System: true, PartitionCount: 4}).Snapshot()
 	if err != nil {
 		t.Fatalf("Snapshot() error = %v", err)
@@ -50,6 +53,9 @@ func TestSemanticSystemRaftStateMachineSnapshotRestore(t *testing.T) {
 	}
 	if !hasVectorStoreKey(stores, vectorStore.Key) {
 		t.Fatalf("vector stores=%#v want key %q", stores, vectorStore.Key)
+	}
+	if revision, err := restored.GlobalAuthorizationRevision(ctx); err != nil || revision != 13 {
+		t.Fatalf("restored global authorization revision=%d err=%v", revision, err)
 	}
 	if restored.raftCommandApplied("semantic-global-stale-post-snapshot") {
 		t.Fatal("RestoreSnapshot should trim stale system semantic applied command IDs")
@@ -116,6 +122,9 @@ func TestSemanticPartitionRaftStateMachineSnapshotRestoreResetsRunningWork(t *te
 	if _, err := spaceMgr.UpsertSemanticIndex(ctx, idx); err != nil {
 		t.Fatalf("UpsertSemanticIndex() error = %v", err)
 	}
+	if err := spaceMgr.(storesemantic.AuthorizationRevisionManager).RestoreAuthorizationRevision(ctx, 17); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := spaceMgr.UpsertIndexState(ctx, domainsemantic.SemanticIndexState{SemanticIndexID: idx.ID, State: "ready", RecordCount: 4, UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("UpsertIndexState() error = %v", err)
 	}
@@ -181,6 +190,9 @@ func TestSemanticPartitionRaftStateMachineSnapshotRestoreResetsRunningWork(t *te
 	indexes, err := restoredSpace.ListSemanticIndexes(ctx)
 	if err != nil || len(indexes) != 1 || indexes[0].ID != idx.ID {
 		t.Fatalf("indexes=%#v err=%v want %s", indexes, err, idx.ID)
+	}
+	if revision, err := restored.SpaceAuthorizationRevision(ctx, spaceID.String()); err != nil || revision != 17 {
+		t.Fatalf("restored space authorization revision=%d err=%v", revision, err)
 	}
 	restoredMaint, err := restored.MaintenanceManager(ctx, spaceID)
 	if err != nil {

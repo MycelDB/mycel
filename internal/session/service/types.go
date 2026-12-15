@@ -11,12 +11,19 @@ import (
 const ModuleName = "session"
 
 var (
-	ErrInvalidInput        = errors.New("invalid session input")
-	ErrSessionNotFound     = errors.New("session not found")
-	ErrTransactionNotFound = errors.New("transaction not found")
-	ErrUnauthorized        = errors.New("session unauthorized")
-	ErrClosed              = errors.New("session closed")
-	ErrInvalidState        = errors.New("invalid session state")
+	ErrInvalidInput                = errors.New("invalid session input")
+	ErrSessionNotFound             = errors.New("session not found")
+	ErrTransactionNotFound         = errors.New("transaction not found")
+	ErrUnauthorized                = errors.New("session unauthorized")
+	ErrClosed                      = errors.New("session closed")
+	ErrInvalidState                = errors.New("invalid session state")
+	ErrContinuationNotFound        = errors.New("retained continuation not found")
+	ErrContinuationExpired         = errors.New("retained continuation expired")
+	ErrContinuationSnapshotExpired = errors.New("retained continuation snapshot expired")
+	ErrContinuationBindingChanged  = errors.New("retained continuation binding changed")
+	ErrContinuationCapacity        = errors.New("retained continuation capacity exhausted")
+	ErrContinuationConflict        = errors.New("retained continuation identity conflicts with existing state")
+	ErrContinuationInvalid         = errors.New("retained continuation token or state is invalid")
 )
 
 type Manager interface {
@@ -36,4 +43,13 @@ type RouteInspector interface {
 	SessionRoute(sessionID string) (sessionmodel.SessionRouteRecord, bool)
 	TransactionRoute(transactionID string) (sessionmodel.TransactionRouteRecord, bool)
 	RouteDiagnostics() sessionmodel.RouteDiagnostics
+}
+
+type ContinuationManager interface {
+	RetainContinuation(context.Context, sessionmodel.RetainContinuationInput) (sessionmodel.RetainedContinuation, sessionmodel.ContinuationToken, error)
+	IssueContinuationToken(context.Context, string, sessionmodel.ContinuationBinding, uint64) (sessionmodel.ContinuationToken, error)
+	InspectContinuation(context.Context, []byte) (sessionmodel.RetainedContinuation, error)
+	OpenContinuation(context.Context, []byte, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error)
+	GetContinuation(context.Context, string, sessionmodel.ContinuationBinding) (sessionmodel.RetainedContinuation, error)
+	DeleteContinuation(context.Context, string) error
 }

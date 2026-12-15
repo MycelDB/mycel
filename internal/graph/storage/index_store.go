@@ -88,6 +88,11 @@ func (s *LocalStore) scanNodePropertyOrdered(ctx context.Context, scan OrderedNo
 	if err := s.ensureReady(); err != nil {
 		return nil, "", 0, err
 	}
+	if revision != nil {
+		if err := s.snapshotRevisionErrorLocked(*revision); err != nil {
+			return nil, "", 0, err
+		}
+	}
 	identity := indexIdentity(scan.DomainID, scan.IndexName)
 	meta, ok := s.indexMetadata[identity]
 	if !ok || meta.BuildState != IndexBuildStateReady {
@@ -103,6 +108,9 @@ func (s *LocalStore) scanNodePropertyOrdered(ctx context.Context, scan OrderedNo
 			return []NodeIndexEntry{}, "", 0, nil
 		}
 		return scanOrderedNodePropertyTree(ctx, order, scan, cursor, low, high, func(key string, entry nodePropertyIndexEntry) (NodeIndexEntry, bool) {
+			if s.nodeSecurityDeniedLocked(entry.NodeID) {
+				return NodeIndexEntry{}, false
+			}
 			return NodeIndexEntry{NodeID: entry.NodeID, Value: s.nodePropertyIndexEntryValue(entry, meta), Cursor: encodeIndexCursor(key)}, true
 		})
 	}
@@ -112,7 +120,7 @@ func (s *LocalStore) scanNodePropertyOrdered(ctx context.Context, scan OrderedNo
 	}
 	return scanOrderedNodePropertyTree(ctx, order, scan, cursor, low, high, func(key string, nodeID graph.NodeID) (NodeIndexEntry, bool) {
 		node, visible := nodeAtRevision(s.nodeHistory[nodeID], *revision)
-		if !visible || node.DomainID != scan.DomainID || !nodeHasAnyLabel(node, meta.Labels) {
+		if !visible || s.nodeSecurityDeniedLocked(nodeID) || node.DomainID != scan.DomainID || !nodeHasAnyLabel(node, meta.Labels) {
 			return NodeIndexEntry{}, false
 		}
 		value, exists := graph.Property(node, meta.Field.Name)
@@ -277,13 +285,22 @@ func (s *LocalStore) ScanEdgePropertyOrdered(ctx context.Context, scan OrderedEd
 		limit = len(keys)
 	}
 	out := make([]EdgeIndexEntry, 0, limit)
-	for _, key := range keys[:limit] {
+	lastExamined := -1
+	for index, key := range keys {
+		lastExamined = index
 		entry := entries[key]
+		edge, ok := s.edgeRecords[entry.EdgeID]
+		if !ok || s.edgeSecurityDeniedLocked(edge) {
+			continue
+		}
 		out = append(out, EdgeIndexEntry{EdgeID: entry.EdgeID, Value: s.edgePropertyIndexEntryValue(entry, meta), Cursor: encodeIndexCursor(key)})
+		if len(out) == limit {
+			break
+		}
 	}
 	next := ""
-	if limit < len(keys) && limit > 0 {
-		next = encodeIndexCursor(keys[limit-1])
+	if lastExamined >= 0 && lastExamined+1 < len(keys) {
+		next = encodeIndexCursor(keys[lastExamined])
 	}
 	return out, next, nil
 }
@@ -331,6 +348,10 @@ func (s *LocalStore) ScanAdjacency(ctx context.Context, scan AdjacencyScan) ([]g
 		}
 		key, id, _ := iterator.Next()
 		last = key
+		edge, ok := s.edgeRecords[id]
+		if !ok || s.edgeSecurityDeniedLocked(edge) {
+			continue
+		}
 		out = append(out, id)
 	}
 	if iterator.HasNext() {
@@ -362,6 +383,9 @@ func (s *LocalStore) ScanAdjacencyAt(ctx context.Context, scan AdjacencyScan, re
 	if err := s.ensureReady(); err != nil {
 		return nil, "", 0, err
 	}
+	if err := s.snapshotRevisionErrorLocked(revision); err != nil {
+		return nil, "", 0, err
+	}
 	identity := adjacencyOrderIdentity{DomainID: scan.DomainID, NodeID: scan.NodeID, Label: scan.Label, Direction: scan.Direction}
 	order := s.historyAdjacencyOrder[identity]
 	if order == nil {
@@ -379,7 +403,7 @@ func (s *LocalStore) ScanAdjacencyAt(ctx context.Context, scan AdjacencyScan, re
 		examined++
 		last = key
 		edge, ok := entityAtRevision(s.edgeHistory[id], revision, func(edge graph.Edge) graph.Edge { return edge })
-		if !ok || encodeAdjacencyKey(edge) != key || !edgeMatchesAdjacencyScan(edge, scan) {
+		if !ok || s.edgeSecurityDeniedLocked(edge) || encodeAdjacencyKey(edge) != key || !edgeMatchesAdjacencyScan(edge, scan) {
 			continue
 		}
 		out = append(out, id)
@@ -409,7 +433,7 @@ func (s *LocalStore) ScanLabel(ctx context.Context, scan LabelScan) ([]graph.Nod
 	if err := s.ensureReady(); err != nil {
 		return nil, "", err
 	}
-	return scanNodeIDSet(s.labelIndex[scan.DomainID][scan.Label], scan.Limit, scan.Cursor)
+	return scanNodeIDSet(s.labelIndex[scan.DomainID][scan.Label], scan.Limit, scan.Cursor, func(id graph.NodeID) bool { return !s.nodeSecurityDeniedLocked(id) })
 }
 
 func (s *LocalStore) ScanTag(ctx context.Context, scan TagScan) ([]graph.NodeID, string, error) {
@@ -421,13 +445,15 @@ func (s *LocalStore) ScanTag(ctx context.Context, scan TagScan) ([]graph.NodeID,
 	if err := s.ensureReady(); err != nil {
 		return nil, "", err
 	}
-	return scanNodeIDSet(s.tagIndex[scan.DomainID][scan.Tag], scan.Limit, scan.Cursor)
+	return scanNodeIDSet(s.tagIndex[scan.DomainID][scan.Tag], scan.Limit, scan.Cursor, func(id graph.NodeID) bool { return !s.nodeSecurityDeniedLocked(id) })
 }
 
-func scanNodeIDSet(idsMap map[graph.NodeID]struct{}, limit int, cursor string) ([]graph.NodeID, string, error) {
+func scanNodeIDSet(idsMap map[graph.NodeID]struct{}, limit int, cursor string, include func(graph.NodeID) bool) ([]graph.NodeID, string, error) {
 	ids := make([]graph.NodeID, 0, len(idsMap))
 	for id := range idsMap {
-		ids = append(ids, id)
+		if include == nil || include(id) {
+			ids = append(ids, id)
+		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
 	if cursor != "" {

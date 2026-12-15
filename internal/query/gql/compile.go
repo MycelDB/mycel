@@ -1,6 +1,9 @@
 package gql
 
 import (
+	"fmt"
+	"regexp"
+
 	gqlanalysis "github.com/myceldb/mycel/internal/query/gql/analysis"
 	gqlantlr "github.com/myceldb/mycel/internal/query/gql/antlr"
 	gqlast "github.com/myceldb/mycel/internal/query/gql/ast"
@@ -9,9 +12,13 @@ import (
 	planmodel "github.com/myceldb/mycel/internal/query/gql/planning/model"
 )
 
-// Parse parses a small Mycel GQL query into Mycel's AST. The initial slice
-// supports one node INSERT statement.
+var removedSemanticSimilar = regexp.MustCompile(`(?i)\bSEMANTIC_SIMILAR\b`)
+
+// Parse parses Mycel GQL into the transport-neutral AST.
 func Parse(query string) (ast.Query, error) {
+	if removedSemanticSimilar.MatchString(query) {
+		return ast.Query{}, fmt.Errorf("GQL_SYMBOL_REMOVED: SEMANTIC_SIMILAR was removed; use a structural SEARCH clause")
+	}
 	tree, err := gqlantlr.Parse(query)
 	if err != nil {
 		return ast.Query{}, err

@@ -222,6 +222,8 @@ func logicalStructuredPredicate(expression *clientv1.Expr) *querylogical.Predica
 		return logicalStructuredBooleanPredicate(querylogical.PredicateAndOp, value.And.GetExprs())
 	case *clientv1.Expr_Or:
 		return logicalStructuredBooleanPredicate(querylogical.PredicateOrOp, value.Or.GetExprs())
+	case *clientv1.Expr_Not:
+		return querylogical.NotPredicate(logicalStructuredPredicate(value.Not.GetExpr()))
 	case *clientv1.Expr_PropertyEquals:
 		left := querylogical.FieldValue(value.PropertyEquals.GetAlias(), value.PropertyEquals.GetName())
 		right := logicalProtoLiteral(value.PropertyEquals.GetValue())
@@ -241,16 +243,6 @@ func logicalStructuredPredicate(expression *clientv1.Expr) *querylogical.Predica
 	case *clientv1.Expr_Text:
 		field := querylogical.ParseFieldRef(value.Text.GetAlias(), value.Text.GetField())
 		return querylogical.LeafPredicate(logicalClassifiedLeaf(querylogical.Leaf{Kind: querylogical.LeafText, Field: &field, Query: value.Text.GetQuery()}))
-	case *clientv1.Expr_Semantic:
-		field := querylogical.ParseFieldRef(value.Semantic.GetAlias(), value.Semantic.GetField())
-		return querylogical.LeafPredicate(logicalClassifiedLeaf(querylogical.Leaf{
-			Kind:                querylogical.LeafSemantic,
-			Field:               &field,
-			Query:               value.Semantic.GetQuery(),
-			RuleRef:             value.Semantic.GetRuleRef(),
-			EmbeddingBindingKey: value.Semantic.GetEmbeddingBindingKey(),
-			Limit:               value.Semantic.GetLimit(),
-		}))
 	case *clientv1.Expr_LessThan:
 		left := logicalStructuredValue(value.LessThan.GetLeft())
 		right := logicalStructuredValue(value.LessThan.GetRight())

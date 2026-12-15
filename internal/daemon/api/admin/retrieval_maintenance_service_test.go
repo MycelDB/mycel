@@ -1,0 +1,361 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
+	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
+	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
+	graphmodel "github.com/myceldb/mycel/internal/graph/model"
+	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	indexservice "github.com/myceldb/mycel/internal/index/service"
+	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
+	spaceservice "github.com/myceldb/mycel/internal/space/service"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+type maintenanceTestIndexes struct{ operations []indexmodel.OperationIntent }
+
+func (f maintenanceTestIndexes) GetVersion(context.Context, indexservice.Scope, indexmodel.IndexVersionID, uint64) (indexmodel.Version, uint64, error) {
+	return indexmodel.Version{}, 0, indexservice.ErrNotFound
+}
+func (f maintenanceTestIndexes) ListVersions(context.Context, indexservice.Scope, indexmodel.IndexID, []indexmodel.VersionLifecycle, uint64) ([]indexmodel.Version, uint64, error) {
+	return nil, 1, nil
+}
+func (f maintenanceTestIndexes) GetOperation(_ context.Context, _ indexservice.Scope, id indexmodel.OperationID, _ uint64) (indexmodel.OperationIntent, uint64, error) {
+	for _, operation := range f.operations {
+		if operation.ID == id {
+			return operation, operation.LogicalRevision, nil
+		}
+	}
+	return indexmodel.OperationIntent{}, 0, indexservice.ErrNotFound
+}
+func (f maintenanceTestIndexes) ListOperations(context.Context, indexservice.Scope, []indexmodel.OperationState, uint64) ([]indexmodel.OperationIntent, uint64, error) {
+	return append([]indexmodel.OperationIntent(nil), f.operations...), 1, nil
+}
+
+type maintenanceTestStore struct{}
+
+func (maintenanceTestStore) Generations(context.Context) ([]indexmodel.Generation, error) {
+	return nil, nil
+}
+func (maintenanceTestStore) Deactivate(context.Context, indexmodel.IndexVersionID, indexmodel.IndexPartitionID) (indexmodel.IndexGenerationID, error) {
+	return "", nil
+}
+func (maintenanceTestStore) Retire(context.Context, indexmodel.IndexGenerationID) error { return nil }
+
+type maintenanceTestRevisions struct{ integrityErr error }
+
+func (maintenanceTestRevisions) IndexBuildCurrentRevision(context.Context, string, string) (uint64, error) {
+	return 7, nil
+}
+func (maintenanceTestRevisions) CompactEmbeddingVectors(context.Context, string, string) error {
+	return nil
+}
+func (f maintenanceTestRevisions) ValidateEmbeddingVectors(context.Context, string, string) error {
+	return f.integrityErr
+}
+
+type maintenanceTestWorker struct {
+	mu    sync.Mutex
+	calls int
+	wait  <-chan struct{}
+}
+
+func (f *maintenanceTestWorker) run(ctx context.Context) error {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	if f.wait == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.wait:
+		return nil
+	}
+}
+func (f *maintenanceTestWorker) RunScope(ctx context.Context, _ indexservice.Scope) error {
+	return f.run(ctx)
+}
+func (f *maintenanceTestWorker) RunDomain(ctx context.Context, _, _ string) error {
+	return f.run(ctx)
+}
+func (f *maintenanceTestWorker) RunEmbeddingDefinition(ctx context.Context, _, _, _ string) error {
+	return f.run(ctx)
+}
+func (f *maintenanceTestWorker) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type maintenanceTestObserver struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (o *maintenanceTestObserver) ObserveMaintenanceOperation(operation, outcome string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.events = append(o.events, operation+":"+outcome)
+}
+
+func (o *maintenanceTestObserver) snapshot() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.events...)
+}
+
+type maintenanceTestSpaces struct {
+	spaceservice.Manager
+	mu           sync.Mutex
+	capabilities []string
+}
+
+func (f *maintenanceTestSpaces) GetVisibleDomain(context.Context, string, string, string, string) (graphmodel.Domain, error) {
+	return graphmodel.Domain{}, nil
+}
+func (f *maintenanceTestSpaces) AuthorizeDomainCapability(_ context.Context, _, _, _, capability string) error {
+	f.mu.Lock()
+	f.capabilities = append(f.capabilities, capability)
+	f.mu.Unlock()
+	return nil
+}
+
+func newMaintenanceTestService(t *testing.T, indexes maintenanceTestIndexes, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
+	t.Helper()
+	return newMaintenanceTestServiceWithRevisions(t, indexes, maintenanceTestRevisions{}, indexWorker, schemaWorker, spaces, options...)
+}
+
+func newMaintenanceTestServiceWithRevisions(t *testing.T, indexes maintenanceTestIndexes, revisions maintenanceTestRevisions, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
+	t.Helper()
+	admission, err := maintenancescheduler.New(maintenancescheduler.Config{MaximumConcurrent: 2, MaximumPerDomain: 1, MaximumCPUUnits: 10, MaximumMemoryBytes: 16 << 20, MaximumIOBytes: 16 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewAdminRetrievalMaintenanceService(indexes, maintenanceTestStore{}, revisions, indexWorker, schemaWorker, admission, spaces, []byte("0123456789abcdef0123456789abcdef"), options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func maintenanceTestContext() context.Context {
+	return daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{PrincipalID: "principal-1", AuthSessionID: "auth-1"})
+}
+
+func maintenanceTestScope() *commonv1.ResourceScope {
+	return &commonv1.ResourceScope{SpaceId: "space-1", DomainId: "domain-1"}
+}
+
+func TestRetrievalMaintenanceValidationFailsClosedOnAuthoritativeVectorCorruption(t *testing.T) {
+	service := newMaintenanceTestServiceWithRevisions(t, maintenanceTestIndexes{}, maintenanceTestRevisions{integrityErr: errors.New("secret storage detail")}, &maintenanceTestWorker{}, &maintenanceTestWorker{}, &maintenanceTestSpaces{})
+	response, err := service.ValidateRetrievalMaintenance(maintenanceTestContext(), &adminv1.ValidateRetrievalMaintenanceRequest{Scope: maintenanceTestScope(), Target: &adminv1.RetrievalMaintenanceTarget{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetValid() || len(response.GetDiagnostics()) != 1 || response.GetDiagnostics()[0].GetCode() != "AUTHORITATIVE_VECTOR_INTEGRITY_FAILED" {
+		t.Fatalf("response=%+v", response)
+	}
+	if strings.Contains(response.GetDiagnostics()[0].GetMessage(), "secret") {
+		t.Fatal("integrity diagnostic exposed the underlying storage error")
+	}
+}
+
+func TestRetrievalMaintenanceReconciliationIsIdempotentAndUsesExactCapability(t *testing.T) {
+	indexWorker, schemaWorker := &maintenanceTestWorker{}, &maintenanceTestWorker{}
+	spaces := &maintenanceTestSpaces{}
+	observer := &maintenanceTestObserver{}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, indexWorker, schemaWorker, spaces, WithRetrievalMaintenanceObserver(observer))
+	req := &adminv1.StartRetrievalReconciliationRequest{Scope: maintenanceTestScope(), IdempotencyKey: "retry-safe-1"}
+	first, err := service.StartRetrievalReconciliation(maintenanceTestContext(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.StartRetrievalReconciliation(maintenanceTestContext(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.GetOperation().GetOperationId() == "" || first.GetOperation().GetOperationId() != second.GetOperation().GetOperationId() {
+		t.Fatalf("operation identities first=%q second=%q", first.GetOperation().GetOperationId(), second.GetOperation().GetOperationId())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (indexWorker.count() == 0 || schemaWorker.count() == 0) {
+		time.Sleep(time.Millisecond)
+	}
+	if indexWorker.count() != 1 || schemaWorker.count() != 1 {
+		t.Fatalf("worker calls index=%d schema=%d", indexWorker.count(), schemaWorker.count())
+	}
+	for time.Now().Before(deadline) && len(observer.snapshot()) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if events := observer.snapshot(); len(events) != 1 || events[0] != "reconcile:succeeded" {
+		t.Fatalf("observer events=%v", events)
+	}
+	spaces.mu.Lock()
+	defer spaces.mu.Unlock()
+	for _, capability := range spaces.capabilities {
+		if capability != "retrieval.maintenance.manage" {
+			t.Fatalf("capability=%q", capability)
+		}
+	}
+}
+
+func TestRetrievalMaintenanceListTokenIsOpaqueAndRequestBound(t *testing.T) {
+	now := time.Now().UTC()
+	operations := []indexmodel.OperationIntent{
+		{ID: "operation-1", Kind: indexmodel.OperationBuildVersion, State: indexmodel.OperationSucceeded, LogicalRevision: 1, CreateTime: now, UpdateTime: now},
+		{ID: "operation-2", Kind: indexmodel.OperationBuildVersion, State: indexmodel.OperationSucceeded, LogicalRevision: 2, CreateTime: now.Add(time.Second), UpdateTime: now.Add(time.Second)},
+	}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{operations: operations}, &maintenanceTestWorker{}, &maintenanceTestWorker{}, &maintenanceTestSpaces{})
+	response, err := service.ListRetrievalMaintenanceOperations(maintenanceTestContext(), &adminv1.ListRetrievalMaintenanceOperationsRequest{Scope: maintenanceTestScope(), PageSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.GetOperations()) != 1 || response.GetNextPageToken() == "" {
+		t.Fatalf("response=%+v", response)
+	}
+	if strings.Contains(response.GetNextPageToken(), "space-1") || strings.Contains(response.GetNextPageToken(), "operation") || strings.HasPrefix(response.GetNextPageToken(), "{") {
+		t.Fatalf("page token is not opaque: %q", response.GetNextPageToken())
+	}
+	_, err = service.ListRetrievalMaintenanceOperations(maintenanceTestContext(), &adminv1.ListRetrievalMaintenanceOperationsRequest{Scope: maintenanceTestScope(), PageSize: 1, PageToken: response.GetNextPageToken(), State: []commonv1.OperationState{commonv1.OperationState_OPERATION_STATE_FAILED}})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("cross-filter token code=%s err=%v", status.Code(err), err)
+	}
+}
+
+func TestRetrievalMaintenanceRestartFailsClosedForEveryExecutableKind(t *testing.T) {
+	cases := []struct {
+		name   string
+		kind   adminv1.RetrievalMaintenanceKind
+		target *adminv1.RetrievalMaintenanceTarget
+	}{
+		{"index rebuild", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_REBUILD, &adminv1.RetrievalMaintenanceTarget{IndexId: "index-1", IndexVersionId: "version-1"}},
+		{"index compaction", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_INDEX_COMPACTION, &adminv1.RetrievalMaintenanceTarget{IndexGenerationId: "generation-1"}},
+		{"vector compaction", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_VECTOR_COMPACTION, &adminv1.RetrievalMaintenanceTarget{}},
+		{"managed generation", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, &adminv1.RetrievalMaintenanceTarget{EmbeddingDefinitionVersionId: "definition-1"}},
+		{"embedding backfill", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_EMBEDDING_BACKFILL, &adminv1.RetrievalMaintenanceTarget{EmbeddingDefinitionVersionId: "definition-1"}},
+		{"reconciliation", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION, &adminv1.RetrievalMaintenanceTarget{}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			store, err := newRetrievalMaintenanceFileStateStore(filepath.Join(t.TempDir(), "operations.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Add(-time.Minute)
+			operationID := "restart-" + strings.ReplaceAll(testCase.name, " ", "-")
+			operation := &commonv1.LongRunningOperation{OperationId: operationID, OperationType: testCase.kind.String(), Scope: &commonv1.OperationScope{SpaceId: "space-1", DomainId: "domain-1"}, Target: maintenanceTargetToOperationTarget(testCase.target), State: commonv1.OperationState_OPERATION_STATE_RUNNING, Cancellable: true, CreateTime: timestamppb.New(now), UpdateTime: timestamppb.New(now)}
+			digest := retrievalMaintenanceOperationDigest("space-1", "domain-1", testCase.kind, testCase.target)
+			if err := store.Save(retrievalMaintenanceStateSnapshot{Operations: []retrievalMaintenanceStateRecord{{Operation: operation, Digest: digest, Kind: testCase.kind, Target: testCase.target, Sequence: 1}}}); err != nil {
+				t.Fatal(err)
+			}
+			service := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{}, &maintenanceTestWorker{}, &maintenanceTestSpaces{}, func(options *retrievalMaintenanceServiceOptions) { options.stateStore = store })
+			recovered, err := service.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operationID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recovered.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_FAILED || recovered.GetOperation().GetTerminalError().GetReason() != "DAEMON_RESTARTED" || recovered.GetOperation().GetCancellable() {
+				t.Fatalf("recovered operation=%+v", recovered.GetOperation())
+			}
+		})
+	}
+}
+
+func TestRetrievalMaintenanceRestartRetainsFailureAndRetryOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control", "retrieval-maintenance-operations.json")
+	store, err := newRetrievalMaintenanceFileStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Minute)
+	operation := &commonv1.LongRunningOperation{
+		OperationId:   "operation-restart-1",
+		OperationType: adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION.String(),
+		Scope:         &commonv1.OperationScope{SpaceId: "space-1", DomainId: "domain-1"},
+		Target:        &commonv1.OperationTarget{ResourceType: "embedding_definition", ResourceId: "definition-1", VersionId: "definition-1"},
+		State:         commonv1.OperationState_OPERATION_STATE_RUNNING,
+		Cancellable:   true,
+		CreateTime:    timestamppb.New(now),
+		UpdateTime:    timestamppb.New(now),
+	}
+	target := &adminv1.RetrievalMaintenanceTarget{EmbeddingDefinitionVersionId: "definition-1"}
+	digest := retrievalMaintenanceOperationDigest("space-1", "domain-1", adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, target)
+	if err := store.Save(retrievalMaintenanceStateSnapshot{Operations: []retrievalMaintenanceStateRecord{{Operation: operation, Digest: digest, Kind: adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, Target: target, Sequence: 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	option := func(options *retrievalMaintenanceServiceOptions) { options.stateStore = store }
+	worker := &maintenanceTestWorker{}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{}, worker, &maintenanceTestSpaces{}, option)
+	recovered, err := service.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_FAILED || recovered.GetOperation().GetTerminalError().GetReason() != "DAEMON_RESTARTED" || recovered.GetOperation().GetCancellable() {
+		t.Fatalf("recovered operation=%+v", recovered.GetOperation())
+	}
+	retried, err := service.RetryRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.RetryRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.GetOperation().GetOperationId() != operation.GetOperationId() {
+		t.Fatalf("retry operation id=%q", retried.GetOperation().GetOperationId())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		current, getErr := service.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		if current.GetOperation().GetState() == commonv1.OperationState_OPERATION_STATE_SUCCEEDED {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if worker.count() != 1 {
+		t.Fatalf("worker calls=%d", worker.count())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "idempotency") || strings.Contains(string(raw), "provider") {
+		t.Fatalf("state exposed unsafe request/provider material: %s", raw)
+	}
+	restarted := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{}, &maintenanceTestWorker{}, &maintenanceTestSpaces{}, option)
+	retained, err := restarted.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+	if err != nil || retained.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_SUCCEEDED {
+		t.Fatalf("retained operation=%+v err=%v", retained.GetOperation(), err)
+	}
+}
+
+func TestRetrievalMaintenanceCancelStopsNodeLocalWork(t *testing.T) {
+	block := make(chan struct{})
+	observer := &maintenanceTestObserver{}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{wait: block}, &maintenanceTestWorker{wait: block}, &maintenanceTestSpaces{}, WithRetrievalMaintenanceObserver(observer))
+	started, err := service.StartRetrievalReconciliation(maintenanceTestContext(), &adminv1.StartRetrievalReconciliationRequest{Scope: maintenanceTestScope(), IdempotencyKey: "cancel-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := service.CancelRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.CancelRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: started.GetOperation().GetOperationId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_CANCELLED {
+		t.Fatalf("state=%s", cancelled.GetOperation().GetState())
+	}
+	if events := observer.snapshot(); len(events) != 1 || events[0] != "reconcile:cancelled" {
+		t.Fatalf("observer events=%v", events)
+	}
+}

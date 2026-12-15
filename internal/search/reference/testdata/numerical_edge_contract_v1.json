@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "normalization_tolerance": 0.0001,
+  "normalization_cases": [
+    {"name": "exact_unit", "vector": [1, 0], "expected_valid": true},
+    {"name": "inside_positive_boundary", "vector": [1.00005, 0], "expected_valid": true},
+    {"name": "outside_positive_boundary", "vector": [1.0002, 0], "expected_valid": false},
+    {"name": "inside_negative_boundary", "vector": [0.99995, 0], "expected_valid": true},
+    {"name": "outside_negative_boundary", "vector": [0.9998, 0], "expected_valid": false}
+  ],
+  "invalid_vectors": [
+    {"name": "nan", "values": ["NaN"], "metric": "inner_product", "reason": "VECTOR_VALUE_NON_FINITE"},
+    {"name": "positive_infinity", "values": ["+Inf"], "metric": "inner_product", "reason": "VECTOR_VALUE_NON_FINITE"},
+    {"name": "negative_infinity", "values": ["-Inf"], "metric": "inner_product", "reason": "VECTOR_VALUE_NON_FINITE"},
+    {"name": "float32_overflow", "values": ["3.402823669209385e+38"], "metric": "inner_product", "reason": "VECTOR_VALUE_NON_FINITE"},
+    {"name": "zero_cosine", "values": ["0", "-0"], "metric": "cosine", "reason": "VECTOR_NORMALIZATION_INVALID"},
+    {"name": "dimension_zero", "values": [], "metric": "inner_product", "reason": "VECTOR_DIMENSION_INVALID"},
+    {"name": "dimension_above_hard_limit", "generator": {"kind": "constant", "dimension": 8193, "value": 1}, "metric": "inner_product", "reason": "VECTOR_DIMENSION_INVALID"}
+  ],
+  "generated_score_cases": [
+    {
+      "name": "maximum_dimension_inner_product",
+      "dimension": 8192,
+      "query": {"kind": "constant", "value": 1},
+      "candidate": {"kind": "constant", "value": 1},
+      "metric": "inner_product",
+      "expected_score": 8192,
+      "threshold": 8192,
+      "expected_threshold_match": true
+    },
+    {
+      "name": "ascending_dimension_cancellation",
+      "dimension": 3,
+      "query": {"kind": "literal", "values": [10000000000, 1, -10000000000]},
+      "candidate": {"kind": "constant", "value": 1},
+      "metric": "inner_product",
+      "expected_score": 1,
+      "threshold": 1,
+      "expected_threshold_match": true
+    },
+    {
+      "name": "inclusive_negative_l2_threshold",
+      "dimension": 2,
+      "query": {"kind": "literal", "values": [1, 2]},
+      "candidate": {"kind": "literal", "values": [2, 4]},
+      "metric": "negative_squared_l2",
+      "expected_score": -5,
+      "threshold": -5,
+      "expected_threshold_match": true
+    }
+  ],
+  "tolerance_cases": [
+    {"metric": "inner_product", "dimension": 8192, "scale": 8192, "minimum_tolerance": 1e-12},
+    {"metric": "negative_squared_l2", "dimension": 8192, "scale": 8192, "minimum_tolerance": 1e-12},
+    {"metric": "cosine", "dimension": 8192, "scale": 1, "minimum_tolerance": 1e-12}
+  ]
+}

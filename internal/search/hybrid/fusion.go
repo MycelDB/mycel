@@ -77,6 +77,85 @@ type ResultSource struct {
 	NormalizedScore float64
 }
 
+// NamedCandidate and NamedResult generalize weighted reciprocal-rank fusion to
+// arbitrary immutable Search Profile path identifiers.
+type NamedCandidate struct {
+	EntityKey string
+	PathID    string
+	RawScore  float64
+	Rank      uint32
+	Payload   any
+}
+
+type NamedContribution struct {
+	PathID       string
+	RawScore     float64
+	OriginalRank uint32
+	Contribution float64
+	Payload      any
+}
+
+type NamedResult struct {
+	EntityKey     string
+	Score         float64
+	Contributions []NamedContribution
+}
+
+func FuseNamed(candidates []NamedCandidate, weights map[string]float64, rankConstant uint32) ([]NamedResult, error) {
+	if rankConstant == 0 {
+		rankConstant = uint32(DefaultRankConstant)
+	}
+	if len(weights) == 0 {
+		return nil, fmt.Errorf("%w: at least one named path weight is required", ErrInvalidWeights)
+	}
+	total := 0.0
+	for pathID, weight := range weights {
+		if pathID == "" || weight < 0 {
+			return nil, fmt.Errorf("%w: named path weights must have non-empty identifiers and be non-negative", ErrInvalidWeights)
+		}
+		total += weight
+	}
+	if total <= 0 {
+		return nil, fmt.Errorf("%w: at least one named path weight must be positive", ErrInvalidWeights)
+	}
+	byEntity := map[string]map[string]NamedCandidate{}
+	for _, candidate := range candidates {
+		if candidate.EntityKey == "" || candidate.PathID == "" || candidate.Rank == 0 {
+			return nil, fmt.Errorf("%w: named candidates require entity, path, and rank", ErrInvalidCandidate)
+		}
+		if _, ok := weights[candidate.PathID]; !ok {
+			continue
+		}
+		paths := byEntity[candidate.EntityKey]
+		if paths == nil {
+			paths = map[string]NamedCandidate{}
+			byEntity[candidate.EntityKey] = paths
+		}
+		existing, ok := paths[candidate.PathID]
+		if !ok || candidate.RawScore > existing.RawScore || candidate.RawScore == existing.RawScore && candidate.Rank < existing.Rank {
+			paths[candidate.PathID] = candidate
+		}
+	}
+	results := make([]NamedResult, 0, len(byEntity))
+	for entityKey, paths := range byEntity {
+		result := NamedResult{EntityKey: entityKey}
+		for pathID, candidate := range paths {
+			contribution := (weights[pathID] / total) / (float64(rankConstant) + float64(candidate.Rank))
+			result.Score += contribution
+			result.Contributions = append(result.Contributions, NamedContribution{PathID: pathID, RawScore: candidate.RawScore, OriginalRank: candidate.Rank, Contribution: contribution, Payload: candidate.Payload})
+		}
+		sort.Slice(result.Contributions, func(i, j int) bool { return result.Contributions[i].PathID < result.Contributions[j].PathID })
+		results = append(results, result)
+	}
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Score != results[j].Score {
+			return results[i].Score > results[j].Score
+		}
+		return results[i].EntityKey < results[j].EntityKey
+	})
+	return results, nil
+}
+
 type SourceMask uint8
 
 const (

@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "pending_revision_span": 10000,
+    "lexical_catchup_documents": 10000,
+    "lexical_catchup_bytes": 67108864,
+    "pending_exact_vectors": 50000,
+    "full_fallback_vectors": 100000,
+    "fallback_memory_bytes": 134217728,
+    "wait_timeout_milliseconds": 2000,
+    "interactive_snapshot_retention_seconds": 120,
+    "interactive_snapshot_retention_max_seconds": 600,
+    "historical_read_retention_seconds": 900,
+    "historical_read_retention_max_seconds": 86400
+  },
+  "required_revision_evidence": [
+    "requested_revision",
+    "served_revision",
+    "visible_revision",
+    "authorization_revision",
+    "base_revision",
+    "searchable_revision",
+    "durable_revision",
+    "statistics_revision"
+  ],
+  "cases": [
+    {
+      "name": "index_only_never_waits",
+      "policy": "INDEX_ONLY",
+      "path": "vector",
+      "pending_revision_span": 10001,
+      "pending_items": 50001,
+      "authoritative_bytes": 134217729,
+      "wait_milliseconds": 0,
+      "expected_action": "SERVE_INDEX_ONLY",
+      "expected_reason": ""
+    },
+    {
+      "name": "wait_for_index_catches_up_before_timeout",
+      "policy": "WAIT_FOR_INDEX",
+      "path": "lexical",
+      "pending_revision_span": 9999,
+      "pending_items": 9999,
+      "authoritative_bytes": 67108863,
+      "wait_milliseconds": 1999,
+      "expected_action": "WAIT_FOR_COVERAGE",
+      "expected_reason": ""
+    },
+    {
+      "name": "wait_for_index_timeout_never_falls_back",
+      "policy": "WAIT_FOR_INDEX",
+      "path": "vector",
+      "pending_revision_span": 1,
+      "pending_items": 1,
+      "authoritative_bytes": 4,
+      "wait_milliseconds": 2001,
+      "expected_action": "FAIL",
+      "expected_reason": "INDEX_WAIT_TIMEOUT"
+    },
+    {
+      "name": "snapshot_complete_pending_exact_boundary",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 10000,
+      "pending_items": 50000,
+      "authoritative_bytes": 134217728,
+      "wait_milliseconds": 0,
+      "expected_action": "PENDING_EXACT_SCAN",
+      "expected_reason": ""
+    },
+    {
+      "name": "snapshot_complete_pending_exact_limit_without_full_fallback",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 10001,
+      "pending_items": 50001,
+      "authoritative_bytes": 134217728,
+      "disable_full_fallback": true,
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "PENDING_EXACT_VECTOR_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "snapshot_complete_full_fallback_boundary",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 10001,
+      "pending_items": 100000,
+      "authoritative_bytes": 134217728,
+      "wait_milliseconds": 0,
+      "expected_action": "FULL_EXACT_FALLBACK",
+      "expected_reason": ""
+    },
+    {
+      "name": "snapshot_complete_vector_population_exhausted",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 10001,
+      "pending_items": 100001,
+      "authoritative_bytes": 134217728,
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "VECTOR_FULL_FALLBACK_POPULATION_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "snapshot_complete_vector_memory_exhausted",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 10001,
+      "pending_items": 50001,
+      "authoritative_bytes": 134217729,
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "VECTOR_FULL_FALLBACK_MEMORY_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "snapshot_complete_lexical_document_exhausted",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "lexical",
+      "pending_revision_span": 10000,
+      "pending_items": 10001,
+      "authoritative_bytes": 67108864,
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "LEXICAL_CATCHUP_DOCUMENT_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "snapshot_complete_lexical_byte_exhausted",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "lexical",
+      "pending_revision_span": 10000,
+      "pending_items": 10000,
+      "authoritative_bytes": 67108865,
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "LEXICAL_CATCHUP_BYTE_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "missing_embedding_is_not_index_lag",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 0,
+      "pending_items": 0,
+      "authoritative_bytes": 0,
+      "missing_embeddings": 7,
+      "wait_milliseconds": 0,
+      "expected_action": "SERVE_WITH_MISSING_EMBEDDINGS",
+      "expected_reason": ""
+    },
+    {
+      "name": "mixed_acl_authorized_first_population_exhausted",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 0,
+      "pending_items": 100001,
+      "authoritative_bytes": 134217728,
+      "security_population": "MIXED_ACL",
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "AUTHORIZED_FALLBACK_POPULATION_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "mixed_acl_authorized_first_memory_exhausted",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "vector",
+      "pending_revision_span": 0,
+      "pending_items": 100000,
+      "authoritative_bytes": 134217729,
+      "security_population": "MIXED_ACL",
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "AUTHORIZED_FALLBACK_MEMORY_LIMIT_EXCEEDED"
+    },
+    {
+      "name": "historical_snapshot_expired",
+      "policy": "SNAPSHOT_COMPLETE",
+      "path": "hybrid",
+      "pending_revision_span": 0,
+      "pending_items": 0,
+      "authoritative_bytes": 0,
+      "snapshot_age_seconds": 901,
+      "wait_milliseconds": 0,
+      "expected_action": "FAIL",
+      "expected_reason": "SNAPSHOT_EXPIRED"
+    }
+  ]
+}

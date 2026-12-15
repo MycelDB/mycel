@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "phase": "7H",
+  "classification": "development_native_arm64_source_qualification",
+  "qualification_status": "source_qualified_exit_approval_pending",
+  "production_performance_claim": false,
+  "source_revisions": {
+    "mycel-api": "8306c76b6a993c724433fa0db4c36553d09b3fda",
+    "mycel": "f798a40a55f229f7aff385429e5456093f16b226",
+    "mycel-go-sdk": "26958fd93a473e55e61e1b9ad8fa154f1fc0a3a1",
+    "mycel-rust-sdk": "9df863f351afe27c3991d38a7cd9c6ce7fff408b",
+    "mycel-console": "c027be003f637cdce25f4663b9da42001595a871",
+    "mycel-lab": "5c86decc16f098478fbb9ac596ab6458a356b080"
+  },
+  "source_trees_clean": true,
+  "environment": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "cpu": "Apple M4 Max",
+    "logical_benchmark_workers": 16,
+    "native_architecture": true
+  },
+  "benchmark_protocol": {
+    "command": "GOWORK=off go test ./internal/search/lexical/target ./internal/search/lexical/ranking -run '^$' -bench 'Benchmark(BuildTargetSegment1000|OpenTargetSegment1000|ExactBM25_1000Documents|ExactBM25_1000Documents100Segments)$' -benchtime=5x -count=5",
+    "documents": 1000,
+    "ranking_result_count": 1000,
+    "many_small_segment_count": 100,
+    "iterations_per_sample": 5,
+    "samples": 5,
+    "benchmark_log_sha256": "9ecd8556981d94f13a354cfdd4a6ad36316f909bf223cfeefedf23c3c17dc047",
+    "percentile_method": "nearest_rank_over_five_go_benchmark_samples"
+  },
+  "benchmarks": [
+    {
+      "name": "BenchmarkBuildTargetSegment1000",
+      "median_nanoseconds_per_operation": 5984275,
+      "p95_nanoseconds_per_operation": 6709533,
+      "median_bytes_per_operation": 10636596,
+      "median_allocations_per_operation": 68673,
+      "samples_nanoseconds": [6709533, 6344442, 5984275, 5778092, 5851783]
+    },
+    {
+      "name": "BenchmarkOpenTargetSegment1000",
+      "median_nanoseconds_per_operation": 3916575,
+      "p95_nanoseconds_per_operation": 4032833,
+      "median_bytes_per_operation": 6749142,
+      "median_allocations_per_operation": 81447,
+      "samples_nanoseconds": [4032833, 4025075, 3872142, 3916575, 3898950]
+    },
+    {
+      "name": "BenchmarkExactBM25_1000Documents",
+      "median_nanoseconds_per_operation": 53187667,
+      "p95_nanoseconds_per_operation": 54200592,
+      "median_bytes_per_operation": 1154344,
+      "median_allocations_per_operation": 11049,
+      "samples_nanoseconds": [53257233, 54200592, 52281525, 53087083, 53187667]
+    },
+    {
+      "name": "BenchmarkExactBM25_1000Documents100Segments",
+      "median_nanoseconds_per_operation": 55814658,
+      "p95_nanoseconds_per_operation": 56225967,
+      "median_bytes_per_operation": 1154344,
+      "median_allocations_per_operation": 11049,
+      "samples_nanoseconds": [55534350, 56147208, 55725958, 56225967, 55814658]
+    }
+  ],
+  "permanent_fixtures": {
+    "lexical_target_contract_sha256": "95212cf7319b1866d48a377ec2b0146111b29ab4fac41e2e83ff72627e660132",
+    "lexical_phase7e7g_contract_sha256": "7ff13022913c3ca51706c0cc76bc59c1f1be2984a67e46fcc176df00b3836213"
+  },
+  "lab_evidence": [
+    {
+      "scenario_id": "SR-LEXICAL-EXACT-RANKING-001",
+      "status": "passed",
+      "completed_checks": 7,
+      "report_sha256": "2f21c044a06bfd8ed6a9d2f4904e02e9d4b163ce5164790c9a20c06d7fdf5476",
+      "redaction_scan_sha256": "e0e85d767e13b6272cd59ff352f6d72c501ca90986c30fdced2558569d4bb524"
+    },
+    {
+      "scenario_id": "SR-LEXICAL-GENERATION-RECOVERY-001",
+      "status": "passed",
+      "completed_checks": 7,
+      "report_sha256": "ab2d23d3ae0cf375d8560a032ae3a3036fb1498353a4e23f08b0af3fc0838aea",
+      "redaction_scan_sha256": "73319090e78101ace8959d55ff5fc1b4d1a2d646fbd508c37e6aec403907ca38"
+    },
+    {
+      "scenario_id": "SR-LEXICAL-SHADOW-QUALIFICATION-001",
+      "status": "passed",
+      "completed_checks": 11,
+      "report_sha256": "9b98b85b494ce7ba42896130c6d6fe0a8dc2256aab892b639a91bf9cb375beb7",
+      "redaction_scan_sha256": "bfd3113ca27a972dc8afa8b5cf8c690f3a7ed2e5abfcd89d107d72e5400e40b2"
+    },
+    {
+      "scenario_id": "SR-LEXICAL-TARGET-SEGMENT-001",
+      "status": "passed",
+      "completed_checks": 7,
+      "report_sha256": "04d957a577846f16d108a9f62906e8a6dc43b92571200950da2d839588dbc8f5",
+      "redaction_scan_sha256": "6f96aa25b884617afdedfd0977da065bdb0e11e64029c5e9bd840207b942fe78"
+    }
+  ],
+  "validation": {
+    "serial_make_test_passed": true,
+    "race_passed": true,
+    "go_vet_passed": true,
+    "docs_check_passed": true,
+    "codec_fuzz_passed": true,
+    "target_fuzz_passed": true,
+    "linux_386_compile_passed": true,
+    "linux_arm64_compile_passed": true,
+    "windows_amd64_compile_passed": true,
+    "clean_source_lab_reports_passed": true,
+    "redaction_passed": true
+  },
+  "limitations": [
+    "Development-native measurements are not Phase 13 release performance evidence.",
+    "The benchmark population is 1,000 logical documents and does not establish production scale latency.",
+    "RSS, cold-cache storage latency, merge amplification and multi-architecture runtime percentiles were not measured in this local run.",
+    "The target core remains non-serving and legacy lexical authority is unchanged."
+  ],
+  "decision": {
+    "phase_7_implementation_complete": true,
+    "phase_7_exit_approval_granted": false,
+    "phase_8_serving_cutover_authorized": false,
+    "legacy_lexical_serving_authority": true,
+    "ann_work_reopened": false
+  }
+}

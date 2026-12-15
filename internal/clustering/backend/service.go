@@ -41,6 +41,8 @@ type Service struct {
 	readinessProofSlots chan struct{}
 	forwardMu           sync.Mutex
 	forwardDiagnostics  ForwardClientDiagnostics
+	raftTransferMu      sync.Mutex
+	raftTransfers       map[string]*raftSnapshotTransfer
 }
 
 func NewService(identity model.NodeIdentity, state model.NodeState, registry *topology.Registry) *Service {

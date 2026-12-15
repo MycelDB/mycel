@@ -33,6 +33,9 @@ func (s *SchemaService) GetDomainSchema(ctx context.Context, req *clientv1.GetDo
 	if err != nil {
 		return nil, err
 	}
+	if err := s.schemas.EnsureLinearizableRead(ctx, domainID); err != nil {
+		return nil, mapSchemaError(err)
+	}
 	value, err := s.schemas.GetDomainSchema(ctx, domainID)
 	if err != nil {
 		return nil, mapSchemaError(err)
