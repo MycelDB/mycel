@@ -28,15 +28,13 @@ Use `--output json` for scripting.
 | [export](export.md) | Domain export through readable transactions. |
 | [graph](graph.md) | Graph node, edge, children, parent, and blob-node operations. |
 | [import](import.md) | Domain import through read-write transactions. |
-| [inference](inference.md) | Admin inference/model/vector/credential configuration. |
+| [inference](inference.md) | Inference package and catalog configuration. |
 | [metadata](metadata.md) | Metadata catalog queries. |
 | [node](node.md) | Alias for graph node operations. |
 | [principal](principal.md) | Principal identity, role, capability, and session management. |
 | [procedure](procedure.md) | Graph automation procedure lifecycle under `mycel automation procedure`. |
 | [query](query.md) | Query nodes or execute GQL. |
 | [schema](schema.md) | Domain schema get/put/delete/validate. |
-| [search](search.md) | General Search API commands, including lexical search. |
-| [semantic](semantic.md) | Semantic rule, search, and maintenance operations. |
 | [session](session.md) | Graph session and transaction helper commands. |
 | [space](space.md) | Space create/list/show/delete operations. |
 | [transaction](transaction.md) | Transaction helper commands. |

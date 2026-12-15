@@ -17,17 +17,6 @@ func TestInferenceCommandTreeUsesSingularResourceNouns(t *testing.T) {
 		{"inference", "model", "list"},
 		{"inference", "capability", "list"},
 		{"inference", "vector-store", "list"},
-		{"inference", "credential", "create"},
-		{"inference", "credential", "add"},
-		{"inference", "credential", "rotate"},
-		{"inference", "credential", "revoke"},
-		{"inference", "grant", "list"},
-		{"inference", "credential", "grant", "list"},
-		{"inference", "policy", "list"},
-		{"inference", "decision", "get"},
-		{"inference", "policy", "decision", "get"},
-		{"inference", "usage", "list"},
-		{"inference", "usage", "summarize"},
 	} {
 		if _, _, err := root.Find(path); err != nil {
 			t.Fatalf("command path %v not found: %v", path, err)
@@ -35,18 +24,22 @@ func TestInferenceCommandTreeUsesSingularResourceNouns(t *testing.T) {
 	}
 }
 
-func TestInferenceCredentialCommandsUseDirectSecretProvisioning(t *testing.T) {
+func TestRemovedSemanticCompatibilityCommandsAreUnavailable(t *testing.T) {
 	root := NewRootCommand(&app.App{}, false)
-	for _, path := range [][]string{{"inference", "credential", "create"}, {"inference", "credential", "rotate"}} {
-		cmd, _, err := root.Find(path)
-		if err != nil {
-			t.Fatalf("command path %v not found: %v", path, err)
-		}
-		if cmd.Flags().Lookup("secret-stdin") == nil || cmd.Flags().Lookup("secret-value") == nil {
-			t.Fatalf("command path %v missing direct secret flags", path)
-		}
-		if cmd.Flags().Lookup("external-ref") != nil || cmd.Flags().Lookup("api-key-env") != nil {
-			t.Fatalf("command path %v exposes removed external/environment provisioning flags", path)
+	for _, path := range [][]string{
+		{"search"},
+		{"semantic"},
+		{"admin", "lexical-cutover"},
+		{"inference", "credential"},
+		{"inference", "grant"},
+		{"inference", "profile"},
+		{"inference", "policy"},
+		{"inference", "decision"},
+		{"inference", "usage"},
+	} {
+		_, unresolved, err := root.Find(path)
+		if err == nil && len(unresolved) == 0 {
+			t.Fatalf("removed command path %v is still available", path)
 		}
 	}
 }

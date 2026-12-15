@@ -196,7 +196,7 @@ func (r *queryRetrievalReader) executeLexical(ctx context.Context, scope indexse
 	if err != nil {
 		return queryengine.RetrievalBatch{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse query lexical retrieval", "lexical query text is invalid", err)
 	}
-	expression, err := legacySourceExpression(source)
+	expression, err := lexicalSourceExpression(source)
 	if err != nil {
 		return queryengine.RetrievalBatch{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse query lexical retrieval", "lexical query expression is invalid", err)
 	}

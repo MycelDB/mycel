@@ -255,21 +255,6 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	adminv1.RegisterAdminInferenceCredentialServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceAuthorizationServiceServer(grpcServer, adminInference)
 	adminv1.RegisterAdminInferenceAttemptServiceServer(grpcServer, adminInference)
-	adminv1.RegisterAdminIntelligenceAccessProfileServiceServer(grpcServer, adminInference)
-	adminv1.RegisterAdminIntelligenceAccessCredentialServiceServer(grpcServer, adminInference)
-	adminv1.RegisterAdminIntelligenceAccessGrantServiceServer(grpcServer, adminInference)
-	adminv1.RegisterAdminIntelligenceAccessPolicyServiceServer(grpcServer, adminInference)
-	adminv1.RegisterAdminIntelligenceAccessUsageServiceServer(grpcServer, adminInference)
-	adminv1.RegisterAdminSemanticServiceServer(grpcServer, adminapi.NewAdminSemanticService(cfg.SemanticManager, cfg.SpaceManager, cfg.PrincipalManager))
-	if cfg.LexicalManager != nil {
-		adminv1.RegisterAdminLexicalMaintenanceServiceServer(grpcServer, adminapi.NewAdminLexicalMaintenanceService(cfg.LexicalManager, cfg.GraphManager, cfg.SpaceManager, cfg.PrincipalManager))
-	}
-	semanticBudgetCursorKey, err := cfg.TokenManager.DeriveKey("semantic-provider-budget-cursor-v1")
-	if err != nil {
-		return nil, fmt.Errorf("derive semantic provider budget cursor integrity key: %w", err)
-	}
-	adminv1.RegisterAdminSemanticMaintenanceServiceServer(grpcServer, adminapi.NewAdminSemanticMaintenanceService(cfg.SemanticManager, cfg.PrincipalManager, cfg.InferenceManager).WithCursorKey(semanticBudgetCursorKey))
-	adminv1.RegisterAdminSemanticMigrationServiceServer(grpcServer, adminapi.NewAdminSemanticMigrationService(cfg.SemanticManager, cfg.SpaceManager, cfg.PrincipalManager))
 	if cfg.SchemaManager != nil {
 		adminv1.RegisterAdminSchemaServiceServer(grpcServer, adminapi.NewAdminSchemaService(cfg.SchemaManager).WithAuthorizer(cfg.PrincipalManager).WithDomainResolver(cfg.SpaceManager))
 	}
@@ -415,13 +400,6 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		Mutations:          cfg.GraphManager,
 	})
 	queryAPI := clientapi.NewQueryService(cfg.SessionManager, cfg.SpaceManager).WithSchemaManager(cfg.SchemaManager).WithSemanticManager(cfg.SemanticManager).WithQueryEngine(queryEngine).WithGraphManager(cfg.GraphManager).WithIndexManager(cfg.IndexManager).WithSearchProfiles(retrievalAPI).WithClientRequestRouter(clientRouter)
-	searchAPI := clientapi.NewSearchService(cfg.LexicalManager, cfg.SpaceManager, cfg.GraphManager).WithHybridRRFRankConstant(cfg.SearchConfig.HybridRRFK).WithSemanticManager(cfg.SemanticManager).WithClientRequestRouter(clientRouter)
-	if cfg.RetrievalManager != nil && cfg.LexicalCutover != nil {
-		searchAPI.WithNativeLexicalCutover(cfg.RetrievalManager, cfg.LexicalCutover)
-	}
-	if provider, ok := cfg.GraphManager.(clientapi.GraphWriteRouteProvider); ok {
-		searchAPI.WithGraphWriteRouteProvider(provider)
-	}
 	spaceExportDir := ""
 	if strings.TrimSpace(cfg.DataDir) != "" {
 		spaceExportDir = filepath.Join(cfg.DataDir, "exports", "spaces")
@@ -436,7 +414,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.ClusteringManager != nil {
 		cfg.ClusteringManager.SetBackendClientRequestForwarder(clientapi.ForwardedClientHandler{
 			LocalNode: localNode, BlobForwardingClusterID: cfg.ClusteringManager.ClientForwardingClusterID,
-			Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Search: searchAPI, Metadata: metadataCatalogAPI,
+			Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Metadata: metadataCatalogAPI,
 		})
 	}
 	clientv1.RegisterSpaceServiceServer(grpcServer, clientapi.NewSpaceService(cfg.SpaceManager))
@@ -446,9 +424,6 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	clientv1.RegisterGraphServiceServer(grpcServer, graphAPI)
 	clientv1.RegisterBlobServiceServer(grpcServer, clientapi.NewBlobService(cfg.BlobManager, cfg.SpaceManager))
 	clientv1.RegisterQueryServiceServer(grpcServer, queryAPI)
-	if cfg.LexicalManager != nil {
-		clientv1.RegisterSearchServiceServer(grpcServer, searchAPI)
-	}
 	if cfg.SchemaManager != nil {
 		clientv1.RegisterSchemaServiceServer(grpcServer, clientapi.NewSchemaService(cfg.SchemaManager))
 	}
@@ -468,11 +443,6 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if retrievalAPI != nil {
 		clientv1.RegisterRetrievalServiceServer(grpcServer, retrievalAPI)
 	}
-	semanticCursorKey, deriveErr := cfg.TokenManager.DeriveKey("direct-semantic-cursor-v1")
-	if deriveErr != nil {
-		return nil, fmt.Errorf("derive semantic cursor integrity key: %w", deriveErr)
-	}
-	clientv1.RegisterSemanticServiceServer(grpcServer, clientapi.NewSemanticService(cfg.SemanticManager, cfg.SpaceManager, cfg.GraphManager, semanticCursorKey).WithLogger(cfg.Logger))
 	graphChangeAPI := clientapi.NewGraphChangeService(cfg.GraphChangeManager, cfg.SpaceManager)
 	if checker, ok := cfg.GraphManager.(clientapi.TransactionGraphWriteLeaderChecker); ok {
 		graphChangeAPI.WithGraphWriteLeaderChecker(checker)
@@ -531,10 +501,6 @@ func defaultQuiesceReadOnlyMethods() map[string]bool {
 		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName:                         true,
 		clientv1.QueryService_ExecuteQuery_FullMethodName:                                          true,
 		clientv1.QueryService_ExecuteGQL_FullMethodName:                                            true,
-		clientv1.SearchService_Search_FullMethodName:                                               true,
-		clientv1.SearchService_GetLexicalIndexStatus_FullMethodName:                                true,
-		clientv1.SemanticService_SemanticSearch_FullMethodName:                                     true,
-		clientv1.SemanticService_ListSemanticRules_FullMethodName:                                  true,
 		clientv1.MetadataCatalogService_ListTags_FullMethodName:                                    true,
 		clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:                           true,
 		clientv1.TransactionService_GetTransaction_FullMethodName:                                  true,

@@ -43,32 +43,8 @@
     {
       "from": "internal/daemon/api/admin",
       "fromZone": "daemon-api",
-      "to": "internal/search/lexical/analyzer",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
       "to": "internal/search/lexical/analyzer/catalog",
       "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
-      "to": "internal/search/lexical/index",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
-      "to": "internal/search/lexical/service",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/admin",
-      "fromZone": "daemon-api",
-      "to": "internal/semantic/backfill",
-      "toZone": "semantic"
     },
     {
       "from": "internal/daemon/api/admin",
@@ -181,19 +157,7 @@
     {
       "from": "internal/daemon/api/client",
       "fromZone": "daemon-api",
-      "to": "internal/search/lexical/cutover",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/client",
-      "fromZone": "daemon-api",
       "to": "internal/search/lexical/execution",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/client",
-      "fromZone": "daemon-api",
-      "to": "internal/search/lexical/index",
       "toZone": "lexical"
     },
     {
@@ -207,18 +171,6 @@
       "fromZone": "daemon-api",
       "to": "internal/search/lexical/query",
       "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/client",
-      "fromZone": "daemon-api",
-      "to": "internal/search/lexical/service",
-      "toZone": "lexical"
-    },
-    {
-      "from": "internal/daemon/api/client",
-      "fromZone": "daemon-api",
-      "to": "internal/semantic/diagnostics",
-      "toZone": "semantic"
     },
     {
       "from": "internal/daemon/api/client",

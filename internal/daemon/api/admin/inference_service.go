@@ -123,11 +123,6 @@ type AdminInferenceService struct {
 	adminv1.UnimplementedAdminInferenceCredentialServiceServer
 	adminv1.UnimplementedAdminInferenceAuthorizationServiceServer
 	adminv1.UnimplementedAdminInferenceAttemptServiceServer
-	adminv1.UnimplementedAdminIntelligenceAccessProfileServiceServer
-	adminv1.UnimplementedAdminIntelligenceAccessCredentialServiceServer
-	adminv1.UnimplementedAdminIntelligenceAccessGrantServiceServer
-	adminv1.UnimplementedAdminIntelligenceAccessPolicyServiceServer
-	adminv1.UnimplementedAdminIntelligenceAccessUsageServiceServer
 	semantic             daemonsemantic.Manager
 	inference            daemoninference.Manager
 	embeddingTypeCatalog *catalogservice.Module

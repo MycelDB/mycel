@@ -264,7 +264,7 @@ func (s *RetrievalService) executeProfilePath(ctx context.Context, scope indexse
 			if err != nil {
 				return profilePathOutcome{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "parse profile lexical path", "lexical query is invalid", err)
 			}
-			expression, err = legacySourceExpression(source)
+			expression, err = lexicalSourceExpression(source)
 			if err != nil {
 				return profilePathOutcome{}, err
 			}
