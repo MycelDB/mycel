@@ -275,7 +275,7 @@ func Run(ctx context.Context) int {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: search profiles: %v\n", err)
 		return 1
 	}
-	retrievalStorage, err := initializeRetrievalStorage(cfg.DataDir, graphService)
+	retrievalStorage, err := initializeRetrievalStorage(cfg.DataDir, graphService, lexicalService)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "myceld initialization failed: retrieval storage: %v\n", err)
 		return 1

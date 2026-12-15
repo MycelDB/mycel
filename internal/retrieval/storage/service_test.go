@@ -34,11 +34,15 @@ func (i *mutableInspector) setRevision(revision uint64) {
 }
 
 type blockingExecutor struct {
-	started chan struct{}
+	started   chan struct{}
+	execution chan Execution
 }
 
 func (e *blockingExecutor) Supports(action Action) bool { return action == ActionRebuildDerived }
-func (e *blockingExecutor) Execute(ctx context.Context, _ Execution) error {
+func (e *blockingExecutor) Execute(ctx context.Context, execution Execution) error {
+	if e.execution != nil {
+		e.execution <- execution
+	}
 	close(e.started)
 	<-ctx.Done()
 	return ctx.Err()
@@ -112,7 +116,7 @@ func TestUnsupportedMutationPlanIsNotApplicable(t *testing.T) {
 }
 
 func TestCancellableOperationPublishesMonotonicState(t *testing.T) {
-	executor := &blockingExecutor{started: make(chan struct{})}
+	executor := &blockingExecutor{started: make(chan struct{}), execution: make(chan Execution, 1)}
 	service, inspector, scope := newStorageTestService(t, executor)
 	plan, err := service.Plan(context.Background(), scope, ActionRebuildDerived, inspector.inspection.InventoryDigest, nil)
 	if err != nil {
@@ -121,6 +125,14 @@ func TestCancellableOperationPublishesMonotonicState(t *testing.T) {
 	operation, err := service.Apply(context.Background(), ApplyInput{PrincipalID: "principal", Scope: scope, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, ConfirmationToken: plan.ConfirmationToken, IdempotencyKey: "request-1"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case execution := <-executor.execution:
+		if len(execution.SelectedItems) != 1 || execution.SelectedItems[0].ItemID != "derived" {
+			t.Fatalf("executor selected items = %+v", execution.SelectedItems)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("executor did not receive selected inventory")
 	}
 	select {
 	case <-executor.started:

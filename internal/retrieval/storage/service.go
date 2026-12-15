@@ -55,6 +55,7 @@ type Execution struct {
 	Scope           Scope
 	Action          Action
 	SelectedItemIDs []string
+	SelectedItems   []InventoryItem
 	BaseRevision    uint64
 }
 
@@ -261,6 +262,10 @@ func (s *Service) Apply(ctx context.Context, input ApplyInput) (Operation, error
 	if inspection.InventoryDigest != plan.InventoryDigest || inspection.Revision != plan.BaseRevision {
 		return Operation{}, &ServiceError{Reason: ReasonStoragePlanStale, PlanID: plan.PlanID, ExpectedInventoryDigest: plan.InventoryDigest, ObservedInventoryDigest: inspection.InventoryDigest, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "retrieval storage inventory changed before apply"}
 	}
+	selectedItems, err := inventoryItemsByID(inspection.Items, plan.SelectedItemIDs)
+	if err != nil {
+		return Operation{}, &ServiceError{Reason: ReasonStoragePlanStale, PlanID: plan.PlanID, ExpectedInventoryDigest: plan.InventoryDigest, ObservedInventoryDigest: inspection.InventoryDigest, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "retrieval storage plan items changed before apply"}
+	}
 	if plan.Requirements.ExternalDataAcknowledgment && !input.AcknowledgeExternalDataCannotRegenerate {
 		return Operation{}, &ServiceError{Reason: ReasonStorageConfirmationRequired, PlanID: plan.PlanID, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "external data regeneration consequence was not acknowledged"}
 	}
@@ -321,7 +326,7 @@ func (s *Service) Apply(ctx context.Context, input ApplyInput) (Operation, error
 		s.mu.Lock()
 		record.cancel = cancel
 		s.mu.Unlock()
-		go s.execute(runCtx, operationID, Execution{OperationID: operationID, Scope: plan.Scope, Action: plan.Action, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...), BaseRevision: plan.BaseRevision})
+		go s.execute(runCtx, operationID, Execution{OperationID: operationID, Scope: plan.Scope, Action: plan.Action, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...), SelectedItems: cloneInventoryItems(selectedItems), BaseRevision: plan.BaseRevision})
 	}
 	return cloneOperation(operation), nil
 }
@@ -516,6 +521,22 @@ func itemIDs(items []InventoryItem) []string {
 	return out
 }
 
+func inventoryItemsByID(items []InventoryItem, selected []string) ([]InventoryItem, error) {
+	byID := make(map[string]InventoryItem, len(items))
+	for _, item := range items {
+		byID[item.ItemID] = item
+	}
+	out := make([]InventoryItem, 0, len(selected))
+	for _, itemID := range selected {
+		item, ok := byID[itemID]
+		if !ok {
+			return nil, ErrInspect
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 func digestPlan(plan Plan) ([32]byte, error) {
 	value := struct {
 		Version         uint32        `json:"version"`
@@ -612,4 +633,12 @@ func clonePlan(plan Plan) Plan {
 func cloneOperation(operation Operation) Operation {
 	operation.SelectedItemIDs = append([]string(nil), operation.SelectedItemIDs...)
 	return operation
+}
+
+func cloneInventoryItems(items []InventoryItem) []InventoryItem {
+	out := append([]InventoryItem(nil), items...)
+	for index := range out {
+		out[index].Diagnostics = append([]Diagnostic(nil), out[index].Diagnostics...)
+	}
+	return out
 }
