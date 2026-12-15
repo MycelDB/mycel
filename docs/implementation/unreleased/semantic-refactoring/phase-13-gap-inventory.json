@@ -1,0 +1,92 @@
+{
+  "contract": "semantic-refactoring-phase-13-gap-inventory-v1",
+  "capturedAgainst": {
+    "branch": "refactor_retrieval_phase13",
+    "phase12ExitReview": "phase-12-exit-review.md",
+    "phase13Plan": "phase-13-distributed-hardening-release-evidence-implementation-plan.md"
+  },
+  "closed": [
+    {
+      "id": "release-evidence-contract",
+      "status": "implemented",
+      "evidence": "mycel-lab release-evidence v1 schema, semantic validator, file hash verification and CLI"
+    },
+    {
+      "id": "bounded-metric-registry",
+      "status": "implemented-partial-instrumentation",
+      "evidence": "phase-13-metric-registry.json plus readiness and bounded gRPC outcome/duration instruments"
+    },
+    {
+      "id": "console-deterministic-browser",
+      "status": "implemented",
+      "evidence": "Playwright deterministic project with explicit loopback sanitized fixture transport"
+    },
+    {
+      "id": "lab-initial-source-qualification",
+      "status": "implemented",
+      "evidence": "SR-PHASE13-EVIDENCE-CONTRACT-001, SR-PHASE13-METRICS-001 and SR-PHASE13-CONSOLE-DETERMINISTIC-001"
+    }
+  ],
+  "open": [
+    {
+      "id": "subsystem-metric-adapters",
+      "status": "open",
+      "required": ["revision and security lag", "retrieval coverage and budgets", "maintenance terminals", "managed generation", "inference attempts", "provider outcomes"],
+      "boundary": "adapters must remain bounded and must not run in deterministic Raft apply"
+    },
+    {
+      "id": "maintenance-failover-integrity",
+      "status": "open",
+      "required": ["restart terminalization matrices", "leader-change ownership fencing", "authoritative-vector integrity validation", "derived generation quarantine and rebuild evidence"],
+      "boundary": "authoritative state must not be silently repaired or deleted"
+    },
+    {
+      "id": "backup-manifest-hardening",
+      "status": "open",
+      "required": ["authoritative vector pool identity", "embedding-set publication evidence", "rebuildable generation provenance", "restore fence validation"],
+      "boundary": "no destructive restore, retained-volume mutation or reset is authorized"
+    },
+    {
+      "id": "reference-and-workload-schemas",
+      "status": "open",
+      "required": ["exact vector reference equivalence", "lexical reference equivalence", "hybrid weighted-RRF equivalence", "graph-assisted equivalence", "mixed workload report schema"],
+      "boundary": "existing historical semantic reports cannot be relabeled as replacement evidence"
+    },
+    {
+      "id": "sdk-interoperability",
+      "status": "open",
+      "required": ["Go to Rust continuation compatibility", "Rust to Go continuation compatibility", "structured error parity", "maintenance and storage evidence parity"],
+      "boundary": "SDKs must not synthesize daemon evidence"
+    },
+    {
+      "id": "console-live-contract",
+      "status": "open-approval-bound",
+      "required": ["real Rust/Tauri mappings", "exact-revision disposable daemon", "optional disposable three-node cluster", "restart and failover browser flows"],
+      "boundary": "deterministic fixture evidence does not qualify live mappings"
+    },
+    {
+      "id": "distributed-reliability-execution",
+      "status": "open-approval-bound",
+      "required": ["three-node leader loss", "follower restart", "quorum loss and recovery", "rebuild and cancellation", "backup and restore"],
+      "boundary": "Compose, k3d and retained-volume mutation require separate approval and --confirm-destructive"
+    },
+    {
+      "id": "dedicated-performance-execution",
+      "status": "open-approval-bound",
+      "required": ["isolated amd64 AVX2 profile", "isolated arm64 NEON profile", "cluster performance profile", "five repetitions", "120-second warmup", "600-second measurement", "concurrency 1/8/32"],
+      "boundary": "correctness CI cannot establish latency, throughput or capacity claims"
+    },
+    {
+      "id": "ann-production-selection",
+      "status": "closed-not-selected",
+      "required": [],
+      "boundary": "HNSW, Vamana, IVF-Flat and IVF-PQ remain closed under the Phase 6 decision"
+    },
+    {
+      "id": "coordinated-v027-release-line",
+      "status": "deferred",
+      "required": ["separate coordinated review", "exact release qualification", "API to daemon to SDKs to Console to Lab order"],
+      "boundary": "packages and compatibility metadata remain on v0.26"
+    }
+  ]
+}

@@ -93,7 +93,10 @@ The bounded metric contract is frozen in
 release-evidence schema and semantic validator are owned by Mycel Lab under
 `tests/reliability/release-evidence/v1.schema.json` and
 `internal/reliability/releaseevidence`; schema validation alone does not approve
-any destructive run, dedicated-host performance claim or publication.
+any destructive run, dedicated-host performance claim or publication. The
+versioned implementation and qualification gap record is
+[`phase-13-gap-inventory.json`](phase-13-gap-inventory.json); an item remains open
+until its owning tranche supplies fresh exact-revision evidence.
 
 ### Gate
 
