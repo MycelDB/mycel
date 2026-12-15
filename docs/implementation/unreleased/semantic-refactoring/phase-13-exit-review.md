@@ -243,3 +243,87 @@ claims stated in this review. Production performance, destructive recovery,
 live-cluster operability, Console live mappings, release publication and v0.27
 metadata remain deferred rather than inferred. Published history remains
 additive and must not be rebased or rewritten.
+
+## Approved follow-on Stage 1–3 qualification addendum
+
+After the original exit decision, separately approved correctness-only follow-on
+work qualified the previously deferred Console, distributed-recovery and
+storage-safety paths on newly created disposable infrastructure. This addendum
+records those results without converting them into performance, availability,
+RTO, packaged-GUI, production-operability or release-publication claims.
+
+### Qualified implementation sources
+
+| Repository | Revision | Tree |
+| --- | --- | --- |
+| `mycel-api` | `b0af6d385c86b356b7ab87f66a80bbf54777c7a0` | `a2b5794def4cfeaa0546fe82834ec59e78e367e9` |
+| `mycel` | `c2699c3370fbb50337e95e1a79def137f1c1511d` | `4a37e73bcecb42a9c3fc09eafe51069e6f26e5a1` |
+| `mycel-go-sdk` | `4fd0716adb98ec00b578b71a598bcfecbea02cfa` | `626aa33c9b109332e6b364fcf8d2d3e7eabc787f` |
+| `mycel-rust-sdk` | `5992ec56e483780502350e89acd9db3084f04209` | `bc2faceefc67282c3e4bb1e0735553a49874cf72` |
+| `mycel-console` | `acf3e7904a2852fa8e6476112aff37361f914793` | `28ea12fafedf38d07ca53cb13b46a802166d6c68` |
+| `mycel-lab` | `c99f869c4d84a74a3528fa7150adba5639e37adb` | `bdad961c432dbd8f37e51e04c82f20a664179d5a` |
+
+The daemon and Rust API pins both resolve to
+`b0af6d385c86b356b7ab87f66a80bbf54777c7a0`. Package and compatibility metadata
+remain on v0.26.
+
+### Follow-on results
+
+- Stage 1 qualified the production Tauri command mappings through `MockRuntime`
+  IPC against a real disposable daemon. The accepted manifest is
+  `/tmp/mycel-phase13-console-live-latest/20261215T165122Z/manifest.json`,
+  SHA-256 `0b02e0cfd826fa5ff0b12b31278942f359bb726c66d8ed29604d2a8dc45344a2`.
+- Stage 2 qualified disposable three-node voter crash, bounded quorum loss and
+  recovery, and same-Raft-ID PVC/snapshot rejoin. The accepted manifest is
+  `/tmp/mycel-phase13-distributed-reliability-latest/20261215T180017Z/manifest.json`,
+  SHA-256 `9b4df53ed1000fb163c08331184e292401ca64a4d7c29c1cf5096a8e4854543d`.
+- Stage 3 implemented exact target-bound repository-backup verification,
+  lease-owning quiescence, post-gate inventory/revision reinspection and
+  release-failure handling. The destructive repository backup/restore run
+  passed on disposable infrastructure at
+  `/tmp/mycel-phase13-stage3/system-backup-restore-v2/k3d-system-backup-restore-20261215-184827`.
+- Retained-volume migration passed from the official v0.25 image
+  `docker.io/myceldb/mycel@sha256:db7070b931e9e639c0cae44441e5846c5ddbadc2ca16fceef22b66f0fa9826da`
+  to the exact multi-platform candidate
+  `127.0.0.1:5111/myceld@sha256:aee2215d0631bcdcf763122e8c0a9011844d87d344060018fd5ef570465bf617`.
+  The accepted run is
+  `/tmp/mycel-phase13-stage3/graph-usage-upgrade-v5/k3d-graph-usage-upgrade-20261215-202927`;
+  `result.json` SHA-256 is
+  `988950b96897edf86bdf9a01d12a0ed0427bc8d7fe9ba3991f1afc29f04f10de`.
+- The candidate is bound to daemon revision
+  `c2699c3370fbb50337e95e1a79def137f1c1511d`, build-context digest
+  `c02eb949263f5f43ee7c505d8d8919068bc465cdbaa506e6051467c31c4c56b4`,
+  AMD64 manifest
+  `sha256:4c6fa516b3ea53f9c7ce07518c56cffe27e2123bf4efc2c315db8d06ee99df24`
+  and ARM64 manifest
+  `sha256:ce43c48e7a84858655ff51c46bafbc53df0e2267b970c3bc65eec2c4357e69f0`.
+- The latest validated hermetic bundle is `stage3-release-bundle-v4.yaml`,
+  SHA-256 `46b07af5ce679100689f2f829081a67f16f9fd959a46b0b030be630cc1e1dd3a`.
+  The retained-migration scenario used the same immutable candidate directly;
+  it is not promoted to release-candidate acceptance because that run did not
+  consume the bundle.
+- Direct live storage qualification passed validation apply, qualified lexical
+  derived rebuild, guaranteed post-plan stale rejection, and fail-closed
+  rejection of ambiguous archive and authoritative reset. The accepted
+  manifest is
+  `/tmp/mycel-phase13-storage-safety-live-v2/20261215T203151Z/manifest.json`,
+  SHA-256 `362989d940962385100c88b5f932c11f79fbb0cd64dff89da69f0d93731f9e82`.
+- The combined source-bound correctness manifest is
+  `/tmp/mycel-phase13-stage1-3-combined-latest/20261215T203349Z/manifest.json`,
+  SHA-256 `6a9641187e9ebb2b1b25f6a10f84cc0a827c3988dc97836c2055e39f190e3a90`.
+
+Hostname peer destinations now use gRPC `dns:///` targets so rolling Kubernetes
+replacements are re-resolved. Clustered startup exposes authenticated peer
+transport before consensus-backed migrations and bootstrap, while public and
+forwarded client ingress remains closed. The startup allowlist admits only
+Raft, membership and read-only peer inspection methods; forwarded client/blob
+writes and backup mutation methods remain unavailable until startup completes.
+
+The storage action boundary remains unchanged: validation and qualified lexical
+derived rebuild are supported; other derived kinds fail closed; ambiguous
+archive and authoritative embedding reset are non-applicable and were not
+executed. All follow-on destructive runs used newly created disposable roots,
+clusters and volumes, and cleanup verification found no retained
+infrastructure. Production performance, publication, v0.27 metadata, ANN
+advancement, existing retained data, ambiguous archive and authoritative reset
+remain deferred.
