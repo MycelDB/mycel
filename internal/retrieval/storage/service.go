@@ -51,20 +51,49 @@ type Executor interface {
 }
 
 type Execution struct {
-	OperationID     string
+	OperationID         string
+	PlanID              string
+	PlanDigest          [32]byte
+	InventoryDigest     [32]byte
+	Scope               Scope
+	Action              Action
+	SelectedItemIDs     []string
+	SelectedItems       []InventoryItem
+	BaseRevision        uint64
+	VerifiedBackupSetID string
+}
+
+type BackupVerification struct {
+	BackupSetID     string
+	PlanID          string
+	PlanDigest      [32]byte
+	InventoryDigest [32]byte
 	Scope           Scope
 	Action          Action
-	SelectedItemIDs []string
-	SelectedItems   []InventoryItem
 	BaseRevision    uint64
+	SelectedItemIDs []string
 }
 
 type BackupVerifier interface {
-	VerifyBackup(context.Context, Scope, string) error
+	VerifyBackup(context.Context, BackupVerification) error
+}
+
+type QuiescenceRequirement struct {
+	PlanID          string
+	PlanDigest      [32]byte
+	InventoryDigest [32]byte
+	Scope           Scope
+	Action          Action
+	BaseRevision    uint64
+	SelectedItemIDs []string
+}
+
+type QuiescenceLease interface {
+	Release(context.Context) error
 }
 
 type QuiescenceVerifier interface {
-	IsDomainQuiesced(context.Context, Scope) (bool, error)
+	AcquireDomainQuiescence(context.Context, QuiescenceRequirement) (QuiescenceLease, error)
 }
 
 type ServiceOptions struct {
@@ -269,25 +298,51 @@ func (s *Service) Apply(ctx context.Context, input ApplyInput) (Operation, error
 	if plan.Requirements.ExternalDataAcknowledgment && !input.AcknowledgeExternalDataCannotRegenerate {
 		return Operation{}, &ServiceError{Reason: ReasonStorageConfirmationRequired, PlanID: plan.PlanID, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "external data regeneration consequence was not acknowledged"}
 	}
+	verification := planVerification(plan)
 	if plan.Requirements.VerifiedBackup {
-		if strings.TrimSpace(input.VerifiedBackupSetID) == "" || s.backup == nil || s.backup.VerifyBackup(ctx, input.Scope, input.VerifiedBackupSetID) != nil {
-			return Operation{}, &ServiceError{Reason: ReasonStorageBackupRequired, PlanID: plan.PlanID, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "a verified backup is required before applying this storage action"}
+		verification.BackupSetID = strings.TrimSpace(input.VerifiedBackupSetID)
+		if verification.BackupSetID == "" || s.backup == nil || s.backup.VerifyBackup(ctx, verification) != nil {
+			return Operation{}, &ServiceError{Reason: ReasonStorageBackupRequired, PlanID: plan.PlanID, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "a verified backup bound to this plan and target is required before applying this storage action"}
 		}
+	}
+	var quiescenceLease QuiescenceLease
+	releaseQuiescence := func(operationErr error) error {
+		if quiescenceLease == nil {
+			return operationErr
+		}
+		releaseErr := quiescenceLease.Release(context.Background())
+		quiescenceLease = nil
+		return errors.Join(operationErr, releaseErr)
 	}
 	if plan.Requirements.DomainQuiescence {
 		if s.quiescence == nil {
 			return Operation{}, &ServiceError{Reason: ReasonStorageQuiescenceRequired, PlanID: plan.PlanID, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "domain quiescence is required before applying this storage action"}
 		}
-		quiesced, verifyErr := s.quiescence.IsDomainQuiesced(ctx, input.Scope)
-		if verifyErr != nil || !quiesced {
+		quiescenceLease, err = s.quiescence.AcquireDomainQuiescence(ctx, QuiescenceRequirement{PlanID: verification.PlanID, PlanDigest: verification.PlanDigest, InventoryDigest: verification.InventoryDigest, Scope: verification.Scope, Action: verification.Action, BaseRevision: verification.BaseRevision, SelectedItemIDs: append([]string(nil), verification.SelectedItemIDs...)})
+		if err != nil || quiescenceLease == nil {
+			if quiescenceLease != nil {
+				_ = quiescenceLease.Release(context.Background())
+				quiescenceLease = nil
+			}
 			return Operation{}, &ServiceError{Reason: ReasonStorageQuiescenceRequired, PlanID: plan.PlanID, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "domain quiescence is required before applying this storage action"}
 		}
+	}
+	inspection, err = s.inspector.Inspect(ctx, input.Scope)
+	if err != nil {
+		return Operation{}, releaseQuiescence(err)
+	}
+	if inspection.InventoryDigest != plan.InventoryDigest || inspection.Revision != plan.BaseRevision {
+		return Operation{}, releaseQuiescence(&ServiceError{Reason: ReasonStoragePlanStale, PlanID: plan.PlanID, ExpectedInventoryDigest: plan.InventoryDigest, ObservedInventoryDigest: inspection.InventoryDigest, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "retrieval storage inventory changed while applying safety gates"})
+	}
+	selectedItems, err = inventoryItemsByID(inspection.Items, plan.SelectedItemIDs)
+	if err != nil {
+		return Operation{}, releaseQuiescence(&ServiceError{Reason: ReasonStoragePlanStale, PlanID: plan.PlanID, ExpectedInventoryDigest: plan.InventoryDigest, ObservedInventoryDigest: inspection.InventoryDigest, ExpectedPlanDigest: plan.PlanDigest, Action: plan.Action, Requirements: plan.Requirements, Message: "retrieval storage plan items changed while applying safety gates"})
 	}
 
 	operationID := uuid.NewString()
 	state := OperationStateRunning
 	cancellable := plan.Action != ActionValidate
-	operation := Operation{OperationID: operationID, Action: plan.Action, Scope: plan.Scope, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...), State: state, TotalUnits: uint64(max(1, len(plan.SelectedItemIDs))), Stage: "applying", Cancellable: cancellable, LogicalRevision: plan.BaseRevision, EventSequence: 1, CreateTime: now, UpdateTime: now}
+	operation := Operation{OperationID: operationID, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, InventoryDigest: plan.InventoryDigest, VerifiedBackupSetID: verification.BackupSetID, Action: plan.Action, Scope: plan.Scope, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...), State: state, TotalUnits: uint64(max(1, len(plan.SelectedItemIDs))), Stage: "applying", Cancellable: cancellable, LogicalRevision: plan.BaseRevision, EventSequence: 1, CreateTime: now, UpdateTime: now}
 	if plan.Action == ActionValidate {
 		operation.State = OperationStateSucceeded
 		operation.CompletedUnits = operation.TotalUnits
@@ -305,7 +360,7 @@ func (s *Service) Apply(ctx context.Context, input ApplyInput) (Operation, error
 		}
 		out := cloneOperation(s.operations[previous.OperationID].operation)
 		s.mu.Unlock()
-		return out, nil
+		return out, releaseQuiescence(nil)
 	}
 	record := &operationRecord{operation: operation}
 	s.operations[operationID] = record
@@ -316,7 +371,7 @@ func (s *Service) Apply(ctx context.Context, input ApplyInput) (Operation, error
 		delete(s.idempotency, idempotencyKey)
 		s.plans[plan.PlanID] = plan
 		s.mu.Unlock()
-		return Operation{}, err
+		return Operation{}, releaseQuiescence(err)
 	}
 	s.signalLocked()
 	s.mu.Unlock()
@@ -326,13 +381,17 @@ func (s *Service) Apply(ctx context.Context, input ApplyInput) (Operation, error
 		s.mu.Lock()
 		record.cancel = cancel
 		s.mu.Unlock()
-		go s.execute(runCtx, operationID, Execution{OperationID: operationID, Scope: plan.Scope, Action: plan.Action, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...), SelectedItems: cloneInventoryItems(selectedItems), BaseRevision: plan.BaseRevision})
+		go s.execute(runCtx, operationID, Execution{OperationID: operationID, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, InventoryDigest: plan.InventoryDigest, Scope: plan.Scope, Action: plan.Action, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...), SelectedItems: cloneInventoryItems(selectedItems), BaseRevision: plan.BaseRevision, VerifiedBackupSetID: verification.BackupSetID}, quiescenceLease)
+		quiescenceLease = nil
 	}
 	return cloneOperation(operation), nil
 }
 
-func (s *Service) execute(ctx context.Context, operationID string, input Execution) {
+func (s *Service) execute(ctx context.Context, operationID string, input Execution, lease QuiescenceLease) {
 	err := s.executor.Execute(ctx, input)
+	if lease != nil {
+		err = errors.Join(err, lease.Release(context.Background()))
+	}
 	now := s.now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -487,6 +546,10 @@ func selectItems(items []InventoryItem, action Action, requested []string) ([]In
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ItemID < out[b].ItemID })
 	return out, nil
+}
+
+func planVerification(plan Plan) BackupVerification {
+	return BackupVerification{PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, InventoryDigest: plan.InventoryDigest, Scope: plan.Scope, Action: plan.Action, BaseRevision: plan.BaseRevision, SelectedItemIDs: append([]string(nil), plan.SelectedItemIDs...)}
 }
 
 func actionRequirements(action Action, items []InventoryItem, development bool) (Requirements, []Consequence) {

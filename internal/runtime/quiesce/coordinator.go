@@ -18,6 +18,9 @@ const (
 	// ModeLexicalCutover drains cluster work while the replicated lexical
 	// serving authority is qualified and atomically changed.
 	ModeLexicalCutover Mode = "lexical_cutover"
+	// ModeRetrievalStorage drains daemon work while a confirmed retrieval
+	// storage action executes against an exactly rebound plan and target.
+	ModeRetrievalStorage Mode = "retrieval_storage"
 )
 
 const (

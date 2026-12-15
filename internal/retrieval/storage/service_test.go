@@ -38,6 +38,65 @@ type blockingExecutor struct {
 	execution chan Execution
 }
 
+type recordingExecutor struct {
+	action    Action
+	execution chan Execution
+	err       error
+}
+
+func (e *recordingExecutor) Supports(action Action) bool { return action == e.action }
+func (e *recordingExecutor) Execute(_ context.Context, execution Execution) error {
+	if e.execution != nil {
+		e.execution <- execution
+	}
+	return e.err
+}
+
+type recordingBackupVerifier struct {
+	verification BackupVerification
+	calls        int
+	err          error
+}
+
+func (v *recordingBackupVerifier) VerifyBackup(_ context.Context, verification BackupVerification) error {
+	v.calls++
+	v.verification = verification
+	return v.err
+}
+
+type recordingQuiescenceLease struct {
+	released chan struct{}
+	err      error
+}
+
+func (l *recordingQuiescenceLease) Release(context.Context) error {
+	if l.released != nil {
+		select {
+		case <-l.released:
+		default:
+			close(l.released)
+		}
+	}
+	return l.err
+}
+
+type recordingQuiescenceVerifier struct {
+	requirement QuiescenceRequirement
+	calls       int
+	lease       QuiescenceLease
+	err         error
+	onAcquire   func()
+}
+
+func (v *recordingQuiescenceVerifier) AcquireDomainQuiescence(_ context.Context, requirement QuiescenceRequirement) (QuiescenceLease, error) {
+	v.calls++
+	v.requirement = requirement
+	if v.onAcquire != nil {
+		v.onAcquire()
+	}
+	return v.lease, v.err
+}
+
 func (e *blockingExecutor) Supports(action Action) bool { return action == ActionRebuildDerived }
 func (e *blockingExecutor) Execute(ctx context.Context, execution Execution) error {
 	if e.execution != nil {
@@ -112,6 +171,172 @@ func TestUnsupportedMutationPlanIsNotApplicable(t *testing.T) {
 	_, err = service.Apply(context.Background(), ApplyInput{PrincipalID: "principal", Scope: scope, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, ConfirmationToken: plan.ConfirmationToken, IdempotencyKey: "request-1"})
 	if reason(err) != ReasonStorageActionUnsupported {
 		t.Fatalf("expected unsupported action failure, got %v", err)
+	}
+}
+
+func TestDestructiveSafetyGatesRebindExactPlanAndHoldQuiescenceThroughExecution(t *testing.T) {
+	scope := Scope{SpaceID: "space", DomainID: "domain"}
+	digest := sha256.Sum256([]byte("authoritative-inventory"))
+	inspector := &mutableInspector{inspection: Inspection{Scope: scope, Revision: 19, InventoryDigest: digest, Items: []InventoryItem{{ItemID: "authoritative-vector", Scope: scope, Classification: ClassificationAuthoritative, Kind: ItemKindAuthoritativeVectorSegment, State: ItemStateHealthy}}}}
+	executor := &recordingExecutor{action: ActionResetAuthoritativeEmbeddings, execution: make(chan Execution, 1)}
+	backup := &recordingBackupVerifier{}
+	lease := &recordingQuiescenceLease{released: make(chan struct{})}
+	quiescence := &recordingQuiescenceVerifier{lease: lease}
+	service, err := NewService(ServiceOptions{Inspector: inspector, Executor: executor, BackupVerifier: backup, Quiescence: quiescence, PlanTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := service.Plan(context.Background(), scope, ActionResetAuthoritativeEmbeddings, digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := service.Apply(context.Background(), ApplyInput{PrincipalID: "principal", Scope: scope, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, ConfirmationToken: plan.ConfirmationToken, VerifiedBackupSetID: "backup-set-1", IdempotencyKey: "request-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.PlanID != plan.PlanID || operation.PlanDigest != plan.PlanDigest || operation.InventoryDigest != plan.InventoryDigest || operation.VerifiedBackupSetID != "backup-set-1" {
+		t.Fatalf("operation binding = %+v", operation)
+	}
+	select {
+	case execution := <-executor.execution:
+		if execution.PlanID != plan.PlanID || execution.PlanDigest != plan.PlanDigest || execution.InventoryDigest != plan.InventoryDigest || execution.Scope != scope || execution.BaseRevision != 19 || execution.VerifiedBackupSetID != "backup-set-1" || len(execution.SelectedItemIDs) != 1 || execution.SelectedItemIDs[0] != "authoritative-vector" {
+			t.Fatalf("execution binding = %+v", execution)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("destructive executor did not run")
+	}
+	if backup.calls != 1 || backup.verification.PlanID != plan.PlanID || backup.verification.PlanDigest != plan.PlanDigest || backup.verification.InventoryDigest != plan.InventoryDigest || backup.verification.Scope != scope || backup.verification.BaseRevision != 19 || backup.verification.BackupSetID != "backup-set-1" {
+		t.Fatalf("backup verification = %+v calls=%d", backup.verification, backup.calls)
+	}
+	if quiescence.calls != 1 || quiescence.requirement.PlanID != plan.PlanID || quiescence.requirement.PlanDigest != plan.PlanDigest || quiescence.requirement.InventoryDigest != plan.InventoryDigest || quiescence.requirement.Scope != scope || quiescence.requirement.BaseRevision != 19 {
+		t.Fatalf("quiescence requirement = %+v calls=%d", quiescence.requirement, quiescence.calls)
+	}
+	select {
+	case <-lease.released:
+	case <-time.After(time.Second):
+		t.Fatal("quiescence lease was not released after execution")
+	}
+}
+
+func TestDestructiveSafetyGatesFailClosedAndReinspectAfterQuiescence(t *testing.T) {
+	tests := []struct {
+		name        string
+		backupErr   error
+		quiesceErr  error
+		mutate      bool
+		wantReason  string
+		wantBackup  int
+		wantQuiesce int
+	}{
+		{name: "backup", backupErr: errors.New("injected backup failure"), wantReason: ReasonStorageBackupRequired, wantBackup: 1},
+		{name: "quiescence", quiesceErr: errors.New("injected quiescence failure"), wantReason: ReasonStorageQuiescenceRequired, wantBackup: 1, wantQuiesce: 1},
+		{name: "post-gate-reinspection", mutate: true, wantReason: ReasonStoragePlanStale, wantBackup: 1, wantQuiesce: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scope := Scope{SpaceID: "space", DomainID: "domain"}
+			digest := sha256.Sum256([]byte("authoritative-inventory"))
+			inspector := &mutableInspector{inspection: Inspection{Scope: scope, Revision: 19, InventoryDigest: digest, Items: []InventoryItem{{ItemID: "authoritative-vector", Scope: scope, Classification: ClassificationAuthoritative, Kind: ItemKindAuthoritativeVectorSegment, State: ItemStateHealthy}}}}
+			executor := &recordingExecutor{action: ActionResetAuthoritativeEmbeddings, execution: make(chan Execution, 1)}
+			backup := &recordingBackupVerifier{err: test.backupErr}
+			lease := &recordingQuiescenceLease{released: make(chan struct{})}
+			quiescence := &recordingQuiescenceVerifier{lease: lease, err: test.quiesceErr}
+			if test.mutate {
+				quiescence.onAcquire = func() { inspector.setRevision(20) }
+			}
+			service, err := NewService(ServiceOptions{Inspector: inspector, Executor: executor, BackupVerifier: backup, Quiescence: quiescence, PlanTTL: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := service.Plan(context.Background(), scope, ActionResetAuthoritativeEmbeddings, digest, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = service.Apply(context.Background(), ApplyInput{PrincipalID: "principal", Scope: scope, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, ConfirmationToken: plan.ConfirmationToken, VerifiedBackupSetID: "backup-set-1", IdempotencyKey: "request-1"})
+			if reason(err) != test.wantReason {
+				t.Fatalf("Apply() error = %v, reason=%q want %q", err, reason(err), test.wantReason)
+			}
+			if backup.calls != test.wantBackup || quiescence.calls != test.wantQuiesce {
+				t.Fatalf("gate calls backup=%d quiescence=%d", backup.calls, quiescence.calls)
+			}
+			select {
+			case execution := <-executor.execution:
+				t.Fatalf("executor ran after safety gate failure: %+v", execution)
+			default:
+			}
+			if test.mutate || test.quiesceErr != nil {
+				select {
+				case <-lease.released:
+				default:
+					t.Fatal("quiescence lease was not released after safety gate failure")
+				}
+			}
+		})
+	}
+}
+
+func TestQuiescenceReleaseFailureFailsOperation(t *testing.T) {
+	scope := Scope{SpaceID: "space", DomainID: "domain"}
+	digest := sha256.Sum256([]byte("authoritative-inventory"))
+	inspector := &mutableInspector{inspection: Inspection{Scope: scope, Revision: 19, InventoryDigest: digest, Items: []InventoryItem{{ItemID: "authoritative-vector", Scope: scope, Classification: ClassificationAuthoritative, Kind: ItemKindAuthoritativeVectorSegment, State: ItemStateHealthy}}}}
+	executor := &recordingExecutor{action: ActionResetAuthoritativeEmbeddings, execution: make(chan Execution, 1)}
+	lease := &recordingQuiescenceLease{released: make(chan struct{}), err: errors.New("injected release failure")}
+	service, err := NewService(ServiceOptions{Inspector: inspector, Executor: executor, BackupVerifier: &recordingBackupVerifier{}, Quiescence: &recordingQuiescenceVerifier{lease: lease}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := service.Plan(context.Background(), scope, ActionResetAuthoritativeEmbeddings, digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := service.Apply(context.Background(), ApplyInput{PrincipalID: "principal", Scope: scope, PlanID: plan.PlanID, PlanDigest: plan.PlanDigest, ConfirmationToken: plan.ConfirmationToken, VerifiedBackupSetID: "backup-set-1", IdempotencyKey: "request-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-executor.execution:
+	case <-time.After(time.Second):
+		t.Fatal("executor did not run")
+	}
+	terminal, err := service.WaitForSequence(context.Background(), scope, operation.OperationID, operation.EventSequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terminal.State != OperationStateFailed || terminal.TerminalReason != "STORAGE_ACTION_FAILED" {
+		t.Fatalf("terminal operation = %+v", terminal)
+	}
+	select {
+	case <-lease.released:
+	default:
+		t.Fatal("failing quiescence lease was not released")
+	}
+}
+
+func TestStoragePlanDryRunDoesNotInvokeSafetyGatesOrExecutor(t *testing.T) {
+	scope := Scope{SpaceID: "space", DomainID: "domain"}
+	digest := sha256.Sum256([]byte("authoritative-inventory"))
+	inspector := &mutableInspector{inspection: Inspection{Scope: scope, Revision: 19, InventoryDigest: digest, Items: []InventoryItem{{ItemID: "authoritative-vector", Scope: scope, Classification: ClassificationAuthoritative, Kind: ItemKindAuthoritativeVectorSegment, State: ItemStateHealthy}}}}
+	executor := &recordingExecutor{action: ActionResetAuthoritativeEmbeddings, execution: make(chan Execution, 1)}
+	backup := &recordingBackupVerifier{}
+	quiescence := &recordingQuiescenceVerifier{lease: &recordingQuiescenceLease{}}
+	service, err := NewService(ServiceOptions{Inspector: inspector, Executor: executor, BackupVerifier: backup, Quiescence: quiescence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := service.Plan(context.Background(), scope, ActionResetAuthoritativeEmbeddings, digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Applicable || !plan.Requirements.VerifiedBackup || !plan.Requirements.DomainQuiescence {
+		t.Fatalf("unexpected dry-run plan: %+v", plan)
+	}
+	if backup.calls != 0 || quiescence.calls != 0 {
+		t.Fatalf("dry-run invoked safety gates: backup=%d quiescence=%d", backup.calls, quiescence.calls)
+	}
+	select {
+	case execution := <-executor.execution:
+		t.Fatalf("dry-run invoked executor: %+v", execution)
+	default:
 	}
 }
 

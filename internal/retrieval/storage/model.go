@@ -144,19 +144,23 @@ const (
 )
 
 type Operation struct {
-	OperationID     string
-	Action          Action
-	Scope           Scope
-	SelectedItemIDs []string
-	State           OperationState
-	CompletedUnits  uint64
-	TotalUnits      uint64
-	Stage           string
-	Cancellable     bool
-	LogicalRevision uint64
-	TerminalReason  string
-	TerminalMessage string
-	EventSequence   uint64
-	CreateTime      time.Time
-	UpdateTime      time.Time
+	OperationID         string
+	PlanID              string
+	PlanDigest          [32]byte
+	InventoryDigest     [32]byte
+	VerifiedBackupSetID string
+	Action              Action
+	Scope               Scope
+	SelectedItemIDs     []string
+	State               OperationState
+	CompletedUnits      uint64
+	TotalUnits          uint64
+	Stage               string
+	Cancellable         bool
+	LogicalRevision     uint64
+	TerminalReason      string
+	TerminalMessage     string
+	EventSequence       uint64
+	CreateTime          time.Time
+	UpdateTime          time.Time
 }
