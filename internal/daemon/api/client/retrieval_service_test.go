@@ -53,7 +53,10 @@ func TestRetrievalPolicyRoundTripsLexicalCoverageBudgets(t *testing.T) {
 	}
 }
 
-type retrievalAPITestExecutor struct{ calls int }
+type retrievalAPITestExecutor struct {
+	calls      int
+	recheckErr error
+}
 
 func (f *retrievalAPITestExecutor) CaptureSecurityBinding(context.Context, retrievalservice.ExecuteRequest) (uint64, retrievalmodel.SecurityBinding, error) {
 	f.calls++
@@ -61,7 +64,7 @@ func (f *retrievalAPITestExecutor) CaptureSecurityBinding(context.Context, retri
 }
 func (f *retrievalAPITestExecutor) RecheckSecurityBinding(context.Context, retrievalmodel.SecurityBinding) error {
 	f.calls++
-	return nil
+	return f.recheckErr
 }
 func (f *retrievalAPITestExecutor) ExecuteExact(context.Context, retrievalservice.ExecuteRequest) (retrievalmodel.ExecuteResult, error) {
 	f.calls++
