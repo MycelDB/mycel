@@ -18,8 +18,48 @@ import (
 	identityservice "github.com/myceldb/mycel/internal/identity/service"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	"github.com/myceldb/mycel/internal/wal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
+
+func TestRetryAuthoritativeBootstrapStepRetriesLeaderUnavailability(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	err := retryAuthoritativeBootstrapStep(context.Background(), true, "bootstrap test", time.Second, 10*time.Millisecond, func(ctx context.Context) error {
+		attempts++
+		switch attempts {
+		case 1:
+			<-ctx.Done()
+			return ctx.Err()
+		case 2:
+			return status.Error(codes.Unavailable, "leader unavailable")
+		default:
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestRetryAuthoritativeBootstrapStepDoesNotRetryStandaloneFailure(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	err := retryAuthoritativeBootstrapStep(context.Background(), false, "bootstrap test", time.Second, 10*time.Millisecond, func(context.Context) error {
+		attempts++
+		return status.Error(codes.Unavailable, "standalone failure")
+	})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("error = %v, want unavailable", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
 
 func TestDockerPublicationPromotesAnAcceptedIndex(t *testing.T) {
 	root := filepath.Join("..", "..", "..")

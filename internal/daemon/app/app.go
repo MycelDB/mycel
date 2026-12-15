@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -339,32 +340,51 @@ func Run(ctx context.Context) int {
 	return 0
 }
 
+const (
+	authoritativeBootstrapRetryWindow    = 30 * time.Second
+	authoritativeBootstrapAttemptTimeout = 3 * time.Second
+	authoritativeBootstrapRetryDelay     = 100 * time.Millisecond
+)
+
 func completeAuthoritativeBootstrap(ctx context.Context, cfg config.Config, inferenceService *inferenceservice.Module, schemaService *schemaservice.Module, principalService *identityservice.PrincipalModule, logger *slog.Logger) error {
-	inferenceMigrationDeadline := time.Now().Add(30 * time.Second)
+	clustered := cfg.Cluster.RaftRuntimeConfigured()
+	if err := retryAuthoritativeBootstrapStep(ctx, clustered, "migrate authoritative inference resources", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, func(attemptCtx context.Context) error {
+		_, err := inferenceService.MigrateLegacyInferenceResources(attemptCtx, nil)
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := retryAuthoritativeBootstrapStep(ctx, clustered, "migrate authoritative domain schemas", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, schemaService.MigrateLegacyDomainSchemas); err != nil {
+		return err
+	}
+	return retryAuthoritativeBootstrapStep(ctx, clustered, "ensure bootstrap principals", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, func(attemptCtx context.Context) error {
+		return principalService.EnsureBootstrapPrincipals(attemptCtx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger)
+	})
+}
+
+func retryAuthoritativeBootstrapStep(ctx context.Context, clustered bool, name string, retryWindow, attemptTimeout time.Duration, step func(context.Context) error) error {
+	deadline := time.Now().Add(retryWindow)
 	for {
-		_, err := inferenceService.MigrateLegacyInferenceResources(ctx, nil)
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		err := step(attemptCtx)
+		cancel()
 		if err == nil {
-			break
+			return nil
 		}
-		if !cfg.Cluster.RaftRuntimeConfigured() || status.Code(err) != codes.Unavailable {
-			return fmt.Errorf("migrate authoritative inference resources: %w", err)
+		code := status.Code(err)
+		retryable := code == codes.Unavailable || code == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded)
+		if !clustered || !retryable {
+			return fmt.Errorf("%s: %w", name, err)
 		}
-		if time.Now().After(inferenceMigrationDeadline) {
-			return fmt.Errorf("migrate authoritative inference resources: timed out waiting for the system-Raft leader")
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: timed out waiting for the system-Raft leader: %w", name, err)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("migrate authoritative inference resources: %w", ctx.Err())
-		case <-time.After(100 * time.Millisecond):
+			return fmt.Errorf("%s: %w", name, ctx.Err())
+		case <-time.After(authoritativeBootstrapRetryDelay):
 		}
 	}
-	if err := schemaService.MigrateLegacyDomainSchemas(ctx); err != nil {
-		return fmt.Errorf("migrate authoritative domain schemas: %w", err)
-	}
-	if err := principalService.EnsureBootstrapPrincipals(ctx, cfg.Mode, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword, logger); err != nil {
-		return fmt.Errorf("ensure bootstrap principals: %w", err)
-	}
-	return nil
 }
 
 func automationGraphConsumerSpec() graphnotification.ConsumerSpec {
