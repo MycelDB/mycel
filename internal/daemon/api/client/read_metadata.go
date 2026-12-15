@@ -40,11 +40,18 @@ func recordReadRevisionDependencies(ctx context.Context, spaces daemonspace.Mana
 	} else if contextual, ok := ctx.Value(graphSecurityProviderContextKey{}).(daegraph.Manager); ok {
 		graphs = contextual
 	}
+	var readGraphSecurity func() (uint64, error)
+	if graphSecurity, ok := graphs.(graphSecurityRevisionProvider); ok {
+		readGraphSecurity = func() (uint64, error) { return graphSecurity.DomainSecurityRevision(ctx, tx.SpaceID, tx.DomainID) }
+	}
+	return recordReadSecurityFences(ctx, spaces, tx, readGraphSecurity)
+}
+
+func recordReadSecurityFences(ctx context.Context, spaces daemonspace.Manager, tx sessionmodel.GraphTransaction, readGraphSecurity func() (uint64, error)) (func() error, error) {
 	var graphSecurityRevision uint64
-	graphSecurity, hasGraphSecurity := graphs.(graphSecurityRevisionProvider)
-	if hasGraphSecurity {
+	if readGraphSecurity != nil {
 		var err error
-		graphSecurityRevision, err = graphSecurity.DomainSecurityRevision(ctx, tx.SpaceID, tx.DomainID)
+		graphSecurityRevision, err = readGraphSecurity()
 		if err != nil {
 			return nil, err
 		}
@@ -68,8 +75,8 @@ func recordReadRevisionDependencies(ctx context.Context, spaces daemonspace.Mana
 			}
 		}
 		return func() error {
-			if hasGraphSecurity {
-				current, err := graphSecurity.DomainSecurityRevision(ctx, tx.SpaceID, tx.DomainID)
+			if readGraphSecurity != nil {
+				current, err := readGraphSecurity()
 				if err != nil {
 					return err
 				}
@@ -102,8 +109,8 @@ func recordReadRevisionDependencies(ctx context.Context, spaces daemonspace.Mana
 		daegraph.RecordReadDependency(ctx, daegraph.RevisionDependency{Kind: "visibility", ID: tx.DomainID, Revision: visibilityRevision})
 	}
 	return func() error {
-		if hasGraphSecurity {
-			current, err := graphSecurity.DomainSecurityRevision(ctx, tx.SpaceID, tx.DomainID)
+		if readGraphSecurity != nil {
+			current, err := readGraphSecurity()
 			if err != nil {
 				return err
 			}

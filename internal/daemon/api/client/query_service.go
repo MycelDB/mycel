@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
@@ -35,13 +36,14 @@ type semanticQuerySearcher interface {
 
 type QueryService struct {
 	clientv1.UnimplementedQueryServiceServer
-	sessions    daemonsession.Manager
-	spaces      daemonspace.Manager
-	schemas     schemaservice.Manager
-	semantic    semanticQuerySearcher
-	queryEngine queryengine.Facade
-	graphs      daegraph.Manager
-	router      ClientRequestRouter
+	sessions              daemonsession.Manager
+	spaces                daemonspace.Manager
+	schemas               schemaservice.Manager
+	semantic              semanticQuerySearcher
+	queryEngine           queryengine.Facade
+	graphs                daegraph.Manager
+	router                ClientRequestRouter
+	validateBoundedCaller func(context.Context, daemonauth.Principal) error
 }
 
 func NewQueryService(sessions daemonsession.Manager, spaces daemonspace.Manager) *QueryService {
@@ -68,6 +70,13 @@ func (s *QueryService) WithGraphManager(graphs daegraph.Manager) *QueryService {
 	return s
 }
 
+// WithBoundedQueryCallerValidator supplies the daemon's current auth-session
+// check for bounded queries, including the final check before publishing rows.
+func (s *QueryService) WithBoundedQueryCallerValidator(check func(context.Context, daemonauth.Principal) error) *QueryService {
+	s.validateBoundedCaller = check
+	return s
+}
+
 func (s *QueryService) WithClientRequestRouter(router ClientRequestRouter) *QueryService {
 	s.router = router
 	return s
@@ -88,6 +97,9 @@ func (s *QueryService) queryEnginePlanningContext(tx sessionmodel.GraphTransacti
 }
 
 func (s *QueryService) ExecuteQuery(ctx context.Context, req *clientv1.ExecuteQueryRequest) (*clientv1.ExecuteQueryResponse, error) {
+	if structuredContainsNot(req.GetQuery().GetWhere()) {
+		return nil, status.Error(codes.InvalidArgument, "predicate NOT requires ExecuteBoundedQuery")
+	}
 	if err := rejectUnsupportedStaleRead(req.GetReadOptions()); err != nil {
 		return nil, err
 	}
@@ -179,6 +191,13 @@ func (s *QueryService) ExecuteGQL(ctx context.Context, req *clientv1.ExecuteGQLR
 	if tx.Mode == sessionmodel.TransactionModeReadWrite && statementUsesRetrieval(statement) {
 		return nil, transactionLocalRetrievalUnsupported()
 	}
+	if statement.Read != nil && statement.Read.Predicate.ContainsNot() {
+		bounded, err := s.executeNegation(ctx, tx, domain, schemaCtx, statement, logicalQueryParameters(params))
+		if err != nil {
+			return nil, err
+		}
+		return &clientv1.ExecuteGQLResponse{Result: bounded.GetResult(), ReadMetadata: bounded.GetReadMetadata(), Diagnostics: bounded.GetDiagnostics()}, nil
+	}
 	planning := s.queryEnginePlanningContext(tx, domain, schemaCtx)
 	planning.Parameters = logicalQueryParameters(params)
 	prepared, err := s.queryEngine.Prepare(ctx, planning, statement)
@@ -205,6 +224,9 @@ func (s *QueryService) ExecuteGQL(ctx context.Context, req *clientv1.ExecuteGQLR
 }
 
 func (s *QueryService) ExplainQuery(ctx context.Context, req *clientv1.ExplainQueryRequest) (*clientv1.ExplainQueryResponse, error) {
+	if structuredContainsNot(req.GetQuery().GetWhere()) {
+		return nil, status.Error(codes.InvalidArgument, "predicate NOT requires ExplainBoundedQuery")
+	}
 	if err := rejectUnsupportedStaleRead(req.GetReadOptions()); err != nil {
 		return nil, err
 	}
@@ -275,7 +297,12 @@ func (s *QueryService) ExplainGQL(ctx context.Context, req *clientv1.ExplainGQLR
 		diagnostics.PlanningMillis = time.Since(start).Milliseconds()
 		return &clientv1.ExplainGQLResponse{Diagnostics: diagnostics}, nil
 	}
-	diagnostics, err := s.explainStatement(ctx, s.queryEnginePlanningContext(tx, domain, schemaCtx), statement, true)
+	var diagnostics *clientv1.QueryDiagnostics
+	if statement.Read != nil && statement.Read.Predicate.ContainsNot() {
+		diagnostics, err = s.explainNegation(ctx, tx, domain, schemaCtx, statement, logicalQueryParameters(params))
+	} else {
+		diagnostics, err = s.explainStatement(ctx, s.queryEnginePlanningContext(tx, domain, schemaCtx), statement, true)
+	}
 	if err != nil {
 		return nil, err
 	}

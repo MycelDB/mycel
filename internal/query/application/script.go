@@ -53,13 +53,25 @@ func ExecuteScript(ctx context.Context, facade queryengine.Facade, request Scrip
 	if facade == nil {
 		return ScriptResult{}, querylogical.NewError(querylogical.ErrorUnavailableAccessPath, "execute gql script", "query engine is required", nil)
 	}
+	// Script RPCs do not use the per-statement bounded authorization and
+	// capability path. Reject a NOT anywhere before executing any sibling.
+	statements := make([]querylogical.Statement, len(plan.Statements))
+	for i, compiled := range plan.Statements {
+		statement, ok := querylogical.StatementFromGQLPlan(compiled.Plan, querylogical.NormalizeOptions{PageSize: request.PageSize})
+		if ok && statement.ContainsNot() {
+			return ScriptResult{}, querylogical.NewError(querylogical.ErrorUnsupportedPlan, "execute gql script", "predicate NOT requires a single read-only query request", nil)
+		}
+		if ok {
+			statements[i] = statement
+		}
+	}
 	planning := request.Planning
 	planning.Parameters = logicalParameters(request.Parameters)
 	result := ScriptResult{Statements: make([]StatementResult, 0, len(plan.Statements))}
-	for _, compiled := range plan.Statements {
+	for i, compiled := range plan.Statements {
 		outcome := StatementResult{Index: compiled.Index, Statement: compiled.Statement}
-		statement, ok := querylogical.StatementFromGQLPlan(compiled.Plan, querylogical.NormalizeOptions{PageSize: request.PageSize})
-		if !ok {
+		statement := statements[i]
+		if statement.Kind == "" {
 			outcome.Err = querylogical.NewError(querylogical.ErrorUnsupportedPlan, "execute gql script", fmt.Sprintf("statement %d is not supported by the query engine", compiled.Index), nil)
 		} else if prepared, prepareErr := facade.Prepare(ctx, planning, statement); prepareErr != nil {
 			outcome.Err = prepareErr
