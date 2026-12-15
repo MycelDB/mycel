@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type maintenanceTestIndexes struct{ operations []indexmodel.OperationIntent }
@@ -109,13 +112,13 @@ func (f *maintenanceTestSpaces) AuthorizeDomainCapability(_ context.Context, _, 
 	return nil
 }
 
-func newMaintenanceTestService(t *testing.T, indexes maintenanceTestIndexes, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces) *AdminRetrievalMaintenanceService {
+func newMaintenanceTestService(t *testing.T, indexes maintenanceTestIndexes, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
 	t.Helper()
 	admission, err := maintenancescheduler.New(maintenancescheduler.Config{MaximumConcurrent: 2, MaximumPerDomain: 1, MaximumCPUUnits: 10, MaximumMemoryBytes: 16 << 20, MaximumIOBytes: 16 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := NewAdminRetrievalMaintenanceService(indexes, maintenanceTestStore{}, maintenanceTestRevisions{}, indexWorker, schemaWorker, admission, spaces, []byte("0123456789abcdef0123456789abcdef"))
+	service, err := NewAdminRetrievalMaintenanceService(indexes, maintenanceTestStore{}, maintenanceTestRevisions{}, indexWorker, schemaWorker, admission, spaces, []byte("0123456789abcdef0123456789abcdef"), options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +185,71 @@ func TestRetrievalMaintenanceListTokenIsOpaqueAndRequestBound(t *testing.T) {
 	_, err = service.ListRetrievalMaintenanceOperations(maintenanceTestContext(), &adminv1.ListRetrievalMaintenanceOperationsRequest{Scope: maintenanceTestScope(), PageSize: 1, PageToken: response.GetNextPageToken(), State: []commonv1.OperationState{commonv1.OperationState_OPERATION_STATE_FAILED}})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("cross-filter token code=%s err=%v", status.Code(err), err)
+	}
+}
+
+func TestRetrievalMaintenanceRestartRetainsFailureAndRetryOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control", "retrieval-maintenance-operations.json")
+	store, err := newRetrievalMaintenanceFileStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Minute)
+	operation := &commonv1.LongRunningOperation{
+		OperationId:   "operation-restart-1",
+		OperationType: adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION.String(),
+		Scope:         &commonv1.OperationScope{SpaceId: "space-1", DomainId: "domain-1"},
+		Target:        &commonv1.OperationTarget{ResourceType: "embedding_definition", ResourceId: "definition-1", VersionId: "definition-1"},
+		State:         commonv1.OperationState_OPERATION_STATE_RUNNING,
+		Cancellable:   true,
+		CreateTime:    timestamppb.New(now),
+		UpdateTime:    timestamppb.New(now),
+	}
+	if err := store.Save(retrievalMaintenanceStateSnapshot{Operations: []retrievalMaintenanceStateRecord{{Operation: operation, Digest: "digest-1", Kind: adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION, Target: &adminv1.RetrievalMaintenanceTarget{EmbeddingDefinitionVersionId: "definition-1"}, Sequence: 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	option := func(options *retrievalMaintenanceServiceOptions) { options.stateStore = store }
+	worker := &maintenanceTestWorker{}
+	service := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{}, worker, &maintenanceTestSpaces{}, option)
+	recovered, err := service.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_FAILED || recovered.GetOperation().GetTerminalError().GetReason() != "DAEMON_RESTARTED" || recovered.GetOperation().GetCancellable() {
+		t.Fatalf("recovered operation=%+v", recovered.GetOperation())
+	}
+	retried, err := service.RetryRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.RetryRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.GetOperation().GetOperationId() != operation.GetOperationId() {
+		t.Fatalf("retry operation id=%q", retried.GetOperation().GetOperationId())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		current, getErr := service.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		if current.GetOperation().GetState() == commonv1.OperationState_OPERATION_STATE_SUCCEEDED {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if worker.count() != 1 {
+		t.Fatalf("worker calls=%d", worker.count())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "idempotency") || strings.Contains(string(raw), "provider") {
+		t.Fatalf("state exposed unsafe request/provider material: %s", raw)
+	}
+	restarted := newMaintenanceTestService(t, maintenanceTestIndexes{}, &maintenanceTestWorker{}, &maintenanceTestWorker{}, &maintenanceTestSpaces{}, option)
+	retained, err := restarted.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: operation.GetOperationId()})
+	if err != nil || retained.GetOperation().GetState() != commonv1.OperationState_OPERATION_STATE_SUCCEEDED {
+		t.Fatalf("retained operation=%+v err=%v", retained.GetOperation(), err)
 	}
 }
 

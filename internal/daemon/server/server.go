@@ -328,7 +328,11 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		if deriveErr != nil {
 			return nil, fmt.Errorf("derive retrieval maintenance token key: %w", deriveErr)
 		}
-		maintenanceAPI, constructErr := adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey)
+		maintenanceState, stateErr := adminapi.WithRetrievalMaintenanceStatePath(filepath.Join(cfg.DataDir, "control", "retrieval-maintenance-operations.json"))
+		if stateErr != nil {
+			return nil, fmt.Errorf("construct retrieval maintenance state: %w", stateErr)
+		}
+		maintenanceAPI, constructErr := adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey, maintenanceState)
 		if constructErr != nil {
 			return nil, fmt.Errorf("construct retrieval maintenance service: %w", constructErr)
 		}
