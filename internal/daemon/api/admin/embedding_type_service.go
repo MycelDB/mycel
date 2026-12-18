@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
+	"github.com/myceldb/mycel/internal/clustering/backend"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	graph "github.com/myceldb/mycel/internal/graph/model"
@@ -50,9 +51,10 @@ func (s *AdminInferenceService) CreateEmbeddingType(ctx context.Context, req *ad
 }
 
 func (s *AdminInferenceService) GetEmbeddingType(ctx context.Context, req *adminv1.GetEmbeddingTypeRequest) (*adminv1.GetEmbeddingTypeResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capEmbeddingTypeRead, principalservice.AccessScope{Type: "system"}); err != nil {
-		return nil, err
-	}
+	return readEmbeddingCatalog(ctx, s, req, new(adminv1.GetEmbeddingTypeResponse), backend.EmbeddingCatalogGet, s.getEmbeddingType)
+}
+
+func (s *AdminInferenceService) getEmbeddingType(ctx context.Context, req *adminv1.GetEmbeddingTypeRequest) (*adminv1.GetEmbeddingTypeResponse, error) {
 	catalog, err := s.requireEmbeddingTypeCatalog()
 	if err != nil {
 		return nil, err
@@ -65,9 +67,10 @@ func (s *AdminInferenceService) GetEmbeddingType(ctx context.Context, req *admin
 }
 
 func (s *AdminInferenceService) ListEmbeddingTypes(ctx context.Context, req *adminv1.ListEmbeddingTypesRequest) (*adminv1.ListEmbeddingTypesResponse, error) {
-	if _, err := s.requireInferenceCapability(ctx, capEmbeddingTypeRead, principalservice.AccessScope{Type: "system"}); err != nil {
-		return nil, err
-	}
+	return readEmbeddingCatalog(ctx, s, req, new(adminv1.ListEmbeddingTypesResponse), backend.EmbeddingCatalogList, s.listEmbeddingTypes)
+}
+
+func (s *AdminInferenceService) listEmbeddingTypes(ctx context.Context, req *adminv1.ListEmbeddingTypesRequest) (*adminv1.ListEmbeddingTypesResponse, error) {
 	catalog, err := s.requireEmbeddingTypeCatalog()
 	if err != nil {
 		return nil, err
