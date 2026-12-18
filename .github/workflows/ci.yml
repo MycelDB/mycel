@@ -1,63 +1,48 @@
-name: CI
+name: Lexical Raft handoff diagnostic (isolated)
 
-on:
-  push:
-    branches: [develop, main]
-    tags:
-      - 'v*'
-  pull_request:
+'on':
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  lexical-linux-amd64:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/460-lexical-handoff'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout daemon
+      - name: Checkout reviewed diagnostics
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          path: lexical-diagnostic
+          persist-credentials: false
+      - name: Checkout exact daemon tree tested by PR 460
+        uses: actions/checkout@v4
+        with:
+          ref: 073879a10cb745baa3eaa065f4fe85d3f55d84db
           path: mycel
-
-      - name: Checkout API protos at matching ref
-        id: checkout-api
-        uses: actions/checkout@v4
-        continue-on-error: true
-        with:
-          repository: MycelDB/mycel-api
-          ref: ${{ github.ref_type == 'tag' && github.ref_name || (github.head_ref || github.ref_name) }}
-          path: mycel-api
-
-      - name: Remove incomplete API checkout
-        if: steps.checkout-api.outcome == 'failure'
-        run: rm -rf mycel-api
-
-      - name: Checkout API protos at develop fallback
-        if: steps.checkout-api.outcome == 'failure'
+          persist-credentials: false
+      - name: Checkout exact API input from the failed run
         uses: actions/checkout@v4
         with:
           repository: MycelDB/mycel-api
-          ref: develop
+          ref: 8db6d331bc9be87ad514d1d95566841d5e24142d
           path: mycel-api
-
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: mycel/go.mod
           cache-dependency-path: mycel/go.sum
-
-      - name: Test accepted image promotion guards
+      - name: Capture lexical replay and checkpoint evidence
         working-directory: mycel
-        run: bash scripts/testPromoteAcceptedDockerImage.sh
-
-      - name: Test
-        working-directory: mycel
-        run: make test
-
-      - name: Build
-        working-directory: mycel
-        run: make build
-
-      - name: Public surface check
-        working-directory: mycel
-        run: scripts/check-public-surface.sh --workspace "$GITHUB_WORKSPACE" --strict
+        run: bash ../lexical-diagnostic/.github/lexical-handoff/run-linux-amd64.sh
+      - name: Retain scoped diagnostics, including failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lexical-handoff-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lexical-handoff-evidence/
+          if-no-files-found: warn
+          retention-days: 7

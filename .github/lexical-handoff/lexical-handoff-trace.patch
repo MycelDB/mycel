@@ -1,0 +1,210 @@
+--- a/internal/daemon/app/lexical_raft_test.go
++++ b/internal/daemon/app/lexical_raft_test.go
+@@ -6,6 +6,7 @@
+ 	"log/slog"
+ 	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"testing"
+ 	"time"
+ 
+@@ -18,10 +19,12 @@
+ 	graphnotification "github.com/myceldb/mycel/internal/graph/notification"
+ 	identity "github.com/myceldb/mycel/internal/identity/model"
+ 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
++	"github.com/myceldb/mycel/internal/projection"
+ 	"github.com/myceldb/mycel/internal/runtime/runtimetest"
+ 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
+ 	lexicalindex "github.com/myceldb/mycel/internal/search/lexical/index"
+ 	lexicalservice "github.com/myceldb/mycel/internal/search/lexical/service"
++	lexicalstorage "github.com/myceldb/mycel/internal/search/lexical/storage"
+ 	sessionservice "github.com/myceldb/mycel/internal/session/service"
+ 	spaceservice "github.com/myceldb/mycel/internal/space/service"
+ 	"google.golang.org/protobuf/types/known/structpb"
+@@ -107,11 +110,20 @@
+ 			t.Fatal(err)
+ 		}
+ 		nextLeader := leader%3 + 1
++		oldLeader := leader
+ 		leader = promoteClusteredLexicalNodeForTest(t, ctx, cluster, spaceID, leader, nextLeader)
+ 		node = cluster.nodes[leader]
+ 		node.space.WithPrincipalAuthorizer(allowLexicalSpaceAccess{})
+ 		search = lexical.modules[leader]
+-		eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "quasar", nodeID)
++		func() {
++			t.Logf("lexical search after promotion: round=%d old=%d target=%d actual=%d expected_revision=%d space=%s domain=%s", round, oldLeader, nextLeader, leader, revision, spaceID, domain.ID)
++			defer func() {
++				if t.Failed() {
++					captureClusteredLexicalFailure(t, cluster, spaceID, domain.ID.String())
++				}
++			}()
++			eventuallyClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "quasar", nodeID)
++		}()
+ 		if deltaNodeID != "" {
+ 			assertClusteredLexicalSearchResult(t, ctx, search, spaceID, domain.ID.String(), "delta", deltaNodeID)
+ 		}
+@@ -248,6 +260,38 @@
+ 			t.Fatalf("Search(%q) did not return node %s before deadline: result=%+v err=%v", query, nodeID, result, err)
+ 		}
+ 		time.Sleep(10 * time.Millisecond)
++	}
++}
++
++// Capture only fixture-local state after the original assertion failed. No
++// additional graph reads, raft requests, index refreshes or search retries.
++func captureClusteredLexicalFailure(t *testing.T, cluster *phaseDIntegrationCluster, spaceID, domainID string) {
++	t.Helper()
++	partitionID := phaseDSpacePartition(t, spaceID, cluster.partitionCount)
++	id, err := projection.IDFor(projection.KindLexical, projection.Scope{SpaceID: spaceID, DomainID: domainID}, "default")
++	if err != nil {
++		t.Logf("lexical failure capture identity: %v", err)
++		return
++	}
++	for _, nodeID := range cluster.peers {
++		node := cluster.nodes[nodeID]
++		reader, ok := node.projections.Reader(partitionID)
++		if !ok {
++			t.Logf("lexical failure capture: node=%d no local projection reader", nodeID)
++			continue
++		}
++		group, _ := node.groups.Group(consensus.PartitionGroupID(partitionID))
++		term, commit, applied := group.Progress()
++		readerDiagnostics := group.ReadDiagnostics()
++		definition, defOK := reader.Definition(id)
++		desired, desiredOK := reader.DesiredFrontier(id)
++		cp, cpOK := reader.Checkpoint(id)
++		replica, replicaOK := reader.ReplicaStatus(id, strconv.FormatUint(uint64(nodeID), 10))
++		store := lexicalstorage.NewStore(node.dataDir, spaceID, domainID)
++		cursor, cursorErr := store.ReadCursor()
++		manifest, manifestErr := store.ReadManifest()
++		t.Logf("lexical failure capture: node=%d leader=%d term=%d commit=%d applied=%d apply_error=%v read_diagnostics=%+v", nodeID, group.Leader(), term, commit, applied, group.ApplyFailure(), readerDiagnostics)
++		t.Logf("lexical failure capture: node=%d indexed_revision=%d cursor_error=%v manifest_segments=%d manifest_error=%v definition=%t/%+v desired=%t/%+v checkpoint=%t/%+v replica=%t/%+v", nodeID, cursor.IndexedGraphRevision, cursorErr, len(manifest.Segments), manifestErr, defOK, definition, desiredOK, desired, cpOK, cp, replicaOK, replica)
+ 	}
+ }
+ 
+@@ -300,8 +344,16 @@
+ 	t.Helper()
+ 	out := &clusteredLexicalForTest{modules: map[consensus.NodeID]*lexicalservice.Module{}}
+ 	t.Cleanup(func() { out.close(t) })
+-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
++	var writer io.Writer = io.Discard
++	if t.Name() == "TestClusteredNewDomainLexicalIndexWithoutRebuild" {
++		// Keep trace I/O off the lexical worker's critical path. Go test keeps
++		// this trace only on failure (or when running with JSON/verbose output).
++		buffer := &phaseDLogBuffer{}
++		writer = buffer
++		t.Cleanup(func() { t.Logf("lexical worker trace:\n%s", buffer.String()) })
++	}
+ 	for id, node := range cluster.nodes {
++		logger := slog.New(slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: slog.LevelDebug})).With("fixture_node", id)
+ 		host := &runtimetest.Runtime{Config: runtimetest.Config{DataDir: node.dataDir}, LoggerValue: logger}
+ 		notifications := graphnotification.NewModule().WithLeaderGate(func(ctx context.Context, event graphchange.CommittedEvent) error {
+ 			return node.graph.RequireLocalGraphWriteLeader(ctx, event.SpaceID.String())
+--- a/internal/daemon/app/lexical_async.go
++++ b/internal/daemon/app/lexical_async.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"maps"
+ 	"sync"
+ 	"time"
+ 
+@@ -386,7 +387,12 @@
+ 		var next map[uint32]uint64
+ 		var err error
+ 		if coordinator != nil && coordinator.journal != nil {
+-			next, err = scheduleAsyncLexicalLeadershipJournalScopes(ctx, coordinator.journal, coordinator.schedule, groups.Status(), partitionCount, seen)
++			next, err = scheduleAsyncLexicalLeadershipJournalScopes(ctx, coordinator.journal, func(scope graphchange.Scope) {
++				if logger != nil {
++					logger.Debug("lexical handoff: schedule scope", "space_id", scope.SpaceID, "domain_id", scope.DomainID)
++				}
++				coordinator.schedule(scope)
++			}, groups.Status(), partitionCount, seen)
+ 		} else {
+ 			next, err = scheduleAsyncLexicalLeadershipScopes(ctx, notifications, coordinator.schedule, groups.Status(), partitionCount, seen)
+ 		}
+@@ -395,6 +401,9 @@
+ 				logger.Warn("enumerate lexical scopes after leadership change failed; will retry", "error", err)
+ 			}
+ 		} else {
++			if logger != nil && !maps.Equal(seen, next) {
++				logger.Debug("lexical handoff: observed terms", "previous", seen, "current", next)
++			}
+ 			seen = next
+ 		}
+ 		select {
+@@ -528,7 +537,15 @@
+ 	return nil
+ }
+ 
+-func replayAsyncLexicalJournalScope(ctx context.Context, logger *slog.Logger, lexical asyncLexicalReplayProjection, revisions asyncLexicalDomainRevisionReader, journal asyncLexicalJournalReader, partitionCount uint32, consumer *asyncLexicalConsumer, scope graphchange.Scope) error {
++func replayAsyncLexicalJournalScope(ctx context.Context, logger *slog.Logger, lexical asyncLexicalReplayProjection, revisions asyncLexicalDomainRevisionReader, journal asyncLexicalJournalReader, partitionCount uint32, consumer *asyncLexicalConsumer, scope graphchange.Scope) (replayErr error) {
++	trace := func(string, ...any) {}
++	if logger != nil && logger.Enabled(ctx, slog.LevelDebug) {
++		start := time.Now()
++		traceLogger := logger.With("space_id", scope.SpaceID, "domain_id", scope.DomainID, "attempt_at", start.UTC())
++		trace = func(stage string, attrs ...any) { traceLogger.Debug("lexical handoff: "+stage, attrs...) }
++		defer func() { trace("replay end", "elapsed_ns", time.Since(start).Nanoseconds(), "error", replayErr) }()
++	}
++	trace("require local owner")
+ 	if scope.SpaceID == "" || scope.DomainID == "" {
+ 		return nil
+ 	}
+@@ -538,17 +555,23 @@
+ 	if err := requireAsyncLexicalLocalOwner(ctx, revisions, scope.SpaceID); err != nil {
+ 		return err
+ 	}
++	trace("read graph revision")
+ 	latestRevision, err := asyncLexicalGraphRevision(ctx, revisions, scope)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	status := lexical.Status(ctx, scope.SpaceID, scope.DomainID, latestRevision)
++	trace("observe pre-replay status", "state", status.State, "required_revision", latestRevision, "indexed_revision", status.IndexedGraphRevision, "last_error", status.LastError)
+ 	forceRebuild := status.State == lexicalservice.StateUnavailable && status.LastError != ""
++	if status.State == lexicalservice.StateUnavailable {
++		trace("enter snapshot rebuild")
++	}
+ 	status, latestRevision, _, err = maybeRebuildUnavailableAsyncLexical(ctx, lexical, revisions, consumer.graph, scope, status, latestRevision)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	if status.IndexedGraphRevision == latestRevision && status.State == lexicalservice.StateFresh {
++		trace("ready before journal replay", "revision", latestRevision)
+ 		if err := acknowledgeAsyncLexicalJournal(ctx, journal, scope, latestRevision); err != nil {
+ 			return err
+ 		}
+@@ -567,6 +590,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("resolve lexical replay partition: %w", err)
+ 	}
++	trace("read journal", "after_revision", afterRevision, "required_revision", latestRevision, "reset", reset)
+ 	entries, err := journal.GraphChangeJournalEntriesAfter(ctx, uint32(partitionID), scope, afterRevision)
+ 	if err != nil {
+ 		return fmt.Errorf("read authoritative lexical graph-change journal: %w", err)
+@@ -574,6 +598,7 @@
+ 	if err := validateAsyncLexicalJournalEntries(entries, afterRevision, latestRevision); err != nil {
+ 		return err
+ 	}
++	trace("hydrate journal events", "entries", len(entries))
+ 	collector := &asyncLexicalReplayCollector{}
+ 	for _, entry := range entries {
+ 		event, err := lexicalEventFromJournalEntry(ctx, entry, scope, consumer.graph)
+@@ -585,13 +610,16 @@
+ 	if err := initializeAsyncLexicalReplay(ctx, logger, lexical, scope, status, latestRevision, reset, "initialize lexical index before authoritative replay"); err != nil {
+ 		return err
+ 	}
++	trace("apply lexical events", "entries", len(collector.events))
+ 	if err := applyAsyncLexicalReplayEvents(ctx, revisions, scope.SpaceID, collector.events, consumer.HandleGraphChangeForReplay, "apply authoritative lexical graph change"); err != nil {
+ 		return err
+ 	}
++	trace("publish common checkpoint", "revision", latestRevision)
+ 	if err := lexical.RefreshCommonProjection(ctx, scope.SpaceID, scope.DomainID, latestRevision); err != nil {
+ 		return fmt.Errorf("publish common lexical projection after authoritative replay: %w", err)
+ 	}
+ 	finalStatus := lexical.Status(ctx, scope.SpaceID, scope.DomainID, latestRevision)
++	trace("observe post-replay status", "state", finalStatus.State, "required_revision", latestRevision, "indexed_revision", finalStatus.IndexedGraphRevision, "last_error", finalStatus.LastError)
+ 	if finalStatus.IndexedGraphRevision != latestRevision || finalStatus.State != lexicalservice.StateFresh {
+ 		return fmt.Errorf("authoritative lexical replay ended at revision %d with state %s; want fresh revision %d", finalStatus.IndexedGraphRevision, finalStatus.State, latestRevision)
+ 	}
