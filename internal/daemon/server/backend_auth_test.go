@@ -25,6 +25,7 @@ func TestClusterBackendUnaryAuthInterceptorRequiresTokenForBackendMethods(t *tes
 		clusterpb.ClusterBackendService_ExecuteRaftGraphRead_FullMethodName,
 		clusterpb.ClusterBackendService_ExecuteRaftSemanticRead_FullMethodName,
 		clusterpb.ClusterBackendService_ExecuteRaftAutomationRuntimeRead_FullMethodName,
+		clusterpb.ClusterBackendService_ReadEmbeddingCatalog_FullMethodName,
 	}
 	interceptor := clusterBackendUnaryAuthInterceptor("secret")
 	for _, method := range methods {
@@ -86,6 +87,18 @@ func TestForwardCreateBlobNodeRequiresConfiguredBackendToken(t *testing.T) {
 		if called || status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("blob stream without authentication dispatched=%v error=%v", called, err)
 		}
+	}
+}
+
+func TestReadEmbeddingCatalogRequiresConfiguredBackendToken(t *testing.T) {
+	info := &grpc.UnaryServerInfo{FullMethod: clusterpb.ClusterBackendService_ReadEmbeddingCatalog_FullMethodName}
+	called := false
+	_, err := clusterBackendUnaryAuthInterceptor("")(t.Context(), nil, info, func(context.Context, any) (any, error) {
+		called = true
+		return nil, nil
+	})
+	if called || status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("catalog read without configured authentication dispatched=%v error=%v", called, err)
 	}
 }
 

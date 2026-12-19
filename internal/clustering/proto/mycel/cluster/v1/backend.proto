@@ -55,6 +55,10 @@ service ClusterBackendService {
   // Requires backend authentication, does not forward, and never reads user data.
   rpc VerifyRaftReadiness(VerifyRaftReadinessRequest) returns (VerifyRaftReadinessResponse);
 
+  // ReadEmbeddingCatalog forwards only GetEmbeddingType and ListEmbeddingTypes
+  // to the expected System leader. The receiver never forwards the request.
+  rpc ReadEmbeddingCatalog(ReadEmbeddingCatalogRequest) returns (ReadEmbeddingCatalogResponse);
+
   // ExecuteRaftSemanticRead forwards a semantic space read to a partition leader.
   // The request/response payloads are daemon-internal JSON envelopes.
   rpc ExecuteRaftSemanticRead(ExecuteRaftSemanticReadRequest) returns (ExecuteRaftSemanticReadResponse);
@@ -103,6 +107,29 @@ service ClusterBackendService {
   // held. The archive is written to the peer's configured or requested backup
   // destination and remains a node-local artifact.
   rpc CreateLocalBackupArchive(CreateLocalBackupArchiveRequest) returns (CreateLocalBackupArchiveResponse);
+}
+
+enum EmbeddingCatalogReadOperation {
+  EMBEDDING_CATALOG_READ_OPERATION_UNSPECIFIED = 0;
+  EMBEDDING_CATALOG_READ_OPERATION_GET = 1;
+  EMBEDDING_CATALOG_READ_OPERATION_LIST = 2;
+}
+
+message ReadEmbeddingCatalogRequest {
+  ClusterProtocolVersion protocol_version = 1;
+  string cluster_id = 2;
+  uint64 source_node_id = 3;
+  uint64 leader_node_id = 4;
+  uint64 leader_term = 5;
+  // The authenticated ingress supplies the original caller, never its bearer token.
+  string principal_id = 6;
+  string auth_session_id = 7;
+  EmbeddingCatalogReadOperation operation = 8;
+  bytes payload = 9;
+}
+
+message ReadEmbeddingCatalogResponse {
+  bytes payload = 1;
 }
 
 // ClusterProtocolVersion identifies the backend protocol shape used by a node.

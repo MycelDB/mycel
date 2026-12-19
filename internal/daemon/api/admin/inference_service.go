@@ -126,6 +126,7 @@ type AdminInferenceService struct {
 	semantic             daemonsemantic.Manager
 	inference            daemoninference.Manager
 	embeddingTypeCatalog *catalogservice.Module
+	embeddingCatalogRaft *embeddingCatalogRaft
 	domainCatalog        DomainCatalogManager
 	domainResolver       InferenceDomainResolver
 	authorizer           OperatorAuthorizer
