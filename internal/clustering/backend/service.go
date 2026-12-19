@@ -37,12 +37,13 @@ type Service struct {
 	ClusterBackupProvider   ClusterBackupProvider
 	ActivityEmitter         ActivityEmitter
 
-	verifyReadiness     func(context.Context, consensus.ReadinessProofRequest) error
-	readinessProofSlots chan struct{}
-	forwardMu           sync.Mutex
-	forwardDiagnostics  ForwardClientDiagnostics
-	raftTransferMu      sync.Mutex
-	raftTransfers       map[string]*raftSnapshotTransfer
+	readEmbeddingCatalog func(context.Context, EmbeddingCatalogRead) ([]byte, error)
+	verifyReadiness      func(context.Context, consensus.ReadinessProofRequest) error
+	readinessProofSlots  chan struct{}
+	forwardMu            sync.Mutex
+	forwardDiagnostics   ForwardClientDiagnostics
+	raftTransferMu       sync.Mutex
+	raftTransfers        map[string]*raftSnapshotTransfer
 }
 
 func NewService(identity model.NodeIdentity, state model.NodeState, registry *topology.Registry) *Service {

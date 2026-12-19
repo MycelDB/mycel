@@ -283,6 +283,15 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		adminv1.RegisterAdminActivityServiceServer(grpcServer, adminapi.NewAdminActivityService(cfg.ActivityManager, cfg.PrincipalManager))
 	}
 	adminInference := adminapi.NewAdminInferenceService(cfg.SemanticManager, cfg.InferenceManager, cfg.PrincipalManager).WithEmbeddingTypeCatalog(cfg.CatalogManager).WithDomainResolver(cfg.SpaceManager)
+	if cfg.CatalogManager != nil && (cfg.RaftGroups != nil || cfg.ClusterConfig.RaftRuntimeConfigured()) {
+		adminInference.WithEmbeddingCatalogRaft(cfg.ClusteringManager, cfg.RaftGroups, cfg.ClusterConfig.RaftNodeAddrs, backendClient,
+			func(ctx context.Context, caller daemonauth.Principal) error {
+				return validateAuthSession(ctx, cfg.PrincipalManager, caller)
+			})
+		if svc, ok := cfg.ClusteringServer.(*backend.Service); ok {
+			svc.WithEmbeddingCatalogReader(adminInference.ReadForwardedEmbeddingCatalog)
+		}
+	}
 	if domainCatalog, ok := cfg.SchemaManager.(adminapi.DomainCatalogManager); ok {
 		adminInference.WithDomainCatalog(domainCatalog)
 	}
@@ -529,6 +538,7 @@ func defaultPublicMethods() map[string]bool {
 		commonv1.AuthService_Login_FullMethodName:                                       true,
 		commonv1.AuthService_Refresh_FullMethodName:                                     true,
 		clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName:              true,
+		clusterpb.ClusterBackendService_ReadEmbeddingCatalog_FullMethodName:             true, // requires backend authentication; not startup- or quiesce-exempt
 		clusterpb.ClusterBackendService_ForwardCreateBlobNode_FullMethodName:            true, // authenticated by the backend stream interceptor; not quiesce-exempt
 		clusterpb.ClusterBackendService_RegisterNode_FullMethodName:                     true,
 		clusterpb.ClusterBackendService_GetClusterView_FullMethodName:                   true,

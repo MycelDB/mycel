@@ -22,10 +22,14 @@ func clusterBackendUnaryAuthInterceptor(token string) grpc.UnaryServerIntercepto
 	token = strings.TrimSpace(token)
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		m := info.FullMethod
-		// Readiness proof can trigger quorum traffic and is never enabled on
-		// the tokenless development backend.
-		if m == clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName && token == "" {
-			return nil, status.Error(codes.Unauthenticated, "cluster backend authentication required")
+		switch m {
+		case clusterpb.ClusterBackendService_VerifyRaftReadiness_FullMethodName,
+			clusterpb.ClusterBackendService_ReadEmbeddingCatalog_FullMethodName:
+			// These methods can trigger quorum traffic. Catalog reads also
+			// carry a trusted caller identity. Neither is enabled without a token.
+			if token == "" {
+				return nil, status.Error(codes.Unauthenticated, "cluster backend authentication required")
+			}
 		}
 		if token != "" && isClusterBackendMethod(m) && !clusterBackendTokenOK(ctx, token) {
 			return nil, status.Error(codes.Unauthenticated, "cluster backend authentication required")
