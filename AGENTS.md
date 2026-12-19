@@ -51,7 +51,8 @@ Docs are organized by intent:
 - `docs/implementation/` — archival/release-grouped implementation plans.
 
 Operator-facing recovery docs belong under `docs/operations/procedures/`.
-Implementation plans are not current operator guidance.
+Implementation plans are not current operator guidance. For SDK release work,
+follow the [shared SDK release gates](docs/operations/releasing-components.md).
 
 When changing docs, run:
 

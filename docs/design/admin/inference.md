@@ -24,6 +24,23 @@ Credential-free reliability suites may opt the `fake` connector into the documen
 
 ## Implemented MVP
 
+### Embedding type catalog reads in Raft mode
+
+`AdminEmbeddingTypeService.GetEmbeddingType` and `ListEmbeddingTypes` can be
+sent to a ready follower. It forwards the read once to the expected System
+Raft leader over the authenticated cluster backend. The leader uses a fresh
+quorum ReadIndex, waits for local apply, and checks the original caller's
+session and system-scoped `embedding.type.read` capability. Both the leader
+and ingress recheck authorization before returning a result or `NotFound`.
+
+The leader supplies the entire response, including timestamps and ETags.
+Built-in types can have bootstrap metadata created outside the Raft log, so
+waiting for a follower to apply the log is not enough to serve this catalog.
+If the leader is unreachable, changes, or does not support the peer RPC
+(during a rolling upgrade), the follower does not retry or substitute local
+data. A read also fails when no fresh quorum proof can be established.
+Standalone reads, catalog writes, and usage-claim operations are unchanged.
+
 `AdminInferenceCatalogService`:
 
 - `ApplyInferencePackage`
