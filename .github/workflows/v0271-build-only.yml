@@ -1,0 +1,134 @@
+name: v0.27.1 daemon OCI build only
+
+on:
+  push:
+    branches: [qualification/v0.27.1-a666ca6-build-only]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v0271-a666ca6-build-only
+  cancel-in-progress: false
+
+jobs:
+  pinned-tests-and-export:
+    if: >-
+      github.repository == 'MycelDB/mycel' && github.event.created &&
+      !github.event.deleted && !github.event.forced && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DAEMON_SHA: a666ca601a7bd49927bb557bd4fe5b9943310a5b
+      API_SHA: d11381b2524e63979a0dacb6bce637327b55d2d9
+    steps:
+      - name: Check out build controls
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: control
+          persist-credentials: false
+      - name: Check out exact daemon source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: MycelDB/mycel
+          ref: a666ca601a7bd49927bb557bd4fe5b9943310a5b
+          path: source/mycel
+          persist-credentials: false
+      - name: Check out exact published API source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: MycelDB/mycel-api
+          ref: d11381b2524e63979a0dacb6bce637327b55d2d9
+          path: source/mycel-api
+          persist-credentials: false
+      - name: Verify worktree identities and reconstruct the approved inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
+          test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C source/mycel rev-parse HEAD)" = "$DAEMON_SHA"
+          test "$(git -C source/mycel rev-parse 'HEAD^{tree}')" = ca51bc4f7cc789af124c7227e8988e24608a137a
+          test "$(git -C source/mycel-api rev-parse HEAD)" = "$API_SHA"
+          test "$(git -C source/mycel-api rev-parse 'HEAD^{tree}')" = c4f1d4615f02b5fdb77a9d2fd7817b6bfbf57bcc
+          test "$(tr -d '[:space:]' < source/mycel/.release/mycel-api-ref)" = "$API_SHA"
+          for dir in control source/mycel source/mycel-api; do
+            git -C "$dir" status --porcelain=v1 > "$RUNNER_TEMP/source-status.txt"
+            test ! -s "$RUNNER_TEMP/source-status.txt"
+          done
+          inputs="$RUNNER_TEMP/release-inputs"
+          mkdir -m 700 "$inputs"
+          cp control/.github/v0271-build-only/{build-inputs.json,BUILD-SHA256SUMS,build-oci-hosted.sh,audit-oci.py} "$inputs"
+          git --no-replace-objects -c tar.umask=0002 -C source/mycel archive --format=tar --prefix=mycel/ "$DAEMON_SHA" > "$inputs/mycel.tar"
+          git --no-replace-objects -c tar.umask=0002 -C source/mycel-api archive --format=tar --prefix=mycel-api/ "$API_SHA" > "$inputs/mycel-api.tar"
+          cd "$inputs"
+          printf '%s  %s\n' 82ee1306e41acbd7f8cae76d3f4a55630353f5491a6ac9a5999f5b5afb7e2c4f BUILD-SHA256SUMS | sha256sum -c --strict
+          sha256sum -c --strict BUILD-SHA256SUMS
+      - name: Set up Go 1.25.5
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.25.5'
+          check-latest: false
+          cache: false
+      - name: Generate from the pinned API and run the Linux suite
+        working-directory: source/mycel
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          umask 077
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export MYCEL_API_ROOT="$GITHUB_WORKSPACE/source/mycel-api"
+          test "$(go env GOVERSION)" = go1.25.5
+          java -version
+          mkdir -p bin
+          curl --fail --silent --show-error --location --max-time 45 \
+            https://www.antlr.org/download/antlr-4.13.1-complete.jar \
+            --output bin/antlr-4.13.1-complete.jar
+          printf '%s  %s\n' bc13a9c57a8dd7d5196888211e5ede657cb64a3ce968608697e4f668251a8487 bin/antlr-4.13.1-complete.jar | sha256sum -c --strict
+          bash scripts/testPromoteAcceptedDockerImage.sh
+          make docs-check
+          log="$RUNNER_TEMP/pinned-make-test.private.log"
+          if make test > "$log" 2>&1; then
+            printf 'Exact pinned Linux test passed.\n'
+          else
+            rc=$?
+            # Expose package and test identities only, not raw daemon test logs.
+            awk '/^FAIL[[:space:]]+github\.com\/myceldb\/mycel\/[a-zA-Z0-9/_-]+[[:space:]]/ {print $1, $2} /^--- FAIL: Test[A-Za-z0-9_]+ / {print $3, $4}' "$log"
+            exit "$rc"
+          fi
+          passed=$(grep -c '^ok[[:space:]]' "$log")
+          jq -n --arg daemon "$DAEMON_SHA" --arg api "$API_SHA" --arg go "$(go env GOVERSION)" --argjson passed "$passed" \
+            '{daemon:$daemon,api:$api,platform:"linux/amd64",go:$go,packagesPassed:$passed,result:"pass"}' \
+            > "$RUNNER_TEMP/pinned-linux-tests.json"
+      - name: Build and audit an OCI archive without pushing or loading it
+        shell: bash
+        env:
+          MYCEL_BUILD_ONLY_APPROVAL: 8954250ad302a78ab7d6ec60a7e104954acd03a71de2c4af181ea617ce1d6d35
+        run: |
+          set -euo pipefail
+          umask 077
+          bash "$RUNNER_TEMP/release-inputs/build-oci-hosted.sh" "$RUNNER_TEMP/release-inputs" "$RUNNER_TEMP/build-output"
+          out="$RUNNER_TEMP/build-output"
+          mkdir -m 700 "$RUNNER_TEMP/review-artifacts"
+          jq -e --slurpfile audit "$out/oci-audit.json" \
+            '{"containerimage.digest":.["containerimage.digest"]} | select(.["containerimage.digest"] == $audit[0].indexDigest)' \
+            "$out/build-metadata.json" > "$RUNNER_TEMP/review-artifacts/build-digest.json"
+          mv "$out/mycel-v0.27.1.oci.tar" "$RUNNER_TEMP/review-artifacts/"
+          cp "$out/oci-audit.json" "$out/tools.txt" "$RUNNER_TEMP/pinned-linux-tests.json" "$RUNNER_TEMP/review-artifacts/"
+          cd "$RUNNER_TEMP/review-artifacts"
+          sha256sum {mycel-v0.27.1.oci.tar,oci-audit.json,build-digest.json,tools.txt,pinned-linux-tests.json} > SHA256SUMS
+          jq -r '"OCI index: " + .indexDigest' oci-audit.json >> "$GITHUB_STEP_SUMMARY"
+          printf 'Built and audited an OCI archive only. No registry write, Lab run, promotion or release.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain approved build outputs for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mycel-v0.27.1-build-only-${{ github.run_id }}
+          path: ${{ runner.temp }}/review-artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

@@ -1,0 +1,69 @@
+{
+  "release": "v0.27.1",
+  "scope": "daemon-only",
+  "stage": "build-prepared",
+  "daemon": {
+    "revision": "a666ca601a7bd49927bb557bd4fe5b9943310a5b",
+    "tree": "ca51bc4f7cc789af124c7227e8988e24608a137a",
+    "archiveSHA256": "61a84b478fa6d857fee1f8de5e14c663d968a9a9d9e3e1d9e5f563b21e280c0c"
+  },
+  "api": {
+    "tag": "v0.27.0",
+    "revision": "d11381b2524e63979a0dacb6bce637327b55d2d9",
+    "tree": "c4f1d4615f02b5fdb77a9d2fd7817b6bfbf57bcc",
+    "archiveSHA256": "c920a81b4beab19b606df891d631d6f09c72e6c94577c7c42da4654c62f3c7f3"
+  },
+  "lab": {
+    "revision": "1aa19002ec0ff35abd596b18f8b615742a54b028",
+    "tree": "3ddbc4c2b9c62e0fa44555db49dec4e7a9d78445"
+  },
+  "build": {
+    "contextFormat": "git-archive-tar-v1",
+    "contextSHA256": "4868c0cd16499d2d6a91e0e2eb695d8809395749635e802c89f6692f9faa8364",
+    "identity": "docker-buildx-qualification-multiarch",
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "images": {
+      "buildkit": {
+        "ref": "docker.io/moby/buildkit@sha256:79cc6476ab1a3371c9afd8b44e7c55610057c43e18d9b39b68e2b0c2475cc1b6",
+        "resolvedTag": "v0.25.1",
+        "linux": {
+          "amd64": "sha256:dccc69dd895968c4f21aa9e43e715f25f0cedfce4b17f1014c88c307928e22fc",
+          "arm64": "sha256:8f251fda6057e9dffc54f7874b249920f15f1813e9b1406a0cebeca5e4ab1ad9"
+        }
+      },
+      "frontend": {
+        "ref": "docker.io/docker/dockerfile@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e",
+        "resolvedTag": "1.7",
+        "linux": {
+          "amd64": "sha256:b5f3b260a9678e1d83d2fce86eeddf79420b79147eaba2a25986f47133d73720",
+          "arm64": "sha256:c8678869a83fab70232869ba24acc1c0be661f4d65135c0eeacb6a8e78420fdd"
+        }
+      },
+      "go": {
+        "ref": "docker.io/library/golang@sha256:ac09a5f469f307e5da71e766b0bd59c9c49ea460a528cc3e6686513d64a6f1fb",
+        "resolvedTag": "1.25.5-alpine",
+        "linux": {
+          "amd64": "sha256:301db1784c200c7ec221a84672d0bd3ffdcf6c873bc9806482bbe730910924fb",
+          "arm64": "sha256:96bcb423a22896723f8ddddf96186d671ba71644af6c40067a27159d28ec0b15"
+        }
+      },
+      "alpine": {
+        "ref": "docker.io/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab",
+        "resolvedTag": "3.21",
+        "linux": {
+          "amd64": "sha256:2d8a11041a92082ba21e364dec73559ce44f1de69b60fa68315f6d3774e59117",
+          "arm64": "sha256:e77b401c86e6d0651b12ca45dea812bdf6ffca3b6e16662b7c116180e56ec9f7"
+        }
+      }
+    },
+    "export": "oci-archive-only",
+    "proposedRegistryRef": "docker.io/myceldb/mycel:qual-v0271-a666ca6"
+  },
+  "ociBuilt": false,
+  "qualified": false,
+  "published": false,
+  "deployed": false
+}
