@@ -66,17 +66,22 @@ func (s nativeLexicalTestScopes) ListIndexBuildScopes(context.Context) ([]indexs
 }
 
 type nativeLexicalTestGraph struct {
-	revision uint64
-	schema   schemamodel.DomainSchema
-	node     graphmodel.Node
-	pins     int
+	revision       uint64
+	schemaRevision uint64
+	schema         schemamodel.DomainSchema
+	node           graphmodel.Node
+	pins           int
 }
 
 func (g *nativeLexicalTestGraph) IndexBuildCurrentRevision(context.Context, string, string) (uint64, error) {
 	return g.revision, nil
 }
 func (g *nativeLexicalTestGraph) ReadDomainSchemaAtTransaction(context.Context, string, graphmodel.DomainID, uint64) (schemamodel.DomainSchema, uint64, error) {
-	return g.schema, g.revision, nil
+	served := g.schemaRevision
+	if served == 0 {
+		served = g.revision
+	}
+	return g.schema, served, nil
 }
 func (g *nativeLexicalTestGraph) ListNodes(_ context.Context, _ sessionmodel.GraphTransaction, _ int, token string) ([]graphmodel.Node, string, error) {
 	if token != "" {
@@ -156,7 +161,7 @@ func TestNativeLexicalRuntimeReconcilesActiveVersionAndExecutes(t *testing.T) {
 	}
 	nodeID := uuid.New()
 	ref := derivedmodel.DataRef{EntityKind: derivedmodel.EntityKindNode, EntityID: nodeID.String(), Kind: derivedmodel.DataKindProperty, FieldID: fieldID.String()}
-	graph := &nativeLexicalTestGraph{revision: 1, schema: schema, node: graphmodel.Node{ID: nodeID, DomainID: domainID, EntityRevision: 1, CanonicalFields: map[string]any{ref.Key(): "Graph Memory"}, DataRevisions: map[string]uint64{ref.Key(): 1}}}
+	graph := &nativeLexicalTestGraph{revision: 1, schemaRevision: 1, schema: schema, node: graphmodel.Node{ID: nodeID, DomainID: domainID, EntityRevision: 1, CanonicalFields: map[string]any{ref.Key(): "Graph Memory"}, DataRevisions: map[string]uint64{ref.Key(): 1}}}
 	binding := retrievalmodel.SecurityBinding{
 		PrincipalID: "principal", SpaceID: spaceID, DomainID: domainID.String(), AuthorizationRevision: "authorization-1",
 		SecurityPopulationID: populationID, SecurityPopulationVersionID: populationVersionID, MembershipPolicyFingerprint: membershipFingerprint, Class: indexmodel.SecurityPopulationHomogeneous,
