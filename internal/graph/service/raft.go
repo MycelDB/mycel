@@ -462,9 +462,11 @@ func (m *Module) applyGraphRaftCommand(ctx context.Context, apply consensus.Appl
 			return m.rememberRaftAppliedCommand(context.WithoutCancel(ctx), cmd.CommandID)
 		}
 		if errors.Is(err, ErrRevisionFenceConflict) {
-			if rememberErr := m.rememberRaftAppliedCommand(context.WithoutCancel(ctx), cmd.CommandID); rememberErr != nil {
-				return rememberErr
-			}
+			// A live revision-fence rejection is retryable after the caller
+			// refreshes its expected revision. Do not mark the command as
+			// applied: no local transaction result was committed, and marking it
+			// would make a deterministic retry appear successful while the
+			// post-apply receipt lookup still fails.
 			return err
 		}
 		if errors.Is(err, ErrConflict) {
