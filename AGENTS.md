@@ -60,6 +60,8 @@ When changing docs, run:
 make docs-check
 ```
 
+Cross-repository collaboration with Commonfolio follows [COMMONFOLIO-COLLABORATION.md](COMMONFOLIO-COLLABORATION.md). Read it before handling Commonfolio requests or making consumer-impacting changes.
+
 ## Common validation commands
 
 For docs-only changes:
