@@ -323,6 +323,12 @@ func profileDigestFromProto(value []byte) string {
 	if len(value) == 0 {
 		return ""
 	}
+	// Profile ETags and validation digests are opaque sha256:<hex> strings.
+	// profileDigestToProto preserves those strings as bytes because they are not
+	// valid hex as a whole; do not hex-encode their ASCII representation here.
+	if strings.HasPrefix(string(value), "sha256:") {
+		return string(value)
+	}
 	return hex.EncodeToString(value)
 }
 func profileDigestToProto(value string) []byte {
