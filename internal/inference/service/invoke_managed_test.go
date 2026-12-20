@@ -162,6 +162,20 @@ func TestManagedWorkloadModeHonorsSideEffectFreeResolveContract(t *testing.T) {
 	}
 }
 
+func TestCanonicalizeManagedInferenceResolveUsesPersistedWorkerUUID(t *testing.T) {
+	request := canonicalizeManagedInferenceResolve(inferenceruntime.ResolveRequest{
+		ActorPrincipalID:      " automation ",
+		OnBehalfOfPrincipalID: "automation",
+	})
+	if request.ActorPrincipalID != managedGenerationPrincipalID || request.OnBehalfOfPrincipalID != managedGenerationPrincipalID {
+		t.Fatalf("canonical managed principals = actor=%q on_behalf_of=%q", request.ActorPrincipalID, request.OnBehalfOfPrincipalID)
+	}
+	preserved := canonicalizeManagedInferenceResolve(inferenceruntime.ResolveRequest{ActorPrincipalID: "owner-id", OnBehalfOfPrincipalID: "owner-id"})
+	if preserved.ActorPrincipalID != "owner-id" || preserved.OnBehalfOfPrincipalID != "owner-id" {
+		t.Fatalf("non-legacy principals changed: %+v", preserved)
+	}
+}
+
 func TestManagedEmbeddingCompletionUsesSanitizedCallerFailureReason(t *testing.T) {
 	ctx := context.Background()
 	fixture := newManagedEmbeddingAttemptFixture(t, 2)
