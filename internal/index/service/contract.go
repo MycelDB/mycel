@@ -81,7 +81,11 @@ func (r *CatalogContractResolver) ResolveVectorContract(ctx context.Context, sco
 	if err != nil {
 		return VectorContract{}, err
 	}
-	if typeItem.SpaceID != scope.SpaceID || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
+	// Embedding types are global catalog contracts. Their SpaceID identifies the
+	// vector space (for example, a provider/model space), not the workspace whose
+	// embedding definition versions are being indexed. Definition versions above
+	// remain responsible for enforcing the request workspace and domain scope.
+	if strings.TrimSpace(typeItem.SpaceID) == "" || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
 		return VectorContract{}, fmt.Errorf("%w: embedding type is unavailable for new index use", ErrPreconditionChanged)
 	}
 	if typeItem.StructuralFingerprint == "" || typeItem.StructuralFingerprint != definitionFingerprint {
