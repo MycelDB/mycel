@@ -219,6 +219,21 @@ func TestCustomChangeBatchValidationFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCustomChangeBatchValidationAcceptsSearchProfileCatalog(t *testing.T) {
+	domainID := domaingraph.DomainID(uuid.New())
+	schema := schemamodel.DomainSchema{DomainID: domainID, Name: "documents", Mode: schemamodel.SchemaModeStrict}
+	valid := []byte(`{"version":1,"operation":"CREATE_SEARCH_PROFILE","revision":1,"result_kind":"SEARCH_PROFILE","result_id":"fixture"}`)
+	if err := validateCustomChangeBatch(graphCommitRecord{DomainSchema: &schema, ChangeBatchKind: graphstorage.ChangeBatchKindSearchProfileCatalog, ChangeBatchPayload: valid}); err != nil {
+		t.Fatalf("valid search profile catalog change batch rejected: %v", err)
+	}
+	if err := validateCustomChangeBatch(graphCommitRecord{DomainSchema: &schema, ChangeBatchKind: graphstorage.ChangeBatchKindSearchProfileCatalog, ChangeBatchPayload: []byte(`{"version":1,"operation":"NOT_SUPPORTED","revision":1,"result_kind":"SEARCH_PROFILE","result_id":"fixture"}`)}); err == nil {
+		t.Fatal("unsupported search profile catalog operation was accepted")
+	}
+	if err := validateCustomChangeBatch(graphCommitRecord{DomainSchema: &schema, PutNodes: []domaingraph.Node{{ID: uuid.New(), DomainID: domainID}}, ChangeBatchKind: graphstorage.ChangeBatchKindSearchProfileCatalog, ChangeBatchPayload: valid}); err == nil {
+		t.Fatal("search profile catalog change batch with graph mutations was accepted")
+	}
+}
+
 func TestGraphSnapshotPreservesAuthoritativeSchemaCatalogWatermark(t *testing.T) {
 	ctx := context.Background()
 	partitionCount := uint32(64)

@@ -15,6 +15,7 @@ import (
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
+	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	config "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	daemonruntime "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
@@ -565,6 +566,49 @@ func TestGraphRaftLiveSupersededStaleCommitStillConflicts(t *testing.T) {
 	ctx, m, _, _, _, _, cmd := supersededGraphCommitFixture(t, "graph-commit-stale-live")
 	if err := applyGraphRaftCommand(ctx, m, 2, cmd); !errors.Is(err, ErrConflict) {
 		t.Fatalf("live stale ApplyCommand() error = %v, want ErrConflict", err)
+	}
+}
+
+func TestGraphRaftRevisionFenceRejectionDoesNotPoisonCommandID(t *testing.T) {
+	ctx := context.Background()
+	m := newTestGraphRaftModule(t, ctx, t.TempDir())
+	spaceID := uuid.NewString()
+	domainID := uuid.New()
+	seed := domaingraph.Node{ID: uuid.New(), DomainID: domaingraph.DomainID(domainID), Content: "seed"}
+	if _, _, _, err := m.applyGraphCommitRecord(ctx, graphCommitRecord{SpaceID: spaceID, DomainID: domainID.String(), PutNodes: []domaingraph.Node{seed}, OperationCount: 1}); err != nil {
+		t.Fatalf("seed graph commit: %v", err)
+	}
+
+	commandID := "graph-commit-revision-fence-retry"
+	node := domaingraph.Node{ID: uuid.New(), DomainID: domaingraph.DomainID(domainID), Content: "retryable"}
+	staleRecord := graphCommitRecord{SpaceID: spaceID, DomainID: domainID.String(), BaseRevision: 0, RevisionFences: []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 0}}, PutNodes: []domaingraph.Node{node}, OperationCount: 1}
+	staleCommand, err := m.buildGraphCommitRaftCommand(staleRecord, 64, commandID)
+	if err != nil {
+		t.Fatalf("build stale graph command: %v", err)
+	}
+	if err := m.applyGraphRaftCommand(ctx, consensus.ApplyContext{RaftIndex: 2, RaftTerm: 1}, staleCommand, 64); !errors.Is(err, ErrRevisionFenceConflict) {
+		t.Fatalf("stale ApplyCommand() error = %v, want ErrRevisionFenceConflict", err)
+	}
+	if _, ok := m.raftAppliedCommands[commandID]; ok {
+		t.Fatal("revision-fence rejection was marked as applied")
+	}
+
+	retryRecord := staleRecord
+	retryRecord.BaseRevision = 1
+	retryRecord.RevisionFences = []graphstorage.RevisionFence{{Kind: "domain", ID: domainID, Revision: 1}}
+	retryCommand, err := m.buildGraphCommitRaftCommand(retryRecord, 64, commandID)
+	if err != nil {
+		t.Fatalf("build retry graph command: %v", err)
+	}
+	if err := m.applyGraphRaftCommand(ctx, consensus.ApplyContext{RaftIndex: 3, RaftTerm: 1}, retryCommand, 64); err != nil {
+		t.Fatalf("retry ApplyCommand() error = %v", err)
+	}
+	store, err := m.store(ctx, spaceID, domainID.String())
+	if err != nil {
+		t.Fatalf("store() error = %v", err)
+	}
+	if _, err := store.GetNode(ctx, node.ID); err != nil {
+		t.Fatalf("retry node was not committed: %v", err)
 	}
 }
 

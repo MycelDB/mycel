@@ -19,6 +19,7 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 	if profileVersionID, managed, err := m.managedProfileVersionForInvoke(ctx, req); err != nil {
 		return inferenceruntime.InvokeResponse{}, err
 	} else if managed {
+		req.Resolve = canonicalizeManagedInferenceResolve(req.Resolve)
 		return m.invokeManagedInference(ctx, req, profileVersionID, started)
 	}
 	if req.Resolve.SemanticIndexID == "" {

@@ -567,12 +567,13 @@ func (s *nativeLexicalRuntimeService) prepareVersion(ctx context.Context, versio
 	if err != nil || domainID == uuid.Nil {
 		return nil, errors.New("native lexical domain identity is invalid")
 	}
-	schema, served, err := s.graph.ReadDomainSchemaAtTransaction(ctx, version.SpaceID, graphmodel.DomainID(domainID), revision)
+	// The authority returns the schema revision at which the schema last
+	// changed, not the requested graph transaction revision. A graph can have
+	// later data-only transactions while the schema remains valid for this
+	// historical build snapshot.
+	schema, _, err := s.graph.ReadDomainSchemaAtTransaction(ctx, version.SpaceID, graphmodel.DomainID(domainID), revision)
 	if err != nil {
 		return nil, err
-	}
-	if served != revision {
-		return nil, errors.New("native lexical schema revision changed during preparation")
 	}
 	plan, err := lexicaldocument.Compile(schema, version)
 	if err != nil {
@@ -624,12 +625,11 @@ func (s *nativeLexicalRuntimeService) publishRevision(ctx context.Context, state
 			_ = releaseGraph()
 		}
 	}()
-	schema, served, err := s.graph.ReadDomainSchemaAtTransaction(ctx, state.version.SpaceID, graphmodel.DomainID(uuid.MustParse(state.version.DomainID)), revision)
+	// The schema revision may be older than the graph transaction revision;
+	// schema history is valid for later data-only graph snapshots.
+	schema, _, err := s.graph.ReadDomainSchemaAtTransaction(ctx, state.version.SpaceID, graphmodel.DomainID(uuid.MustParse(state.version.DomainID)), revision)
 	if err != nil {
 		return err
-	}
-	if served != revision {
-		return errors.New("native lexical schema revision changed during publication")
 	}
 	plan, err := lexicaldocument.Compile(schema, state.version)
 	if err != nil {

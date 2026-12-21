@@ -114,17 +114,31 @@ func validateCustomChangeBatch(payload graphCommitRecord) error {
 		}
 		return nil
 	}
-	if kind != graphstorage.ChangeBatchKindIndexCatalog {
+	if kind != graphstorage.ChangeBatchKindIndexCatalog && kind != graphstorage.ChangeBatchKindSearchProfileCatalog {
 		return fmt.Errorf("unsupported graph change batch kind %q", kind)
 	}
 	if payload.DomainSchema == nil || payload.DeleteDomainSchema || len(payload.PutNodes) != 0 || len(payload.NodePatches) != 0 || len(payload.DeleteNodeIDs) != 0 || len(payload.PutEdges) != 0 || len(payload.DeleteEdgeIDs) != 0 || recordHasEmbeddingMutation(payload) {
-		return fmt.Errorf("index catalog change batch requires one schema/catalog-only mutation")
+		label := "index catalog"
+		if kind == graphstorage.ChangeBatchKindSearchProfileCatalog {
+			label = "search profile catalog"
+		}
+		return fmt.Errorf("%s change batch requires one schema/catalog-only mutation", label)
 	}
-	var batch graphstorage.IndexCatalogChangeBatch
+	if kind == graphstorage.ChangeBatchKindIndexCatalog {
+		var batch graphstorage.IndexCatalogChangeBatch
+		if len(payload.ChangeBatchPayload) == 0 || json.Unmarshal(payload.ChangeBatchPayload, &batch) != nil {
+			return fmt.Errorf("index catalog change batch payload must be valid JSON")
+		}
+		if _, err := graphstorage.EncodeIndexCatalogChangeBatch(batch); err != nil {
+			return err
+		}
+		return nil
+	}
+	var batch graphstorage.SearchProfileCatalogChangeBatch
 	if len(payload.ChangeBatchPayload) == 0 || json.Unmarshal(payload.ChangeBatchPayload, &batch) != nil {
-		return fmt.Errorf("index catalog change batch payload must be valid JSON")
+		return fmt.Errorf("search profile catalog change batch payload must be valid JSON")
 	}
-	if _, err := graphstorage.EncodeIndexCatalogChangeBatch(batch); err != nil {
+	if _, err := graphstorage.EncodeSearchProfileCatalogChangeBatch(batch); err != nil {
 		return err
 	}
 	return nil
