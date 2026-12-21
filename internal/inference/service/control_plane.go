@@ -549,9 +549,7 @@ func applyInferenceControlMutationToState(state *inferenceControlState, mutation
 		if mutation.ExpectedETag != "" && version.ETag != mutation.ExpectedETag {
 			return status.Error(codes.Aborted, "inference catalog version etag precondition changed")
 		}
-		if state.Resources[version.ResourceID].ActiveVersionID == version.ID {
-			return status.Error(codes.FailedPrecondition, "active inference catalog version cannot be retired")
-		}
+		resource := state.Resources[version.ResourceID]
 		if version.Lifecycle != catalogmodel.LifecycleActive && version.Lifecycle != catalogmodel.LifecycleDeprecated {
 			return status.Error(codes.FailedPrecondition, "inference catalog version cannot transition to retired")
 		}
@@ -593,6 +591,13 @@ func applyInferenceControlMutationToState(state *inferenceControlState, mutation
 		version.UpdateRevision = nextRevision
 		version.ETag = inferenceCatalogVersionETag(version)
 		state.CatalogVersions[version.ID] = version
+		if resource.ActiveVersionID == version.ID {
+			resource.ActiveVersionID = ""
+			resource.UpdateTime = mutation.At
+			resource.UpdateRevision = nextRevision
+			resource.ETag = inferenceCatalogResourceETag(resource)
+			state.Resources[resource.ID] = resource
+		}
 	default:
 		handled, err := applyManagedInferenceControlMutation(state, mutation, nextRevision)
 		if handled {
