@@ -47,6 +47,9 @@ func (f *FakeConnector) Embed(ctx context.Context, req EmbeddingRequest) (Embedd
 			if dimensions == 0 {
 				dimensions = tokenBasisDimensions(req.Model.ProviderModelName)
 			}
+			if dimensions == 0 {
+				dimensions = 8
+			}
 			vector, err = tokenBasisV1(req.Input, dimensions)
 			if err != nil {
 				return EmbeddingResponse{ProviderRequestID: "fake"}, err
