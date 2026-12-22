@@ -127,7 +127,7 @@ func fakeFixtureFromRequest(req EmbeddingRequest) (fakeFixtureConfig, string, bo
 		if err := decoder.Decode(&config); err != nil {
 			return fakeFixtureConfig{}, "", true, errors.New("fake fixture metadata is invalid")
 		}
-		if err := validateFakeFixtureConfig(config, req.Model.EmbeddingDims); err != nil {
+		if err := validateFakeFixtureConfig(config, tokenBasisRequestDimensions(req.Model)); err != nil {
 			return fakeFixtureConfig{}, "", true, err
 		}
 		canonical, err := json.Marshal(config)
@@ -257,6 +257,17 @@ func fakeFixtureScopeDigest(req EmbeddingRequest, configHash string) string {
 	canonical, _ := json.Marshal(identity)
 	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:])
+}
+
+func tokenBasisRequestDimensions(model domaininference.Model) int {
+	dimensions := model.EmbeddingDims
+	if dimensions == 0 && strings.HasPrefix(strings.TrimSpace(model.ProviderModelName), "mycel/token-basis-v1") {
+		dimensions = tokenBasisDimensions(model.ProviderModelName)
+		if dimensions == 0 {
+			dimensions = 8
+		}
+	}
+	return dimensions
 }
 
 func tokenBasisDimensions(model string) int {
@@ -454,7 +465,7 @@ func (f *FakeConnector) executeFakeFixture(ctx context.Context, req EmbeddingReq
 		f.recordFakeFixtureCompletion(selection.stateKey, selection.generation, "failed")
 		return EmbeddingResponse{ProviderRequestID: requestID}, ConnectorError{Code: code, Retryable: kind == "retryable-error", Err: errors.New("fake fixture scripted error")}
 	}
-	dimensions := req.Model.EmbeddingDims
+	dimensions := tokenBasisRequestDimensions(req.Model)
 	if kind == "wrong-dimensions" {
 		dimensions = selection.outcome.Dimensions
 		if dimensions == 0 {

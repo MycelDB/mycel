@@ -43,13 +43,7 @@ func (f *FakeConnector) Embed(ctx context.Context, req EmbeddingRequest) (Embedd
 	}
 	if len(vector) == 0 {
 		if strings.HasPrefix(strings.TrimSpace(req.Model.ProviderModelName), "mycel/token-basis-v1") {
-			dimensions := req.Model.EmbeddingDims
-			if dimensions == 0 {
-				dimensions = tokenBasisDimensions(req.Model.ProviderModelName)
-			}
-			if dimensions == 0 {
-				dimensions = 8
-			}
+			dimensions := tokenBasisRequestDimensions(req.Model)
 			vector, err = tokenBasisV1(req.Input, dimensions)
 			if err != nil {
 				return EmbeddingResponse{ProviderRequestID: "fake"}, err
