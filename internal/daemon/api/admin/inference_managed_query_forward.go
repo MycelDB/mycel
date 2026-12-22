@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"strings"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
+	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -106,6 +109,26 @@ func managedQueryCaller(ctx context.Context) (daemonauth.Principal, error) {
 		return daemonauth.Principal{}, status.Error(codes.Unauthenticated, "managed query forwarding requires an authenticated principal")
 	}
 	return caller, nil
+}
+
+func (s *AdminInferenceService) ForwardManagedQueryEmbeddingTypeRead(ctx context.Context, id catalogmodel.EmbeddingTypeID) (catalogmodel.EmbeddingType, error) {
+	caller, err := managedQueryCaller(ctx)
+	if err != nil {
+		return catalogmodel.EmbeddingType{}, err
+	}
+	payload, err := proto.Marshal(&adminv1.GetEmbeddingTypeRequest{EmbeddingTypeId: string(id)})
+	if err != nil {
+		return catalogmodel.EmbeddingType{}, status.Error(codes.Internal, "encode managed query embedding type read")
+	}
+	encoded, err := s.forwardManagedQuery(ctx, caller, backend.EmbeddingCatalogInternalGet, payload)
+	if err != nil {
+		return catalogmodel.EmbeddingType{}, err
+	}
+	response := new(adminv1.GetEmbeddingTypeResponse)
+	if err := proto.Unmarshal(encoded, response); err != nil {
+		return catalogmodel.EmbeddingType{}, status.Error(codes.Unavailable, "invalid managed query embedding type response")
+	}
+	return embeddingTypeFromProto(response.GetEmbeddingType())
 }
 
 func (s *AdminInferenceService) ForwardManagedQueryProfile(ctx context.Context, scope domaininference.ResourceScope, id string) (domaininference.InferenceProfileVersion, error) {

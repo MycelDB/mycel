@@ -21,6 +21,7 @@ import (
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/filestore"
 	"github.com/myceldb/mycel/internal/fsperm"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	runtime "github.com/myceldb/mycel/internal/runtime"
 	"github.com/myceldb/mycel/internal/wal"
 	"google.golang.org/grpc/codes"
@@ -239,6 +240,13 @@ func (m *Module) GetEmbeddingType(ctx context.Context, id model.EmbeddingTypeID)
 		return model.EmbeddingType{}, err
 	}
 	if forwarder := m.readForwarderForReplica(); forwarder != nil {
+		if inferenceruntime.IsManagedQueryContext(ctx) {
+			if queryForwarder, ok := forwarder.(interface {
+				ForwardManagedQueryEmbeddingTypeRead(context.Context, model.EmbeddingTypeID) (model.EmbeddingType, error)
+			}); ok {
+				return queryForwarder.ForwardManagedQueryEmbeddingTypeRead(ctx, id)
+			}
+		}
 		return forwarder.ForwardEmbeddingTypeRead(ctx, id)
 	}
 	if err := m.EnsureLinearizableRead(ctx); err != nil {
