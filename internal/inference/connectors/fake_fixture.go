@@ -263,7 +263,7 @@ func fakeFixtureScopeDigest(req EmbeddingRequest, configHash string) string {
 func tokenBasisRequestDimensions(req EmbeddingRequest) int {
 	model := req.Model
 	dimensions := model.EmbeddingDims
-	if dimensions == 0 && (strings.HasPrefix(strings.TrimSpace(model.ProviderModelName), "mycel/token-basis-v1") || strings.TrimSpace(req.Endpoint.Key) == "mycel-fixture" || strings.TrimSpace(req.Endpoint.BaseURL) != "" || model.ID != uuid.Nil) {
+	if dimensions == 0 && (strings.HasPrefix(strings.TrimSpace(model.ProviderModelName), "mycel/token-basis-v1") || strings.TrimSpace(req.Endpoint.Key) == "mycel-fixture" || strings.TrimSpace(req.Endpoint.BaseURL) != "" || model.ID != uuid.Nil || req.Endpoint.ID != uuid.Nil || req.Capability.ID != uuid.Nil) {
 		dimensions = tokenBasisDimensions(model.ProviderModelName)
 		if dimensions == 0 {
 			dimensions = 8
