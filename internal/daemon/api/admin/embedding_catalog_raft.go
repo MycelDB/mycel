@@ -190,7 +190,11 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	if err := r.validateSession(ctx, caller); err != nil {
 		return nil, err
 	}
-	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet || req.Operation == backend.EmbeddingCatalogInternalManagedQueryProfile || req.Operation == backend.EmbeddingCatalogInternalManagedQueryResolve || req.Operation == backend.EmbeddingCatalogInternalManagedQueryInvoke || req.Operation == backend.EmbeddingCatalogInternalManagedQueryAttempt
+	managedQuery := req.Operation == backend.EmbeddingCatalogInternalManagedQueryProfile || req.Operation == backend.EmbeddingCatalogInternalManagedQueryResolve || req.Operation == backend.EmbeddingCatalogInternalManagedQueryInvoke || req.Operation == backend.EmbeddingCatalogInternalManagedQueryAttempt
+	if managedQuery {
+		ctx = inferenceruntime.WithManagedQueryContext(ctx)
+	}
+	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet || managedQuery
 	if !internal {
 		if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
 			return nil, err
