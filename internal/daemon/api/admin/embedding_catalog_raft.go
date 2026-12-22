@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const embeddingCatalogTimeout = 5 * time.Second
@@ -187,7 +188,7 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	if err := r.validateSession(ctx, caller); err != nil {
 		return nil, err
 	}
-	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet
+	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet
 	if !internal {
 		if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
 			return nil, err
@@ -207,6 +208,29 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 			return nil, status.Error(codes.InvalidArgument, "invalid ListEmbeddingTypes request")
 		}
 		reply, err = s.listEmbeddingTypes(ctx, read)
+	case backend.EmbeddingCatalogInternalPopulationGet:
+		read := struct {
+			SpaceID  string `json:"space_id"`
+			DomainID string `json:"domain_id"`
+		}{}
+		if err := json.Unmarshal(req.Payload, &read); err != nil || read.SpaceID == "" || read.DomainID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid domain access population read request")
+		}
+		populationSource, ok := s.authorizer.(interface {
+			ClassifyDomainAccessPopulation(context.Context, string, string) (principalservice.DomainAccessPopulation, error)
+		})
+		if !ok {
+			return nil, status.Error(codes.Unavailable, "domain access population source is unavailable")
+		}
+		population, populationErr := populationSource.ClassifyDomainAccessPopulation(ctx, read.SpaceID, read.DomainID)
+		if populationErr != nil {
+			return nil, populationErr
+		}
+		encoded, encodeErr := json.Marshal(population)
+		if encodeErr != nil {
+			return nil, status.Error(codes.Internal, "encode domain access population response")
+		}
+		reply = &wrapperspb.BytesValue{Value: encoded}
 	case backend.EmbeddingCatalogInternalUsageClaimGet:
 		read := new(embeddingCatalogUsageClaimRead)
 		if err := json.Unmarshal(req.Payload, read); err != nil || read.UsageClaimID == "" {

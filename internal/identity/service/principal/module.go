@@ -27,6 +27,14 @@ import (
 	"github.com/myceldb/mycel/internal/wal"
 )
 
+// PopulationReadForwarder routes the domain-access population read to the
+// System leader when an index mutation is executing on a graph-partition
+// leader. This is an explicit authenticated cross-group bridge; it is not a
+// replica-local fallback.
+type PopulationReadForwarder interface {
+	ForwardDomainAccessPopulationRead(context.Context, string, string) (DomainAccessPopulation, error)
+}
+
 type Module struct {
 	mu                  sync.Mutex
 	store               Store
@@ -38,10 +46,33 @@ type Module struct {
 	walWaiter           *wal.ApplyWaiter
 	writeAllowed        func() error
 	raftGroups          *consensus.MultiGroup
+	populationForwarder PopulationReadForwarder
 	raftAppliedCommands map[string]RaftAppliedCommand
 }
 
 func NewModule() *Module { return &Module{gate: quiesce.NewGate(ModuleName)} }
+
+// WithPopulationReadForwarder installs the explicit bridge used only when a
+// graph-partition leader needs authoritative System-owned authorization state.
+func (m *Module) WithPopulationReadForwarder(forwarder PopulationReadForwarder) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.populationForwarder = forwarder
+}
+
+func (m *Module) populationReadForwarderForReplica() PopulationReadForwarder {
+	m.mu.Lock()
+	groups, forwarder := m.raftGroups, m.populationForwarder
+	m.mu.Unlock()
+	if groups == nil || forwarder == nil {
+		return nil
+	}
+	group, ok := groups.Group(consensus.SystemGroupID)
+	if !ok || group == nil || group.Leader() == 0 || group.Leader() == groups.NodeID() {
+		return nil
+	}
+	return forwarder
+}
 
 func (m *Module) Name() string { return ModuleName }
 

@@ -9,10 +9,12 @@ import (
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type embeddingCatalogUsageClaimRead struct {
@@ -34,6 +36,25 @@ func (s *AdminInferenceService) ForwardEmbeddingTypeRead(ctx context.Context, id
 		return catalogmodel.EmbeddingType{}, err
 	}
 	return embeddingTypeFromProto(reply.GetEmbeddingType())
+}
+
+func (s *AdminInferenceService) ForwardDomainAccessPopulationRead(ctx context.Context, spaceID, domainID string) (principalservice.DomainAccessPopulation, error) {
+	payload, err := json.Marshal(struct {
+		SpaceID  string `json:"space_id"`
+		DomainID string `json:"domain_id"`
+	}{SpaceID: spaceID, DomainID: domainID})
+	if err != nil {
+		return principalservice.DomainAccessPopulation{}, status.Error(codes.Internal, "encode domain access population read")
+	}
+	reply := new(wrapperspb.BytesValue)
+	if err := s.forwardInternalEmbeddingCatalogRead(ctx, backend.EmbeddingCatalogInternalPopulationGet, payload, reply); err != nil {
+		return principalservice.DomainAccessPopulation{}, err
+	}
+	var population principalservice.DomainAccessPopulation
+	if err := json.Unmarshal(reply.GetValue(), &population); err != nil || population.Class == "" || population.MembershipPolicyFingerprint == "" || population.AuthorizationRevision == "" {
+		return principalservice.DomainAccessPopulation{}, status.Error(codes.Unavailable, "invalid domain access population response from System leader")
+	}
+	return population, nil
 }
 
 func (s *AdminInferenceService) ForwardUsageClaimRead(ctx context.Context, id catalogmodel.UsageClaimID) (catalogmodel.UsageClaim, error) {
