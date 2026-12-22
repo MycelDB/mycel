@@ -40,6 +40,10 @@ If the leader is unreachable, changes, or does not support the peer RPC
 (during a rolling upgrade), the follower does not retry or substitute local
 data. A read also fails when no fresh quorum proof can be established.
 Standalone reads, catalog writes, and usage-claim operations are unchanged.
+Domain-owned mutations have one additional narrow bridge: when a graph
+partition leader is not the System leader, their internal embedding-type and
+usage-claim reads forward to the System leader over the same authenticated
+peer path. They never substitute replica-local catalog state.
 
 `AdminInferenceCatalogService`:
 

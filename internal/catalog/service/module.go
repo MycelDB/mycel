@@ -115,6 +115,15 @@ type ReserveUsageClaimInput struct {
 	OperationIdentity string
 }
 
+// ReadForwarder routes the small set of catalog reads needed by a
+// domain-owned mutation to the System leader when that mutation is executing
+// on a different graph-partition leader. Ordinary catalog reads remain
+// leader-only; this is an explicit cross-group bridge, not a replica fallback.
+type ReadForwarder interface {
+	ForwardEmbeddingTypeRead(context.Context, model.EmbeddingTypeID) (model.EmbeddingType, error)
+	ForwardUsageClaimRead(context.Context, model.UsageClaimID) (model.UsageClaim, error)
+}
+
 // UsageClaimReconciliationCandidate is locally applied system-Raft evidence
 // consumed only by root-authority leaders. The subsequent global mutation
 // revalidates lifecycle, fingerprint, and claim-state constraints in system
@@ -125,14 +134,15 @@ type UsageClaimReconciliationCandidate struct {
 }
 
 type Module struct {
-	mu           sync.RWMutex
-	applyMu      sync.Mutex
-	dataDir      string
-	path         string
-	encryption   *encryption.Service
-	state        state
-	raftGroups   *consensus.MultiGroup
-	writeAllowed func() error
+	mu            sync.RWMutex
+	applyMu       sync.Mutex
+	dataDir       string
+	path          string
+	encryption    *encryption.Service
+	state         state
+	raftGroups    *consensus.MultiGroup
+	writeAllowed  func() error
+	readForwarder ReadForwarder
 }
 
 func NewModule() *Module { return &Module{} }
@@ -163,6 +173,26 @@ func (m *Module) EnableExperimentalRaft(groups *consensus.MultiGroup) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.raftGroups = groups
+}
+
+func (m *Module) WithReadForwarder(forwarder ReadForwarder) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.readForwarder = forwarder
+}
+
+func (m *Module) readForwarderForReplica() ReadForwarder {
+	m.mu.RLock()
+	groups, forwarder := m.raftGroups, m.readForwarder
+	m.mu.RUnlock()
+	if groups == nil || forwarder == nil {
+		return nil
+	}
+	group, ok := groups.Group(consensus.SystemGroupID)
+	if !ok || group == nil || group.Leader() == 0 || group.Leader() == groups.NodeID() {
+		return nil
+	}
+	return forwarder
 }
 
 func (m *Module) EnsureLinearizableRead(ctx context.Context) error {
@@ -207,6 +237,9 @@ func (m *Module) CreateEmbeddingType(ctx context.Context, input CreateEmbeddingT
 func (m *Module) GetEmbeddingType(ctx context.Context, id model.EmbeddingTypeID) (model.EmbeddingType, error) {
 	if err := ctx.Err(); err != nil {
 		return model.EmbeddingType{}, err
+	}
+	if forwarder := m.readForwarderForReplica(); forwarder != nil {
+		return forwarder.ForwardEmbeddingTypeRead(ctx, id)
 	}
 	if err := m.EnsureLinearizableRead(ctx); err != nil {
 		return model.EmbeddingType{}, err
@@ -405,6 +438,9 @@ func (m *Module) GetCatalogOperation(ctx context.Context, id model.CatalogOperat
 func (m *Module) GetUsageClaim(ctx context.Context, id model.UsageClaimID) (model.UsageClaim, error) {
 	if err := ctx.Err(); err != nil {
 		return model.UsageClaim{}, err
+	}
+	if forwarder := m.readForwarderForReplica(); forwarder != nil {
+		return forwarder.ForwardUsageClaimRead(ctx, id)
 	}
 	if err := m.EnsureLinearizableRead(ctx); err != nil {
 		return model.UsageClaim{}, err

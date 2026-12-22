@@ -288,6 +288,7 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			func(ctx context.Context, caller daemonauth.Principal) error {
 				return validateAuthSession(ctx, cfg.PrincipalManager, caller)
 			})
+		cfg.CatalogManager.WithReadForwarder(adminInference)
 		if svc, ok := cfg.ClusteringServer.(*backend.Service); ok {
 			svc.WithEmbeddingCatalogReader(adminInference.ReadForwardedEmbeddingCatalog)
 		}

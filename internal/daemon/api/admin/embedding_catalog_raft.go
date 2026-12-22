@@ -2,9 +2,11 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"time"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
@@ -132,6 +134,14 @@ func (r *embeddingCatalogRaft) forward(ctx context.Context, route embeddingCatal
 	if err != nil {
 		return status.Error(codes.InvalidArgument, "invalid embedding catalog request")
 	}
+	return r.forwardPayload(ctx, route, caller, op, payload, reply)
+}
+
+func (r *embeddingCatalogRaft) forwardPayload(ctx context.Context, route embeddingCatalogRoute, caller daemonauth.Principal, op backend.EmbeddingCatalogOperation, payload []byte, reply proto.Message) error {
+	leader := route.state.Leader
+	if uint64(leader) > uint64(len(r.addrs)) || r.addrs[leader-1] == "" {
+		return errEmbeddingCatalogRoute
+	}
 	result, err := r.client.ReadEmbeddingCatalog(ctx, r.addrs[leader-1], backend.EmbeddingCatalogRead{
 		ClusterID: route.clusterID, SourceNodeID: uint64(route.local), LeaderNodeID: uint64(leader), LeaderTerm: route.state.Term,
 		PrincipalID: caller.PrincipalID, AuthSessionID: caller.AuthSessionID, Operation: op, Payload: payload,
@@ -184,6 +194,20 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 			return nil, status.Error(codes.InvalidArgument, "invalid ListEmbeddingTypes request")
 		}
 		reply, err = s.listEmbeddingTypes(ctx, read)
+	case backend.EmbeddingCatalogUsageClaimGet:
+		read := new(embeddingCatalogUsageClaimRead)
+		if err := json.Unmarshal(req.Payload, read); err != nil || read.UsageClaimID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid usage claim read request")
+		}
+		catalog, catalogErr := s.requireEmbeddingTypeCatalog()
+		if catalogErr != nil {
+			return nil, catalogErr
+		}
+		claim, claimErr := catalog.GetUsageClaim(ctx, catalogmodel.UsageClaimID(read.UsageClaimID))
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		reply = &adminv1.ListEmbeddingTypeUsageClaimsResponse{UsageClaims: []*adminv1.EmbeddingTypeUsageClaim{usageClaimToProto(claim)}}
 	default:
 		return nil, status.Error(codes.InvalidArgument, "unknown embedding catalog read operation")
 	}
