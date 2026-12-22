@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"strings"
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
@@ -165,7 +164,6 @@ func (s *AdminInferenceService) ForwardManagedQueryResolve(ctx context.Context, 
 		return inferenceruntime.ResolveResult{}, err
 	}
 	if strings.TrimSpace(req.ActorPrincipalID) != caller.PrincipalID {
-		log.Printf("managed query resolve principal mismatch actor=%q caller=%q on_behalf=%q", strings.TrimSpace(req.ActorPrincipalID), caller.PrincipalID, strings.TrimSpace(req.OnBehalfOfPrincipalID))
 		return inferenceruntime.ResolveResult{}, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
 	}
 	payload, err := json.Marshal(req)
@@ -189,7 +187,6 @@ func (s *AdminInferenceService) ForwardManagedQueryInvoke(ctx context.Context, r
 		return inferenceruntime.InvokeResponse{}, err
 	}
 	if strings.TrimSpace(req.Resolve.ActorPrincipalID) != caller.PrincipalID {
-		log.Printf("managed query invoke principal mismatch actor=%q caller=%q on_behalf=%q", strings.TrimSpace(req.Resolve.ActorPrincipalID), caller.PrincipalID, strings.TrimSpace(req.Resolve.OnBehalfOfPrincipalID))
 		return inferenceruntime.InvokeResponse{}, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
 	}
 	payload, err := json.Marshal(managedQueryInvokePayload(req))

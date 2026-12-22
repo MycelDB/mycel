@@ -16,7 +16,8 @@ import (
 
 func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
 	started := time.Now().UTC()
-	if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
+	managedRequest := strings.TrimSpace(req.ManagedProfileVersionID) != "" || strings.TrimSpace(req.Resolve.ProfileRef) != ""
+	if forwarder := m.managedQueryForwarderForRequest(ctx, managedRequest); forwarder != nil {
 		profileVersionID := strings.TrimSpace(req.ManagedProfileVersionID)
 		if profileVersionID == "" {
 			profileVersionID = strings.TrimSpace(req.Resolve.ProfileRef)

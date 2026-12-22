@@ -105,7 +105,11 @@ func (m *Module) WithManagedQueryForwarder(forwarder ManagedQueryForwarder) *Mod
 }
 
 func (m *Module) managedQueryForwarderFor(ctx context.Context) ManagedQueryForwarder {
-	if !inferenceruntime.IsManagedQueryContext(ctx) {
+	return m.managedQueryForwarderForRequest(ctx, false)
+}
+
+func (m *Module) managedQueryForwarderForRequest(ctx context.Context, managedRequest bool) ManagedQueryForwarder {
+	if !managedRequest && !inferenceruntime.IsManagedQueryContext(ctx) {
 		return nil
 	}
 	m.mu.Lock()

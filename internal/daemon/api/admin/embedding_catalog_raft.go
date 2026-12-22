@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -189,7 +188,6 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	caller := daemonauth.Principal{PrincipalID: req.PrincipalID, AuthSessionID: req.AuthSessionID}
 	ctx = daemonauth.ContextWithPrincipal(ctx, caller)
 	if err := r.validateSession(ctx, caller); err != nil {
-		log.Printf("forwarded catalog session validation failed operation=%d code=%s", req.Operation, status.Code(err))
 		return nil, err
 	}
 	managedQuery := req.Operation == backend.EmbeddingCatalogInternalManagedQueryProfile || req.Operation == backend.EmbeddingCatalogInternalManagedQueryResolve || req.Operation == backend.EmbeddingCatalogInternalManagedQueryInvoke || req.Operation == backend.EmbeddingCatalogInternalManagedQueryAttempt
@@ -337,7 +335,6 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 		finishErr = s.finishEmbeddingCatalogRead(ctx, caller, route, err)
 	}
 	if finishErr != nil {
-		log.Printf("forwarded catalog operation failed operation=%d code=%s", req.Operation, status.Code(finishErr))
 		return nil, finishErr
 	}
 	payload, err := proto.Marshal(reply)
