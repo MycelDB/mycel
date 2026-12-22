@@ -176,13 +176,7 @@ func (m *Module) EnsureLinearizableRead(ctx context.Context) error {
 	if !ok || group == nil || group.Leader() == 0 {
 		return status.Error(codes.Unavailable, "embedding catalog system group is unavailable")
 	}
-	// Catalog reads may be part of a domain-owned transaction whose request is
-	// intentionally routed to the graph-partition leader. The System leader can
-	// be a different node, so use the quorum-backed replica barrier here rather
-	// than requiring the local node to own System leadership. The barrier still
-	// waits for this replica to apply the returned ReadIndex before the caller
-	// observes local state.
-	if _, err := group.LinearizableReplicaRead(ctx); err != nil {
+	if _, err := group.LinearizableRead(ctx); err != nil {
 		return status.Error(codes.Unavailable, "embedding catalog linearizable read is unavailable")
 	}
 	return nil
