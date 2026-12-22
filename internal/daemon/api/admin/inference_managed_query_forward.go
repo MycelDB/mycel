@@ -120,13 +120,20 @@ func (s *AdminInferenceService) ForwardManagedQueryEmbeddingTypeRead(ctx context
 	if err != nil {
 		return catalogmodel.EmbeddingType{}, status.Error(codes.Internal, "encode managed query embedding type read")
 	}
-	encoded, err := s.forwardManagedQuery(ctx, caller, backend.EmbeddingCatalogInternalGet, payload)
-	if err != nil {
+	response := new(adminv1.GetEmbeddingTypeResponse)
+	r := s.embeddingCatalogRaft
+	if r == nil {
+		return catalogmodel.EmbeddingType{}, errEmbeddingCatalogRoute
+	}
+	route, err := r.route()
+	if err != nil || route.local == route.state.Leader {
+		return catalogmodel.EmbeddingType{}, errEmbeddingCatalogRoute
+	}
+	if err := r.forwardPayload(ctx, route, caller, backend.EmbeddingCatalogInternalGet, payload, response); err != nil {
 		return catalogmodel.EmbeddingType{}, err
 	}
-	response := new(adminv1.GetEmbeddingTypeResponse)
-	if err := proto.Unmarshal(encoded, response); err != nil {
-		return catalogmodel.EmbeddingType{}, status.Error(codes.Unavailable, "invalid managed query embedding type response")
+	if err := s.finishEmbeddingCatalogInternalRead(ctx, caller, route, nil); err != nil {
+		return catalogmodel.EmbeddingType{}, err
 	}
 	return embeddingTypeFromProto(response.GetEmbeddingType())
 }
