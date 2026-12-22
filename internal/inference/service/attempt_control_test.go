@@ -157,6 +157,24 @@ func newManagedEmbeddingAttemptFixture(t *testing.T, dimensions uint32) managedA
 	return managedAttemptFixture{module: module, scope: scope, actorID: actorID, profile: profile, budget: budget, policy: policy}
 }
 
+func TestInferenceCredentialGrantMatchesDirectActorWithDelegationAllowList(t *testing.T) {
+	scope := inference.ResourceScope{SpaceID: "space"}
+	grant := inference.InferenceCredentialGrant{State: inference.InferenceAuthorizationActive, CredentialID: "credential", ResourceScope: scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: "principal"}, Operations: []string{string(inference.OperationEmbeddings)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, ActorPrincipalIDs: []string{"principal"}, OnBehalfOfPrincipalIDs: []string{"principal"}}
+	admission := inferenceAttemptAdmission{ResourceScope: scope, WorkloadScope: grant.WorkloadScope, ActorPrincipalID: "principal", Operation: string(inference.OperationEmbeddings), UsageMode: inference.WorkloadInteractive}
+	attempt := inference.InferenceAttempt{CredentialID: "credential"}
+	if !inferenceCredentialGrantMatches(grant, admission, attempt, time.Now().UTC()) {
+		t.Fatal("direct actor request should not require an on-behalf-of match")
+	}
+	admission.OnBehalfOfPrincipalID = "other"
+	if inferenceCredentialGrantMatches(grant, admission, attempt, time.Now().UTC()) {
+		t.Fatal("delegated request with an unlisted on-behalf-of principal should be denied")
+	}
+	admission.OnBehalfOfPrincipalID = "principal"
+	if !inferenceCredentialGrantMatches(grant, admission, attempt, time.Now().UTC()) {
+		t.Fatal("delegated request with a listed on-behalf-of principal should be allowed")
+	}
+}
+
 func embeddingManagedAttemptInput(f managedAttemptFixture) AdmitInferenceAttemptInput {
 	return AdmitInferenceAttemptInput{AttemptID: uuid.NewString(), RequestID: uuid.NewString(), ResourceScope: f.scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: f.scope, PrincipalID: f.actorID, RunID: uuid.NewString()}, ActorPrincipalID: f.actorID, Operation: string(inference.OperationEmbeddings), UsageMode: inference.WorkloadInteractive, ProfileVersionID: f.profile.ID, BatchItems: 1, ReservedInputTokens: 20, ReservedProviderMillis: 1000}
 }

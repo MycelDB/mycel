@@ -800,11 +800,7 @@ func inferenceCredentialGrantMatches(grant inference.InferenceCredentialGrant, a
 	if grant.State != inference.InferenceAuthorizationActive || (!grant.ExpireTime.IsZero() && !at.Before(grant.ExpireTime)) || grant.CredentialID != attempt.CredentialID || !inferenceScopeContains(grant.ResourceScope, admission.ResourceScope) || !inferenceWorkloadScopeMatches(grant.WorkloadScope, admission.WorkloadScope) || !stringListContainsExact(grant.Operations, admission.Operation) || !workloadModeContains(grant.UsageModes, admission.UsageMode) || !stringListContainsExact(grant.ActorPrincipalIDs, admission.ActorPrincipalID) {
 		return false
 	}
-	if admission.OnBehalfOfPrincipalID == "" {
-		if len(grant.OnBehalfOfPrincipalIDs) > 0 {
-			return false
-		}
-	} else if !stringListContainsExact(grant.OnBehalfOfPrincipalIDs, admission.OnBehalfOfPrincipalID) {
+	if admission.OnBehalfOfPrincipalID != "" && !stringListContainsExact(grant.OnBehalfOfPrincipalIDs, admission.OnBehalfOfPrincipalID) {
 		return false
 	}
 	if len(grant.ProfileVersionIDs) > 0 && !stringListContainsExact(grant.ProfileVersionIDs, attempt.ProfileVersionID) {
