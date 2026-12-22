@@ -29,7 +29,7 @@ func (s *AdminInferenceService) ForwardEmbeddingTypeRead(ctx context.Context, id
 	if err != nil {
 		return catalogmodel.EmbeddingType{}, status.Error(codes.Internal, "encode embedding type read")
 	}
-	err = s.forwardInternalEmbeddingCatalogRead(ctx, backend.EmbeddingCatalogGet, request, reply)
+	err = s.forwardInternalEmbeddingCatalogRead(ctx, backend.EmbeddingCatalogInternalGet, request, reply)
 	if err != nil {
 		return catalogmodel.EmbeddingType{}, err
 	}
@@ -42,7 +42,7 @@ func (s *AdminInferenceService) ForwardUsageClaimRead(ctx context.Context, id ca
 		return catalogmodel.UsageClaim{}, status.Error(codes.Internal, "encode usage claim read")
 	}
 	reply := new(adminv1.ListEmbeddingTypeUsageClaimsResponse)
-	err = s.forwardInternalEmbeddingCatalogRead(ctx, backend.EmbeddingCatalogUsageClaimGet, payload, reply)
+	err = s.forwardInternalEmbeddingCatalogRead(ctx, backend.EmbeddingCatalogInternalUsageClaimGet, payload, reply)
 	if err != nil {
 		return catalogmodel.UsageClaim{}, err
 	}
@@ -67,7 +67,7 @@ func (s *AdminInferenceService) forwardInternalEmbeddingCatalogRead(ctx context.
 		return errEmbeddingCatalogRoute
 	}
 	forwardErr := r.forwardPayload(ctx, route, caller, operation, payload, reply)
-	return s.finishEmbeddingCatalogRead(ctx, caller, route, forwardErr)
+	return s.finishEmbeddingCatalogInternalRead(ctx, caller, route, forwardErr)
 }
 
 func embeddingTypeFromProto(value *adminv1.EmbeddingType) (catalogmodel.EmbeddingType, error) {

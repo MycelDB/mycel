@@ -76,6 +76,19 @@ func (s *AdminInferenceService) authorizeEmbeddingCatalogRead(ctx context.Contex
 // its RPC returns. On the leader, the catalog read has already established a
 // fresh quorum barrier and waited for applied System state before this check.
 func (s *AdminInferenceService) finishEmbeddingCatalogRead(ctx context.Context, caller daemonauth.Principal, route embeddingCatalogRoute, readErr error) error {
+	if err := s.finishEmbeddingCatalogInternalRead(ctx, caller, route, readErr); err != nil {
+		return err
+	}
+	if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
+		return err
+	}
+	return readErr
+}
+
+// finishEmbeddingCatalogInternalRead validates the authenticated peer bridge
+// without adding a second public catalog capability requirement. The outer
+// admin operation has already authorized the requested mutation.
+func (s *AdminInferenceService) finishEmbeddingCatalogInternalRead(ctx context.Context, caller daemonauth.Principal, route embeddingCatalogRoute, readErr error) error {
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}
@@ -86,16 +99,13 @@ func (s *AdminInferenceService) finishEmbeddingCatalogRead(ctx context.Context, 
 	if err := r.validateSession(ctx, caller); err != nil {
 		return err
 	}
-	if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
-		return err
-	}
 	if after, err := r.route(); err != nil || after != route {
 		return errEmbeddingCatalogRoute
 	}
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}
-	return readErr
+	return nil
 }
 
 func readEmbeddingCatalog[Request, Response proto.Message](ctx context.Context, s *AdminInferenceService, req Request, reply Response, op backend.EmbeddingCatalogOperation, localRead func(context.Context, Request) (Response, error)) (Response, error) {
@@ -177,12 +187,15 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	if err := r.validateSession(ctx, caller); err != nil {
 		return nil, err
 	}
-	if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
-		return nil, err
+	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet
+	if !internal {
+		if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
+			return nil, err
+		}
 	}
 	var reply proto.Message
 	switch req.Operation {
-	case backend.EmbeddingCatalogGet:
+	case backend.EmbeddingCatalogGet, backend.EmbeddingCatalogInternalGet:
 		read := new(adminv1.GetEmbeddingTypeRequest)
 		if err := proto.Unmarshal(req.Payload, read); err != nil {
 			return nil, status.Error(codes.InvalidArgument, "invalid GetEmbeddingType request")
@@ -194,7 +207,7 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 			return nil, status.Error(codes.InvalidArgument, "invalid ListEmbeddingTypes request")
 		}
 		reply, err = s.listEmbeddingTypes(ctx, read)
-	case backend.EmbeddingCatalogUsageClaimGet:
+	case backend.EmbeddingCatalogInternalUsageClaimGet:
 		read := new(embeddingCatalogUsageClaimRead)
 		if err := json.Unmarshal(req.Payload, read); err != nil || read.UsageClaimID == "" {
 			return nil, status.Error(codes.InvalidArgument, "invalid usage claim read request")
@@ -211,8 +224,14 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	default:
 		return nil, status.Error(codes.InvalidArgument, "unknown embedding catalog read operation")
 	}
-	if err := s.finishEmbeddingCatalogRead(ctx, caller, route, err); err != nil {
-		return nil, err
+	var finishErr error
+	if internal {
+		finishErr = s.finishEmbeddingCatalogInternalRead(ctx, caller, route, err)
+	} else {
+		finishErr = s.finishEmbeddingCatalogRead(ctx, caller, route, err)
+	}
+	if finishErr != nil {
+		return nil, finishErr
 	}
 	payload, err := proto.Marshal(reply)
 	if err != nil {
