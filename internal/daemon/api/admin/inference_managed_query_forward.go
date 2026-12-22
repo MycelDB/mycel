@@ -163,9 +163,6 @@ func (s *AdminInferenceService) ForwardManagedQueryResolve(ctx context.Context, 
 	if err != nil {
 		return inferenceruntime.ResolveResult{}, err
 	}
-	if strings.TrimSpace(req.ActorPrincipalID) != caller.PrincipalID {
-		return inferenceruntime.ResolveResult{}, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
-	}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return inferenceruntime.ResolveResult{}, status.Error(codes.Internal, "encode managed query resolve")
@@ -185,9 +182,6 @@ func (s *AdminInferenceService) ForwardManagedQueryInvoke(ctx context.Context, r
 	caller, err := managedQueryCaller(ctx)
 	if err != nil {
 		return inferenceruntime.InvokeResponse{}, err
-	}
-	if strings.TrimSpace(req.Resolve.ActorPrincipalID) != caller.PrincipalID {
-		return inferenceruntime.InvokeResponse{}, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
 	}
 	payload, err := json.Marshal(managedQueryInvokePayload(req))
 	if err != nil {

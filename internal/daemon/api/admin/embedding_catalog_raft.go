@@ -261,9 +261,6 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.ActorPrincipalID) == "" {
 			return nil, status.Error(codes.InvalidArgument, "invalid managed query resolve request")
 		}
-		if strings.TrimSpace(read.ActorPrincipalID) != caller.PrincipalID {
-			return nil, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
-		}
 		resolved, resolveErr := s.inference.Resolve(ctx, *read)
 		if resolveErr != nil {
 			err = resolveErr
@@ -278,9 +275,6 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 		read := new(managedQueryInvokeRequest)
 		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.Resolve.ActorPrincipalID) == "" {
 			return nil, status.Error(codes.InvalidArgument, "invalid managed query invoke request")
-		}
-		if strings.TrimSpace(read.Resolve.ActorPrincipalID) != caller.PrincipalID {
-			return nil, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
 		}
 		response, invokeErr := s.inference.Invoke(ctx, read.invokeRequest())
 		if invokeErr != nil {
