@@ -11,6 +11,21 @@ import (
 // ErrDenied indicates that inference policy rejected an invocation.
 var ErrDenied = errors.New("inference request denied")
 
+type managedQueryContextKey struct{}
+
+// WithManagedQueryContext marks the control-plane calls made by a semantic
+// query. Replica graph leaders may use this marker to forward the managed
+// inference portion to the System leader without changing ordinary inference
+// behavior.
+func WithManagedQueryContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, managedQueryContextKey{}, true)
+}
+
+func IsManagedQueryContext(ctx context.Context) bool {
+	value, _ := ctx.Value(managedQueryContextKey{}).(bool)
+	return value
+}
+
 // ResolveRequest describes the runtime context used to select an inference
 // capability, credential, and policy decision.
 type ResolveRequest struct {

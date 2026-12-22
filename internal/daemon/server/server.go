@@ -298,6 +298,13 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		if svc, ok := cfg.ClusteringServer.(*backend.Service); ok {
 			svc.WithEmbeddingCatalogReader(adminInference.ReadForwardedEmbeddingCatalog)
 		}
+		if manager, ok := cfg.InferenceManager.(interface {
+			WithManagedQueryForwarder(daemoninference.ManagedQueryForwarder) *daemoninference.Module
+		}); ok {
+			// The concrete inference module owns the leader-only control-plane
+			// checks; this bridge is used only by marked graph-leader queries.
+			manager.WithManagedQueryForwarder(adminInference)
+		}
 	}
 	if domainCatalog, ok := cfg.SchemaManager.(adminapi.DomainCatalogManager); ok {
 		adminInference.WithDomainCatalog(domainCatalog)

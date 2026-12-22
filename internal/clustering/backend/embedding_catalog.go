@@ -13,11 +13,15 @@ import (
 type EmbeddingCatalogOperation uint8
 
 const (
-	EmbeddingCatalogGet                   = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_GET)
-	EmbeddingCatalogList                  = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_LIST)
-	EmbeddingCatalogInternalGet           = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_GET)
-	EmbeddingCatalogInternalUsageClaimGet = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_USAGE_CLAIM_GET)
-	EmbeddingCatalogInternalPopulationGet = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_DOMAIN_ACCESS_POPULATION_GET)
+	EmbeddingCatalogGet                         = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_GET)
+	EmbeddingCatalogList                        = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_LIST)
+	EmbeddingCatalogInternalGet                 = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_GET)
+	EmbeddingCatalogInternalUsageClaimGet       = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_USAGE_CLAIM_GET)
+	EmbeddingCatalogInternalPopulationGet       = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_DOMAIN_ACCESS_POPULATION_GET)
+	EmbeddingCatalogInternalManagedQueryProfile = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_PROFILE_GET)
+	EmbeddingCatalogInternalManagedQueryResolve = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_RESOLVE)
+	EmbeddingCatalogInternalManagedQueryInvoke  = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_INVOKE)
+	EmbeddingCatalogInternalManagedQueryAttempt = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_ATTEMPT_GET)
 )
 
 type EmbeddingCatalogRead struct {
@@ -43,7 +47,7 @@ func (s *Service) ReadEmbeddingCatalog(ctx context.Context, req *clusterpb.ReadE
 		return nil, status.Error(codes.Unavailable, "embedding catalog peer reads are not configured")
 	}
 	op := req.GetOperation()
-	if op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_LIST && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_USAGE_CLAIM_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_DOMAIN_ACCESS_POPULATION_GET {
+	if op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_LIST && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_USAGE_CLAIM_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_DOMAIN_ACCESS_POPULATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_PROFILE_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_RESOLVE && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_INVOKE && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_ATTEMPT_GET {
 		return nil, status.Error(codes.InvalidArgument, "unknown embedding catalog read operation")
 	}
 	payload, err := s.readEmbeddingCatalog(ctx, EmbeddingCatalogRead{

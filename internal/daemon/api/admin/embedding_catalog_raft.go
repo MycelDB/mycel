@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
@@ -13,6 +14,7 @@ import (
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -188,7 +190,7 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	if err := r.validateSession(ctx, caller); err != nil {
 		return nil, err
 	}
-	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet
+	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet || req.Operation == backend.EmbeddingCatalogInternalManagedQueryProfile || req.Operation == backend.EmbeddingCatalogInternalManagedQueryResolve || req.Operation == backend.EmbeddingCatalogInternalManagedQueryInvoke || req.Operation == backend.EmbeddingCatalogInternalManagedQueryAttempt
 	if !internal {
 		if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
 			return nil, err
@@ -231,6 +233,80 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 			return nil, status.Error(codes.Internal, "encode domain access population response")
 		}
 		reply = &wrapperspb.BytesValue{Value: encoded}
+	case backend.EmbeddingCatalogInternalManagedQueryProfile:
+		read := new(managedQueryProfileRead)
+		if err := json.Unmarshal(req.Payload, read); err != nil || read.ID == "" || read.Scope.SpaceID == "" || read.Scope.DomainID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query profile read request")
+		}
+		authority, ok := s.inference.(ManagedInferenceAuthority)
+		if !ok {
+			return nil, status.Error(codes.Unavailable, "managed inference authority is unavailable")
+		}
+		profile, profileErr := authority.GetInferenceProfileVersion(ctx, read.Scope, read.ID)
+		if profileErr != nil {
+			err = profileErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(profile)
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query profile response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalManagedQueryResolve:
+		read := new(inferenceruntime.ResolveRequest)
+		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.ActorPrincipalID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query resolve request")
+		}
+		if strings.TrimSpace(read.ActorPrincipalID) != caller.PrincipalID {
+			return nil, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
+		}
+		resolved, resolveErr := s.inference.Resolve(ctx, *read)
+		if resolveErr != nil {
+			err = resolveErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(managedQueryResolveResponse{Allowed: resolved.Allowed, Decision: resolved.Decision})
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query resolve response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalManagedQueryInvoke:
+		read := new(managedQueryInvokeRequest)
+		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.Resolve.ActorPrincipalID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query invoke request")
+		}
+		if strings.TrimSpace(read.Resolve.ActorPrincipalID) != caller.PrincipalID {
+			return nil, status.Error(codes.PermissionDenied, "managed query principal does not match authenticated principal")
+		}
+		response, invokeErr := s.inference.Invoke(ctx, read.invokeRequest())
+		if invokeErr != nil {
+			err = invokeErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(response)
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query invoke response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalManagedQueryAttempt:
+		read := new(managedQueryAttemptRead)
+		if err := json.Unmarshal(req.Payload, read); err != nil || read.ID == "" || read.Scope.SpaceID == "" || read.Scope.DomainID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query attempt read request")
+		}
+		authority, ok := s.inference.(InferenceAttemptAuthority)
+		if !ok {
+			return nil, status.Error(codes.Unavailable, "inference attempt authority is unavailable")
+		}
+		attempt, attemptErr := authority.GetInferenceAttempt(ctx, read.Scope, read.ID)
+		if attemptErr != nil {
+			err = attemptErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(attempt)
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query attempt response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
 	case backend.EmbeddingCatalogInternalUsageClaimGet:
 		read := new(embeddingCatalogUsageClaimRead)
 		if err := json.Unmarshal(req.Payload, read); err != nil || read.UsageClaimID == "" {

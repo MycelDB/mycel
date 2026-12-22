@@ -55,6 +55,11 @@ func (m *Module) CurrentAuthorizationRevisions(ctx context.Context, spaceID stri
 }
 
 func (m *Module) Resolve(ctx context.Context, req inferenceruntime.ResolveRequest) (inferenceruntime.ResolveResult, error) {
+	if strings.TrimSpace(req.ProfileRef) != "" && m.managedQueryForwarderFor(ctx) != nil {
+		if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+			return m.managedQueryForwarderFor(ctx).ForwardManagedQueryResolve(ctx, req)
+		}
+	}
 	if profileVersionID, ok := m.localManagedProfileVersionRef(req.ProfileRef); ok {
 		return m.resolveManagedInference(ctx, canonicalizeManagedInferenceResolve(req), profileVersionID)
 	}

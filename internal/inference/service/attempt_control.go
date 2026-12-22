@@ -154,6 +154,9 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 
 func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+		if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
+			return forwarder.ForwardManagedQueryAttempt(ctx, scope, id)
+		}
 		return inference.InferenceAttempt{}, err
 	}
 	m.controlMu.RLock()

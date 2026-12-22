@@ -107,6 +107,7 @@ func (r *QueryEmbeddingResolver) NewExecution() *QueryEmbeddingExecution {
 // inference access, or invokes one exact managed profile version for text. Text
 // and raw vectors are never included in returned errors or durable evidence.
 func (e *QueryEmbeddingExecution) ResolveQueryEmbedding(ctx context.Context, input QueryEmbeddingInput) (QueryEmbeddingResult, error) {
+	ctx = inferenceruntime.WithManagedQueryContext(ctx)
 	if e == nil || e.resolver == nil {
 		return QueryEmbeddingResult{}, errors.New("resolve query embedding: execution is unavailable")
 	}
@@ -260,6 +261,7 @@ type managedQueryEmbeddingPlan struct {
 // evidence without authorization reservation, budget effects, provider access,
 // or attempt creation.
 func (r *QueryEmbeddingResolver) ResolveManagedQueryContract(ctx context.Context, scope indexservice.Scope, definitionID definitionmodel.VersionID, profileID string) (ManagedQueryEmbeddingContract, error) {
+	ctx = inferenceruntime.WithManagedQueryContext(ctx)
 	definition, err := r.definitions.ResolveEmbeddingDefinitionVersion(ctx, scope.SpaceID, scope.DomainID, definitionID)
 	if err != nil {
 		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding definition", "embedding definition version is unavailable", err)
