@@ -13,6 +13,7 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -256,6 +257,19 @@ func fakeFixtureScopeDigest(req EmbeddingRequest, configHash string) string {
 	canonical, _ := json.Marshal(identity)
 	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:])
+}
+
+func tokenBasisDimensions(model string) int {
+	model = strings.TrimSpace(model)
+	const prefix = "mycel/token-basis-v1-"
+	if !strings.HasPrefix(model, prefix) {
+		return 0
+	}
+	dimensions, err := strconv.Atoi(strings.TrimPrefix(model, prefix))
+	if err != nil {
+		return 0
+	}
+	return dimensions
 }
 
 func tokenBasisV1(input string, dimensions int) ([]float64, error) {

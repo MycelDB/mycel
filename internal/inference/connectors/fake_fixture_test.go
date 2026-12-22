@@ -26,7 +26,7 @@ func TestFakeConnectorDefaultEmbeddingRemainsCompatible(t *testing.T) {
 
 func TestFakeConnectorTokenBasisProviderModelUsesEmbeddingDimensions(t *testing.T) {
 	connector := &FakeConnector{}
-	response, err := connector.Embed(context.Background(), EmbeddingRequest{Input: "axis-7", Model: domaininference.Model{ProviderModelName: "mycel/token-basis-v1-8", EmbeddingDims: 8}})
+	response, err := connector.Embed(context.Background(), EmbeddingRequest{Input: "axis-7", Model: domaininference.Model{ProviderModelName: "mycel/token-basis-v1-8", EmbeddingDims: 0}})
 	if err != nil {
 		t.Fatalf("Embed() error = %v", err)
 	}
