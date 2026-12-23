@@ -38,6 +38,7 @@ import (
 	graphnotification "github.com/myceldb/mycel/internal/graph/notification"
 	daegraph "github.com/myceldb/mycel/internal/graph/service"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	indexstorage "github.com/myceldb/mycel/internal/index/storage"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
@@ -288,8 +289,21 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			func(ctx context.Context, caller daemonauth.Principal) error {
 				return validateAuthSession(ctx, cfg.PrincipalManager, caller)
 			})
+		cfg.CatalogManager.WithReadForwarder(adminInference)
+		if populationManager, ok := cfg.PrincipalManager.(interface {
+			WithPopulationReadForwarder(principalservice.PopulationReadForwarder)
+		}); ok {
+			populationManager.WithPopulationReadForwarder(adminInference)
+		}
 		if svc, ok := cfg.ClusteringServer.(*backend.Service); ok {
 			svc.WithEmbeddingCatalogReader(adminInference.ReadForwardedEmbeddingCatalog)
+		}
+		if manager, ok := cfg.InferenceManager.(interface {
+			WithManagedQueryForwarder(daemoninference.ManagedQueryForwarder) *daemoninference.Module
+		}); ok {
+			// The concrete inference module owns the leader-only control-plane
+			// checks; this bridge is used only by marked graph-leader queries.
+			manager.WithManagedQueryForwarder(adminInference)
 		}
 	}
 	if domainCatalog, ok := cfg.SchemaManager.(adminapi.DomainCatalogManager); ok {

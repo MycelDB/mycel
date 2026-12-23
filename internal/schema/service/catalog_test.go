@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
@@ -45,6 +46,45 @@ func externalDefinitionVersionInput(scope DomainCatalogScope, definitionID defin
 	}
 }
 
+func TestEnsureEmbeddingBackfillActionAfterCompletion(t *testing.T) {
+	ctx := context.Background()
+	manager := NewManager(storage.NewMemoryStore())
+	scope := testCatalogScope()
+	if err := manager.PutDomainSchema(ctx, schema.DomainSchema{DomainID: scope.DomainID, Mode: schema.SchemaModeStrict}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := manager.CreateEmbeddingDefinition(ctx, CreateEmbeddingDefinitionInput{Scope: scope, Key: "document-body", DisplayName: "Document body", IdempotencyKey: "create-definition"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := manager.CreateEmbeddingDefinitionVersion(ctx, externalDefinitionVersionInput(scope, created.ID, created.ETag, "create-version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := manager.ListSchemaBackfillActions(ctx, scope, schema.SchemaBackfillPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	leased, err := manager.AcquireSchemaBackfillAction(ctx, AcquireSchemaBackfillInput{Scope: scope, ID: pending[0].ID, WorkerID: "worker", LeaseDuration: time.Minute, IdempotencyKey: "lease"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CompleteSchemaBackfillAction(ctx, FinishSchemaBackfillInput{Scope: scope, ID: leased.ID, WorkerID: "worker", ExpectedLeaseGeneration: leased.LeaseGeneration, IdempotencyKey: "complete"}); err != nil {
+		t.Fatal(err)
+	}
+	ensured, err := manager.EnsureEmbeddingBackfillAction(ctx, scope, string(version.ID), "reconcile-graph-revision-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ensured.State != schema.SchemaBackfillPending || ensured.ID == pending[0].ID || ensured.DefinitionVersionID != string(version.ID) {
+		t.Fatalf("ensured=%+v original=%+v", ensured, pending[0])
+	}
+	replayed, err := manager.EnsureEmbeddingBackfillAction(ctx, scope, string(version.ID), "reconcile-graph-revision-31")
+	if err != nil || replayed.ID != ensured.ID {
+		t.Fatalf("replayed=%+v err=%v ensured=%+v", replayed, err, ensured)
+	}
+}
+
 func TestDomainCatalogDefinitionLifecycleAndClaimTombstone(t *testing.T) {
 	ctx := context.Background()
 	manager := NewManager(storage.NewMemoryStore())
@@ -67,6 +107,10 @@ func TestDomainCatalogDefinitionLifecycleAndClaimTombstone(t *testing.T) {
 	}
 	if version.Version != 1 || version.StructuralFingerprint == "" || version.ClaimBindingState != catalogmodel.LocalClaimBound || version.Readiness != catalogmodel.ReadinessReady {
 		t.Fatalf("definition version = %+v", version)
+	}
+	actions, err := manager.ListSchemaBackfillActions(ctx, scope, schema.SchemaBackfillPending)
+	if err != nil || len(actions) != 1 || actions[0].Kind != schema.SchemaBackfillEmbedding || actions[0].DefinitionVersionID != string(version.ID) {
+		t.Fatalf("direct definition version backfill actions = %+v, %v", actions, err)
 	}
 	claim, err := manager.GetEmbeddingDefinitionClaim(ctx, scope, version.EmbeddingTypeUsageClaimID)
 	if err != nil || claim.State != catalogmodel.LocalClaimBound || claim.Root.VersionID != string(version.ID) {

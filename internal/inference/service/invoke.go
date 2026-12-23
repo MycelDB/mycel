@@ -16,6 +16,27 @@ import (
 
 func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
 	started := time.Now().UTC()
+	managedRequest := strings.TrimSpace(req.ManagedProfileVersionID) != "" || strings.TrimSpace(req.Resolve.ProfileRef) != ""
+	if forwarder := m.managedQueryForwarderForRequest(ctx, managedRequest); forwarder != nil {
+		profileVersionID := strings.TrimSpace(req.ManagedProfileVersionID)
+		if profileVersionID == "" {
+			profileVersionID = strings.TrimSpace(req.Resolve.ProfileRef)
+		}
+		if profileVersionID != "" {
+			if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+				response, forwardErr := forwarder.ForwardManagedQueryInvoke(ctx, req)
+				if forwardErr != nil {
+					return response, forwardErr
+				}
+				if response.Status == domaininference.UsageStatusSucceeded && req.BeforeManagedEmbeddingCompletion != nil {
+					if callbackErr := req.BeforeManagedEmbeddingCompletion(ctx, response.Embedding); callbackErr != nil {
+						return response, callbackErr
+					}
+				}
+				return response, nil
+			}
+		}
+	}
 	if profileVersionID, managed, err := m.managedProfileVersionForInvoke(ctx, req); err != nil {
 		return inferenceruntime.InvokeResponse{}, err
 	} else if managed {

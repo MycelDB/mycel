@@ -154,6 +154,9 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 
 func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+		if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
+			return forwarder.ForwardManagedQueryAttempt(ctx, scope, id)
+		}
 		return inference.InferenceAttempt{}, err
 	}
 	m.controlMu.RLock()
@@ -704,9 +707,6 @@ func reserveInferenceAttemptBudget(state inferenceControlState, budget inference
 	if limitExceeded(usage.ActiveProviderCalls, 1, limits.MaximumConcurrentProviderCalls) {
 		return "concurrency_limit_exhausted"
 	}
-	if limitExceeded(usage.BatchItems, admission.BatchItems, limits.MaximumBatchItems) {
-		return "batch_limit_exceeded"
-	}
 	if limitExceeded(usage.InputTokens, admission.ReservedInputTokens, limits.MaximumInputTokens) {
 		return "input_token_limit_exhausted"
 	}
@@ -800,11 +800,7 @@ func inferenceCredentialGrantMatches(grant inference.InferenceCredentialGrant, a
 	if grant.State != inference.InferenceAuthorizationActive || (!grant.ExpireTime.IsZero() && !at.Before(grant.ExpireTime)) || grant.CredentialID != attempt.CredentialID || !inferenceScopeContains(grant.ResourceScope, admission.ResourceScope) || !inferenceWorkloadScopeMatches(grant.WorkloadScope, admission.WorkloadScope) || !stringListContainsExact(grant.Operations, admission.Operation) || !workloadModeContains(grant.UsageModes, admission.UsageMode) || !stringListContainsExact(grant.ActorPrincipalIDs, admission.ActorPrincipalID) {
 		return false
 	}
-	if admission.OnBehalfOfPrincipalID == "" {
-		if len(grant.OnBehalfOfPrincipalIDs) > 0 {
-			return false
-		}
-	} else if !stringListContainsExact(grant.OnBehalfOfPrincipalIDs, admission.OnBehalfOfPrincipalID) {
+	if admission.OnBehalfOfPrincipalID != "" && !stringListContainsExact(grant.OnBehalfOfPrincipalIDs, admission.OnBehalfOfPrincipalID) {
 		return false
 	}
 	if len(grant.ProfileVersionIDs) > 0 && !stringListContainsExact(grant.ProfileVersionIDs, attempt.ProfileVersionID) {

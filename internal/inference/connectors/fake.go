@@ -42,7 +42,15 @@ func (f *FakeConnector) Embed(ctx context.Context, req EmbeddingRequest) (Embedd
 		return f.executeFakeFixture(ctx, req, fixture)
 	}
 	if len(vector) == 0 {
-		vector = []float64{1, 0, 0}
+		if strings.HasPrefix(strings.TrimSpace(req.Model.ProviderModelName), "mycel/token-basis-v1") {
+			dimensions := tokenBasisRequestDimensions(req)
+			vector, err = tokenBasisV1(req.Input, dimensions)
+			if err != nil {
+				return EmbeddingResponse{ProviderRequestID: "fake"}, err
+			}
+		} else {
+			vector = []float64{1, 0, 0}
+		}
 	}
 	in := EstimateTokens(req.Input)
 	return EmbeddingResponse{Vector: vector, ProviderRequestID: "fake", Usage: domaininference.Usage{InputTokens: in, TotalTokens: in, TokenCountSource: "estimated"}}, nil

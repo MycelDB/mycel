@@ -21,6 +21,7 @@ import (
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
 	"github.com/myceldb/mycel/internal/projection"
 	"github.com/myceldb/mycel/internal/runtime"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 )
 
 const (
@@ -226,6 +227,12 @@ func (w *BuildWorker) RunOnce(ctx context.Context) error {
 			continue
 		}
 		if err := w.runScope(ctx, scope); err != nil {
+			// Scope discovery includes domains that have no schema/catalog yet.
+			// Those are not index-worker failures; explicit RunScope still
+			// returns the error to its caller.
+			if errors.Is(err, schemamodel.ErrNotFound) {
+				continue
+			}
 			joined = errors.Join(joined, err)
 		}
 	}
@@ -235,11 +242,11 @@ func (w *BuildWorker) RunOnce(ctx context.Context) error {
 func (w *BuildWorker) runScope(ctx context.Context, scope Scope) error {
 	versions, _, err := w.manager.ListVersions(ctx, scope, "", nil, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("list index versions: %w", err)
 	}
 	operations, _, err := w.manager.ListOperations(ctx, scope, []indexmodel.OperationState{indexmodel.OperationPending}, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("list index operations: %w", err)
 	}
 	buildOperations := map[indexmodel.IndexVersionID]indexmodel.OperationIntent{}
 	for _, operation := range operations {

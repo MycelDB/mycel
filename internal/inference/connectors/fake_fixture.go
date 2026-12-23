@@ -13,9 +13,11 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 )
 
@@ -126,7 +128,7 @@ func fakeFixtureFromRequest(req EmbeddingRequest) (fakeFixtureConfig, string, bo
 		if err := decoder.Decode(&config); err != nil {
 			return fakeFixtureConfig{}, "", true, errors.New("fake fixture metadata is invalid")
 		}
-		if err := validateFakeFixtureConfig(config, req.Model.EmbeddingDims); err != nil {
+		if err := validateFakeFixtureConfig(config, tokenBasisRequestDimensions(req)); err != nil {
 			return fakeFixtureConfig{}, "", true, err
 		}
 		canonical, err := json.Marshal(config)
@@ -256,6 +258,31 @@ func fakeFixtureScopeDigest(req EmbeddingRequest, configHash string) string {
 	canonical, _ := json.Marshal(identity)
 	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:])
+}
+
+func tokenBasisRequestDimensions(req EmbeddingRequest) int {
+	model := req.Model
+	dimensions := model.EmbeddingDims
+	if dimensions == 0 && (strings.HasPrefix(strings.TrimSpace(model.ProviderModelName), "mycel/token-basis-v1") || strings.TrimSpace(req.Endpoint.Key) == "mycel-fixture" || strings.TrimSpace(req.Endpoint.BaseURL) != "" || model.ID != uuid.Nil || req.Endpoint.ID != uuid.Nil || req.Capability.ID != uuid.Nil || model.Kind == domaininference.ModelKindEmbedding) {
+		dimensions = tokenBasisDimensions(model.ProviderModelName)
+		if dimensions == 0 {
+			dimensions = 8
+		}
+	}
+	return dimensions
+}
+
+func tokenBasisDimensions(model string) int {
+	model = strings.TrimSpace(model)
+	const prefix = "mycel/token-basis-v1-"
+	if !strings.HasPrefix(model, prefix) {
+		return 0
+	}
+	dimensions, err := strconv.Atoi(strings.TrimPrefix(model, prefix))
+	if err != nil {
+		return 0
+	}
+	return dimensions
 }
 
 func tokenBasisV1(input string, dimensions int) ([]float64, error) {
@@ -440,7 +467,7 @@ func (f *FakeConnector) executeFakeFixture(ctx context.Context, req EmbeddingReq
 		f.recordFakeFixtureCompletion(selection.stateKey, selection.generation, "failed")
 		return EmbeddingResponse{ProviderRequestID: requestID}, ConnectorError{Code: code, Retryable: kind == "retryable-error", Err: errors.New("fake fixture scripted error")}
 	}
-	dimensions := req.Model.EmbeddingDims
+	dimensions := tokenBasisRequestDimensions(req)
 	if kind == "wrong-dimensions" {
 		dimensions = selection.outcome.Dimensions
 		if dimensions == 0 {

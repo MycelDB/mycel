@@ -29,6 +29,16 @@ type ObservabilityObserver interface {
 	ObserveProviderRequest(operation, outcome string)
 }
 
+// ManagedQueryForwarder executes the managed-inference control-plane portion
+// of a semantic query on the System leader. It is deliberately narrower than
+// the general inference manager and is used only for marked query contexts.
+type ManagedQueryForwarder interface {
+	ForwardManagedQueryProfile(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceProfileVersion, error)
+	ForwardManagedQueryResolve(context.Context, inferenceruntime.ResolveRequest) (inferenceruntime.ResolveResult, error)
+	ForwardManagedQueryInvoke(context.Context, inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error)
+	ForwardManagedQueryAttempt(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceAttempt, error)
+}
+
 type Manager interface {
 	GlobalManager() inferencestorage.GlobalManager
 	SpaceManager(ctx context.Context, spaceID string) (inferencestorage.SpaceManager, error)

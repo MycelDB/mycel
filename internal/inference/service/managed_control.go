@@ -143,6 +143,9 @@ func (m *Module) CreateInferenceProfileVersion(ctx context.Context, input Create
 
 func (m *Module) GetInferenceProfileVersion(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceProfileVersion, error) {
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+		if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
+			return forwarder.ForwardManagedQueryProfile(ctx, scope, id)
+		}
 		return inference.InferenceProfileVersion{}, err
 	}
 	m.controlMu.RLock()

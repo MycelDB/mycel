@@ -254,6 +254,46 @@ func (r *delayedSemanticJournalTestReader) CurrentDomainRevision(context.Context
 	return int64(r.entry.Revision), nil
 }
 
+func TestAsyncSemanticDirtyJournalReplayAllowsNonGraphRevisionGaps(t *testing.T) {
+	ctx := context.Background()
+	semantic := newTestSemanticModule(t)
+	scope := graphchange.Scope{SpaceID: uuid.NewString(), DomainID: uuid.NewString()}
+	spaceID := domainspace.SpaceID(uuid.MustParse(scope.SpaceID))
+	domainID := graph.DomainID(uuid.MustParse(scope.DomainID))
+	first, err := graphjournal.EntryFromEvent(semanticDirtyTestEvent(spaceID, domainID, graph.NodeID(uuid.New()), 31))
+	if err != nil {
+		t.Fatalf("EntryFromEvent(first) error = %v", err)
+	}
+	second, err := graphjournal.EntryFromEvent(semanticDirtyTestEvent(spaceID, domainID, graph.NodeID(uuid.New()), 39))
+	if err != nil {
+		t.Fatalf("EntryFromEvent(second) error = %v", err)
+	}
+	reader := semanticGraphJournalTestReader{semanticJournalTestReader{entries: []graphjournal.Entry{first, second}, latest: 39}}
+	consumer := &asyncSemanticDirtyConsumer{semantic: semantic, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), journal: reader, partitionCount: 1}
+	if err := replayAsyncSemanticDirtyJournalScope(ctx, consumer.logger, semantic, consumer, scope); err != nil {
+		t.Fatalf("replayAsyncSemanticDirtyJournalScope() error = %v", err)
+	}
+	mgr, err := semantic.MaintenanceManager(ctx, spaceID)
+	if err != nil {
+		t.Fatalf("MaintenanceManager() error = %v", err)
+	}
+	checkpoint, err := mgr.GetCheckpoint(ctx, asyncSemanticDirtyCheckpointConsumer(domainID.String()))
+	if err != nil {
+		t.Fatalf("GetCheckpoint() error = %v", err)
+	}
+	if checkpoint.LastGraphRevision != 39 || checkpoint.RebuildRequired {
+		t.Fatalf("checkpoint = %+v, want graph frontier 39 without rebuild_required", checkpoint)
+	}
+}
+
+type semanticGraphJournalTestReader struct {
+	semanticJournalTestReader
+}
+
+func (r semanticGraphJournalTestReader) GraphChangeJournalCurrentRevision(context.Context, string, string) (int64, error) {
+	return r.latest, nil
+}
+
 func TestAsyncSemanticDirtyJournalGapRequiresRebuild(t *testing.T) {
 	ctx := context.Background()
 	semantic := newTestSemanticModule(t)

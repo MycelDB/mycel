@@ -140,9 +140,14 @@ func (f *fakeEmbeddingBackfillInference) Invoke(ctx context.Context, input infer
 type fakeEmbeddingBackfillActions struct {
 	action      schemamodel.SchemaBackfillAction
 	checkpoints int
+	ensures     []string
 }
 
 func (f *fakeEmbeddingBackfillActions) GetSchemaBackfillAction(context.Context, schemaservice.DomainCatalogScope, string) (schemamodel.SchemaBackfillAction, error) {
+	return f.action, nil
+}
+func (f *fakeEmbeddingBackfillActions) EnsureEmbeddingBackfillAction(_ context.Context, _ schemaservice.DomainCatalogScope, definitionVersionID, commandID string) (schemamodel.SchemaBackfillAction, error) {
+	f.ensures = append(f.ensures, definitionVersionID+":"+commandID)
 	return f.action, nil
 }
 func (f *fakeEmbeddingBackfillActions) CheckpointSchemaBackfillAction(_ context.Context, input schemaservice.CheckpointSchemaBackfillInput) (schemamodel.SchemaBackfillAction, error) {
@@ -158,6 +163,9 @@ type fakeEmbeddingBackfillSpaces struct{ owner string }
 
 func (f fakeEmbeddingBackfillSpaces) GetSpace(context.Context, string) (space.Space, error) {
 	return space.Space{OwnerID: identity.PrincipalID(f.owner)}, nil
+}
+func (f fakeEmbeddingBackfillSpaces) ListSpaces(context.Context, bool) ([]space.Space, error) {
+	return []space.Space{{OwnerID: identity.PrincipalID(f.owner)}}, nil
 }
 
 type fakeEmbeddingBackfillLeader struct{}
@@ -186,6 +194,16 @@ func embeddingBackfillFixture(t *testing.T) (*schemaBackfillEmbeddingExecutor, s
 	executor := &schemaBackfillEmbeddingExecutor{derived: derived, embeddings: sets, inference: inferenceManager, actions: actions, spaces: fakeEmbeddingBackfillSpaces{owner: uuid.NewString()}, leaders: fakeEmbeddingBackfillLeader{}}
 	input := schemaservice.SchemaBackfillExecutionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Schema: value, Action: action, BatchSize: 10}
 	return executor, input, derived, sets, inferenceManager, actions
+}
+
+func TestReconcileEmbeddingBackfillsEnqueuesNewGraphWork(t *testing.T) {
+	executor, input, _, _, _, actions := embeddingBackfillFixture(t)
+	if err := executor.ReconcileEmbeddingBackfills(context.Background(), input.Scope, input.Schema, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions.ensures) != 1 || actions.ensures[0] == "" {
+		t.Fatalf("ensures=%v", actions.ensures)
+	}
 }
 
 func TestExternalSchemaEmbeddingBackfillWaitsForCommonPublication(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	derivedservice "github.com/myceldb/mycel/internal/derived/service"
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
@@ -26,6 +27,7 @@ import (
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	space "github.com/myceldb/mycel/internal/space/model"
+	spaceservice "github.com/myceldb/mycel/internal/space/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -52,6 +54,13 @@ func (e schemaBackfillExecutor) CanExecuteSchemaBackfill(action schema.SchemaBac
 	default:
 		return false
 	}
+}
+
+func (e schemaBackfillExecutor) ReconcileEmbeddingBackfills(ctx context.Context, scope schemaservice.DomainCatalogScope, value schema.DomainSchema, definitionVersionID string) error {
+	if e.embedding == nil {
+		return nil
+	}
+	return e.embedding.ReconcileEmbeddingBackfills(ctx, scope, value, definitionVersionID)
 }
 
 func (e schemaBackfillExecutor) ExecuteSchemaBackfill(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput) (schemaservice.SchemaBackfillExecutionResult, error) {
@@ -89,11 +98,13 @@ type schemaBackfillInferenceManager interface {
 
 type schemaBackfillActionManager interface {
 	GetSchemaBackfillAction(context.Context, schemaservice.DomainCatalogScope, string) (schema.SchemaBackfillAction, error)
+	EnsureEmbeddingBackfillAction(context.Context, schemaservice.DomainCatalogScope, string, string) (schema.SchemaBackfillAction, error)
 	CheckpointSchemaBackfillAction(context.Context, schemaservice.CheckpointSchemaBackfillInput) (schema.SchemaBackfillAction, error)
 }
 
 type schemaBackfillSpaceManager interface {
 	GetSpace(context.Context, string) (space.Space, error)
+	ListSpaces(context.Context, bool) ([]space.Space, error)
 }
 
 type schemaBackfillEmbeddingExecutor struct {
@@ -120,9 +131,47 @@ func (e *schemaBackfillEmbeddingExecutor) CanExecuteSchemaBackfill(action schema
 	return e != nil && action.Kind == schema.SchemaBackfillEmbedding
 }
 
+func (e *schemaBackfillEmbeddingExecutor) ReconcileEmbeddingBackfills(ctx context.Context, scope schemaservice.DomainCatalogScope, value schema.DomainSchema, definitionVersionID string) error {
+	if e == nil || e.derived == nil || e.actions == nil {
+		return errors.New("schema embedding backfill reconciliation dependencies are incomplete")
+	}
+	for versionID, version := range value.Catalog.Normalize().EmbeddingDefinitionVersions {
+		if definitionVersionID != "" && string(versionID) != strings.TrimSpace(definitionVersionID) {
+			continue
+		}
+		if version.Lifecycle != catalogmodel.LifecycleActive || version.Readiness != catalogmodel.ReadinessReady || version.ClaimBindingState != catalogmodel.LocalClaimBound || version.GenerationMode != definitionmodel.GenerationMycelManaged {
+			continue
+		}
+		revision, err := e.derived.CurrentRevision(ctx, scope.SpaceID, scope.DomainID.String())
+		if err != nil {
+			return err
+		}
+		if revision == 0 {
+			continue
+		}
+		work, err := e.derived.ListWork(ctx, scope.SpaceID, scope.DomainID.String(), revision, managedSchemaBackfillFilter(version.ID))
+		if err != nil {
+			return err
+		}
+		if len(work) == 0 {
+			continue
+		}
+		commandID := strings.Join([]string{"managed-embedding-reconcile", string(version.ID), fmt.Sprintf("%d", revision)}, ":")
+		if _, err := e.actions.EnsureEmbeddingBackfillAction(ctx, scope, string(version.ID), commandID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *schemaBackfillEmbeddingExecutor) ExecuteSchemaBackfill(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput) (schemaservice.SchemaBackfillExecutionResult, error) {
 	if e == nil || e.derived == nil || e.embeddings == nil || e.inference == nil || e.actions == nil || e.spaces == nil || e.leaders == nil {
 		return schemaservice.SchemaBackfillExecutionResult{}, errors.New("schema embedding backfill dependencies are incomplete")
+	}
+	caller, hasPrincipal := daemonauth.PrincipalFromContext(ctx)
+	authenticatedCaller := hasPrincipal && strings.TrimSpace(caller.AuthSessionID) != ""
+	if !hasPrincipal {
+		ctx = daemonauth.ContextWithPrincipal(ctx, daemonauth.Principal{Kind: daemonauth.PrincipalKindService, PrincipalID: principalservice.ServicePrincipalManagedGeneration, Username: "managed-generation"})
 	}
 	versionID := definitionmodel.VersionID(strings.TrimSpace(input.Action.DefinitionVersionID))
 	version, ok := input.Schema.Catalog.Normalize().EmbeddingDefinitionVersions[versionID]
@@ -136,11 +185,11 @@ func (e *schemaBackfillEmbeddingExecutor) ExecuteSchemaBackfill(ctx context.Cont
 		return schemaservice.SchemaBackfillExecutionResult{}, err
 	}
 	if err := e.derived.EnsureLinearizableRead(ctx, input.Scope.SpaceID); err != nil {
-		return schemaservice.SchemaBackfillExecutionResult{}, err
+		return schemaservice.SchemaBackfillExecutionResult{}, fmt.Errorf("schema embedding backfill linearizable read: %w", err)
 	}
 	revision, err := e.derived.CurrentRevision(ctx, input.Scope.SpaceID, input.Scope.DomainID.String())
 	if err != nil {
-		return schemaservice.SchemaBackfillExecutionResult{}, err
+		return schemaservice.SchemaBackfillExecutionResult{}, fmt.Errorf("schema embedding backfill current revision: %w", err)
 	}
 	if version.GenerationMode == definitionmodel.GenerationExternal {
 		return e.waitForExternalPublication(ctx, input, version, revision)
@@ -153,16 +202,37 @@ func (e *schemaBackfillEmbeddingExecutor) ExecuteSchemaBackfill(ctx context.Cont
 	}
 	spaceValue, err := e.spaces.GetSpace(ctx, input.Scope.SpaceID)
 	if err != nil {
-		return schemaservice.SchemaBackfillExecutionResult{}, err
+		var listed bool
+		var spaces []space.Space
+		var listErr error
+		if errors.Is(err, spaceservice.ErrSpaceNotFound) || status.Code(err) == codes.NotFound {
+			spaces, listErr = e.spaces.ListSpaces(ctx, false)
+			if listErr == nil {
+				for _, candidate := range spaces {
+					if candidate.SpaceID.String() == input.Scope.SpaceID {
+						spaceValue = candidate
+						listed = true
+						break
+					}
+				}
+			}
+		}
+		if !listed {
+			return schemaservice.SchemaBackfillExecutionResult{}, fmt.Errorf("schema embedding backfill space: %w (fallback_count=%d fallback_error=%v)", err, len(spaces), listErr)
+		}
 	}
 	onBehalfOfPrincipalID := strings.TrimSpace(spaceValue.OwnerID.String())
 	if _, err := uuid.Parse(onBehalfOfPrincipalID); err != nil {
 		return schemaservice.SchemaBackfillExecutionResult{}, status.Error(codes.FailedPrecondition, "schema embedding backfill on-behalf-of principal is unavailable")
 	}
+	if !authenticatedCaller {
+		ctx = daemonauth.ContextWithPrincipal(ctx, daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: onBehalfOfPrincipalID})
+	}
+	ctx = inferenceruntime.WithManagedQueryContext(ctx)
 	actorID := principalservice.ServicePrincipalManagedGeneration
 	work, err := e.derived.ListWork(ctx, input.Scope.SpaceID, input.Scope.DomainID.String(), revision, managedSchemaBackfillFilter(version.ID))
 	if err != nil {
-		return schemaservice.SchemaBackfillExecutionResult{}, err
+		return schemaservice.SchemaBackfillExecutionResult{}, fmt.Errorf("schema embedding backfill list work: %w", err)
 	}
 	if len(work) == 0 {
 		checkpoint, err := encodeSchemaEmbeddingBackfillCheckpoint(schemaEmbeddingBackfillCheckpoint{Version: 1, DefinitionVersionID: string(version.ID), ObservedRevision: revision})
@@ -186,7 +256,7 @@ func (e *schemaBackfillEmbeddingExecutor) ExecuteSchemaBackfill(ctx context.Cont
 		checkpoint = next
 		if itemErr != nil {
 			failed++
-			return schemaservice.SchemaBackfillExecutionResult{Checkpoint: mustEncodeSchemaEmbeddingBackfillCheckpoint(checkpoint), ProcessedDelta: processed, FailedDelta: failed}, itemErr
+			return schemaservice.SchemaBackfillExecutionResult{Checkpoint: mustEncodeSchemaEmbeddingBackfillCheckpoint(checkpoint), ProcessedDelta: processed, FailedDelta: failed}, fmt.Errorf("schema embedding backfill process work: %w", itemErr)
 		}
 		processed++
 		checkpoint = schemaEmbeddingBackfillCheckpoint{Version: 1, DefinitionVersionID: string(version.ID), ObservedRevision: item.WorkRevision}
@@ -238,11 +308,11 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 	createKey := strings.Join([]string{"schema-backfill", input.Action.ID, workDigest, "create"}, ":")
 	workToken, _, err := e.derived.IssueWorkEpoch(ctx, work)
 	if err != nil {
-		return checkpoint, err
+		return checkpoint, fmt.Errorf("issue work epoch: %w", err)
 	}
 	fixedWork, values, _, _, err := e.derived.GetSourceSnapshot(ctx, workToken, input.Scope.SpaceID, input.Scope.DomainID.String())
 	if err != nil {
-		return checkpoint, err
+		return checkpoint, fmt.Errorf("get source snapshot: %w", err)
 	}
 	if !sameManagedBackfillWork(work, fixedWork) {
 		return checkpoint, status.Error(codes.Aborted, "schema embedding backfill source snapshot changed")
@@ -257,7 +327,8 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 	}
 	view, err := e.embeddings.CreateEmbeddingSet(ctx, embeddingservice.CreateSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), Owner: fixedWork.Owner, DefinitionVersionID: version.ID, Origin: embeddingmodel.SetOriginMycelManaged, Sources: fixedWork.Sources, SourcePreconditions: preconditions, WorkEpochID: embeddingmodel.WorkEpochID(workEpochID), ExpectedCount: fixedWork.ExpectedCount, IdempotencyKey: createKey, CommitFence: func(commitCtx context.Context) error { return e.fence(commitCtx, input) }})
 	if err != nil {
-		return checkpoint, err
+		caller, hasCaller := daemonauth.PrincipalFromContext(ctx)
+		return checkpoint, fmt.Errorf("create embedding set: caller=%t session=%t kind=%s: %w", hasCaller, hasCaller && strings.TrimSpace(caller.AuthSessionID) != "", caller.Kind, err)
 	}
 	// A resumed BUILDING set owns the generation allocated by its original
 	// create commit even though fresh work discovery allocates after it.
@@ -267,7 +338,8 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 	checkpoint = schemaEmbeddingBackfillCheckpoint{Version: 1, DefinitionVersionID: string(version.ID), WorkDigest: workDigest, AttemptIndex: attemptIndex, AttemptID: attemptID, SetID: string(view.Set.ID), ObservedRevision: fixedWork.WorkRevision}
 	attempt, attemptErr := e.inference.GetInferenceAttempt(ctx, inference.ResourceScope{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String()}, attemptID)
 	if attemptErr != nil && status.Code(attemptErr) != codes.NotFound {
-		return checkpoint, attemptErr
+		caller, hasCaller := daemonauth.PrincipalFromContext(ctx)
+		return checkpoint, fmt.Errorf("get inference attempt: caller=%t session=%t kind=%s: %w", hasCaller, hasCaller && strings.TrimSpace(caller.AuthSessionID) != "", caller.Kind, attemptErr)
 	}
 	if attemptErr == nil {
 		switch attempt.State {
@@ -291,7 +363,7 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 		return checkpoint, status.Error(codes.FailedPrecondition, "managed embedding set is not eligible for provider output")
 	}
 	if err := e.persistCheckpoint(ctx, input, checkpoint, processed, 0); err != nil {
-		return checkpoint, err
+		return checkpoint, fmt.Errorf("persist checkpoint before invoke: %w", err)
 	}
 	batchID := embeddingmodel.BatchID(uuid.NewSHA1(schemaBackfillBatchNamespace, []byte(attemptID)).String())
 	embeddingID := embeddingmodel.EmbeddingID(uuid.NewSHA1(schemaBackfillEmbeddingNamespace, []byte(attemptID)).String())

@@ -42,6 +42,11 @@ func (s RaftStateMachine) ApplyCommand(ctx context.Context, apply consensus.Appl
 	if s.Module == nil {
 		return nil
 	}
+	// State-machine application runs against each replica's committed local
+	// state. It must not perform client-style leader forwarding while applying a
+	// command, or a follower with no backend transport would fail the whole raft
+	// apply despite having the replicated schema locally.
+	ctx = withLocalRaftApply(ctx)
 	err := s.Module.applyGraphRaftCommand(ctx, apply, cmd, s.PartitionCount)
 	if err == nil || consensus.IsFatalApplyError(err) {
 		return err

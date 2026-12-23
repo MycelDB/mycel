@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -55,7 +56,7 @@ func (m *Module) CaptureIndexMembership(ctx context.Context, version indexmodel.
 		Partitioning:             version.Partitioning,
 	}, revision)
 	if err != nil {
-		return nil, served, err
+		return nil, served, fmt.Errorf("capture index membership: %w", err)
 	}
 	partitions := map[string][]string{}
 	for _, reference := range references {

@@ -2,18 +2,23 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const embeddingCatalogTimeout = 5 * time.Second
@@ -74,6 +79,19 @@ func (s *AdminInferenceService) authorizeEmbeddingCatalogRead(ctx context.Contex
 // its RPC returns. On the leader, the catalog read has already established a
 // fresh quorum barrier and waited for applied System state before this check.
 func (s *AdminInferenceService) finishEmbeddingCatalogRead(ctx context.Context, caller daemonauth.Principal, route embeddingCatalogRoute, readErr error) error {
+	if err := s.finishEmbeddingCatalogInternalRead(ctx, caller, route, readErr); err != nil {
+		return err
+	}
+	if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
+		return err
+	}
+	return readErr
+}
+
+// finishEmbeddingCatalogInternalRead validates the authenticated peer bridge
+// without adding a second public catalog capability requirement. The outer
+// admin operation has already authorized the requested mutation.
+func (s *AdminInferenceService) finishEmbeddingCatalogInternalRead(ctx context.Context, caller daemonauth.Principal, route embeddingCatalogRoute, readErr error) error {
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}
@@ -84,16 +102,13 @@ func (s *AdminInferenceService) finishEmbeddingCatalogRead(ctx context.Context, 
 	if err := r.validateSession(ctx, caller); err != nil {
 		return err
 	}
-	if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
-		return err
-	}
 	if after, err := r.route(); err != nil || after != route {
 		return errEmbeddingCatalogRoute
 	}
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}
-	return readErr
+	return nil
 }
 
 func readEmbeddingCatalog[Request, Response proto.Message](ctx context.Context, s *AdminInferenceService, req Request, reply Response, op backend.EmbeddingCatalogOperation, localRead func(context.Context, Request) (Response, error)) (Response, error) {
@@ -132,6 +147,14 @@ func (r *embeddingCatalogRaft) forward(ctx context.Context, route embeddingCatal
 	if err != nil {
 		return status.Error(codes.InvalidArgument, "invalid embedding catalog request")
 	}
+	return r.forwardPayload(ctx, route, caller, op, payload, reply)
+}
+
+func (r *embeddingCatalogRaft) forwardPayload(ctx context.Context, route embeddingCatalogRoute, caller daemonauth.Principal, op backend.EmbeddingCatalogOperation, payload []byte, reply proto.Message) error {
+	leader := route.state.Leader
+	if uint64(leader) > uint64(len(r.addrs)) || r.addrs[leader-1] == "" {
+		return errEmbeddingCatalogRoute
+	}
 	result, err := r.client.ReadEmbeddingCatalog(ctx, r.addrs[leader-1], backend.EmbeddingCatalogRead{
 		ClusterID: route.clusterID, SourceNodeID: uint64(route.local), LeaderNodeID: uint64(leader), LeaderTerm: route.state.Term,
 		PrincipalID: caller.PrincipalID, AuthSessionID: caller.AuthSessionID, Operation: op, Payload: payload,
@@ -167,12 +190,19 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	if err := r.validateSession(ctx, caller); err != nil {
 		return nil, err
 	}
-	if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
-		return nil, err
+	managedQuery := req.Operation == backend.EmbeddingCatalogInternalManagedQueryProfile || req.Operation == backend.EmbeddingCatalogInternalManagedQueryResolve || req.Operation == backend.EmbeddingCatalogInternalManagedQueryInvoke || req.Operation == backend.EmbeddingCatalogInternalManagedQueryAttempt
+	if managedQuery {
+		ctx = inferenceruntime.WithManagedQueryContext(ctx)
+	}
+	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet || managedQuery
+	if !internal {
+		if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
+			return nil, err
+		}
 	}
 	var reply proto.Message
 	switch req.Operation {
-	case backend.EmbeddingCatalogGet:
+	case backend.EmbeddingCatalogGet, backend.EmbeddingCatalogInternalGet:
 		read := new(adminv1.GetEmbeddingTypeRequest)
 		if err := proto.Unmarshal(req.Payload, read); err != nil {
 			return nil, status.Error(codes.InvalidArgument, "invalid GetEmbeddingType request")
@@ -184,11 +214,128 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 			return nil, status.Error(codes.InvalidArgument, "invalid ListEmbeddingTypes request")
 		}
 		reply, err = s.listEmbeddingTypes(ctx, read)
+	case backend.EmbeddingCatalogInternalPopulationGet:
+		read := struct {
+			SpaceID  string `json:"space_id"`
+			DomainID string `json:"domain_id"`
+		}{}
+		if err := json.Unmarshal(req.Payload, &read); err != nil || read.SpaceID == "" || read.DomainID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid domain access population read request")
+		}
+		populationSource, ok := s.authorizer.(interface {
+			ClassifyDomainAccessPopulation(context.Context, string, string) (principalservice.DomainAccessPopulation, error)
+		})
+		if !ok {
+			return nil, status.Error(codes.Unavailable, "domain access population source is unavailable")
+		}
+		population, populationErr := populationSource.ClassifyDomainAccessPopulation(ctx, read.SpaceID, read.DomainID)
+		if populationErr != nil {
+			return nil, populationErr
+		}
+		encoded, encodeErr := json.Marshal(population)
+		if encodeErr != nil {
+			return nil, status.Error(codes.Internal, "encode domain access population response")
+		}
+		reply = &wrapperspb.BytesValue{Value: encoded}
+	case backend.EmbeddingCatalogInternalManagedQueryProfile:
+		read := new(managedQueryProfileRead)
+		if err := json.Unmarshal(req.Payload, read); err != nil || read.ID == "" || read.Scope.SpaceID == "" || read.Scope.DomainID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query profile read request")
+		}
+		authority, ok := s.inference.(ManagedInferenceAuthority)
+		if !ok {
+			return nil, status.Error(codes.Unavailable, "managed inference authority is unavailable")
+		}
+		profile, profileErr := authority.GetInferenceProfileVersion(ctx, read.Scope, read.ID)
+		if profileErr != nil {
+			err = profileErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(profile)
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query profile response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalManagedQueryResolve:
+		read := new(inferenceruntime.ResolveRequest)
+		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.ActorPrincipalID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query resolve request")
+		}
+		resolved, resolveErr := s.inference.Resolve(ctx, *read)
+		if resolveErr != nil {
+			err = resolveErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(managedQueryResolveResponse{Allowed: resolved.Allowed, Decision: resolved.Decision})
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query resolve response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalManagedQueryInvoke:
+		read := new(managedQueryInvokeRequest)
+		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.Resolve.ActorPrincipalID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query invoke request")
+		}
+		response, invokeErr := s.inference.Invoke(ctx, read.invokeRequest())
+		if invokeErr != nil {
+			err = invokeErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(response)
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query invoke response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalManagedQueryAttempt:
+		read := new(managedQueryAttemptRead)
+		if err := json.Unmarshal(req.Payload, read); err != nil || read.ID == "" || read.Scope.SpaceID == "" || read.Scope.DomainID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query attempt read request")
+		}
+		authority, ok := s.inference.(InferenceAttemptAuthority)
+		if !ok {
+			return nil, status.Error(codes.Unavailable, "inference attempt authority is unavailable")
+		}
+		attempt, attemptErr := authority.GetInferenceAttempt(ctx, read.Scope, read.ID)
+		if attemptErr != nil {
+			err = attemptErr
+		} else {
+			replyBytes, marshalErr := json.Marshal(attempt)
+			if marshalErr != nil {
+				return nil, status.Error(codes.Internal, "encode managed query attempt response")
+			}
+			reply = &wrapperspb.BytesValue{Value: replyBytes}
+		}
+	case backend.EmbeddingCatalogInternalUsageClaimGet:
+		read := new(embeddingCatalogUsageClaimRead)
+		if err := json.Unmarshal(req.Payload, read); err != nil || read.UsageClaimID == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid usage claim read request")
+		}
+		catalog, catalogErr := s.requireEmbeddingTypeCatalog()
+		if catalogErr != nil {
+			return nil, catalogErr
+		}
+		claim, claimErr := catalog.GetUsageClaim(ctx, catalogmodel.UsageClaimID(read.UsageClaimID))
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		reply = &adminv1.ListEmbeddingTypeUsageClaimsResponse{UsageClaims: []*adminv1.EmbeddingTypeUsageClaim{usageClaimToProto(claim)}}
 	default:
 		return nil, status.Error(codes.InvalidArgument, "unknown embedding catalog read operation")
 	}
-	if err := s.finishEmbeddingCatalogRead(ctx, caller, route, err); err != nil {
+	if status.Code(err) == codes.NotFound {
+		if finishErr := s.finishEmbeddingCatalogInternalRead(ctx, caller, route, err); finishErr != nil {
+			return nil, finishErr
+		}
 		return nil, err
+	}
+	var finishErr error
+	if internal {
+		finishErr = s.finishEmbeddingCatalogInternalRead(ctx, caller, route, err)
+	} else {
+		finishErr = s.finishEmbeddingCatalogRead(ctx, caller, route, err)
+	}
+	if finishErr != nil {
+		return nil, finishErr
 	}
 	payload, err := proto.Marshal(reply)
 	if err != nil {

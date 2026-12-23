@@ -13,6 +13,7 @@ import (
 	"github.com/myceldb/mycel/internal/encryption"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	inferencestorage "github.com/myceldb/mycel/internal/inference/storage"
 	mycelruntime "github.com/myceldb/mycel/internal/runtime"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
@@ -28,40 +29,41 @@ var _ mycelruntime.SnapshotReloadable = (*Module)(nil)
 var _ Manager = (*Module)(nil)
 
 type Module struct {
-	mu                   sync.Mutex
-	budgetMu             sync.Mutex
-	budgetApplyMu        sync.Mutex
-	controlMu            sync.RWMutex
-	controlApplyMu       sync.Mutex
-	observabilityMu      sync.Mutex
-	controlPath          string
-	controlState         inferenceControlState
-	budgetPersistenceErr error
-	dataDir              string
-	globalBase           inferencestorage.GlobalManager
-	global               inferencestorage.GlobalManager
-	usageBase            inferencestorage.UsageLedger
-	usage                inferencestorage.UsageLedger
-	encryption           *encryption.Service
-	spaces               map[string]inferencestorage.SpaceManager
-	wal                  *wal.Manager
-	walProgress          wal.AppliedLSNStore
-	walWaiter            *wal.ApplyWaiter
-	writeAllowed         func() error
-	useMutationWrappers  bool
-	connectors           map[domaininference.ConnectorType]connectors.Connector
-	secretResolver       SecretResolver
-	principals           PrincipalStatusChecker
-	embeddingTypes       EmbeddingTypeResolver
-	authorizationSource  AuthorizationRevisionSource
-	derivedProjectionErr string
-	faults               *faultinject.Controller
-	logger               *slog.Logger
-	gate                 *quiesce.Gate
-	raftGroups           *consensus.MultiGroup
-	startedAt            time.Time
-	observer             ObservabilityObserver
-	observedTerminals    map[string]struct{}
+	mu                    sync.Mutex
+	budgetMu              sync.Mutex
+	budgetApplyMu         sync.Mutex
+	controlMu             sync.RWMutex
+	controlApplyMu        sync.Mutex
+	observabilityMu       sync.Mutex
+	controlPath           string
+	controlState          inferenceControlState
+	budgetPersistenceErr  error
+	dataDir               string
+	globalBase            inferencestorage.GlobalManager
+	global                inferencestorage.GlobalManager
+	usageBase             inferencestorage.UsageLedger
+	usage                 inferencestorage.UsageLedger
+	encryption            *encryption.Service
+	spaces                map[string]inferencestorage.SpaceManager
+	wal                   *wal.Manager
+	walProgress           wal.AppliedLSNStore
+	walWaiter             *wal.ApplyWaiter
+	writeAllowed          func() error
+	useMutationWrappers   bool
+	connectors            map[domaininference.ConnectorType]connectors.Connector
+	secretResolver        SecretResolver
+	principals            PrincipalStatusChecker
+	embeddingTypes        EmbeddingTypeResolver
+	authorizationSource   AuthorizationRevisionSource
+	derivedProjectionErr  string
+	faults                *faultinject.Controller
+	logger                *slog.Logger
+	gate                  *quiesce.Gate
+	raftGroups            *consensus.MultiGroup
+	startedAt             time.Time
+	observer              ObservabilityObserver
+	observedTerminals     map[string]struct{}
+	managedQueryForwarder ManagedQueryForwarder
 }
 
 func NewModule() *Module {
@@ -93,6 +95,26 @@ func (m *Module) embeddingTypeResolver() EmbeddingTypeResolver {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.embeddingTypes
+}
+
+func (m *Module) WithManagedQueryForwarder(forwarder ManagedQueryForwarder) *Module {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.managedQueryForwarder = forwarder
+	return m
+}
+
+func (m *Module) managedQueryForwarderFor(ctx context.Context) ManagedQueryForwarder {
+	return m.managedQueryForwarderForRequest(ctx, false)
+}
+
+func (m *Module) managedQueryForwarderForRequest(ctx context.Context, managedRequest bool) ManagedQueryForwarder {
+	if !managedRequest && !inferenceruntime.IsManagedQueryContext(ctx) {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.managedQueryForwarder
 }
 
 func (m *Module) WithAuthorizationRevisionSource(source AuthorizationRevisionSource) *Module {
