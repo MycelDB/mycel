@@ -322,6 +322,12 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	default:
 		return nil, status.Error(codes.InvalidArgument, "unknown embedding catalog read operation")
 	}
+	if status.Code(err) == codes.NotFound {
+		if finishErr := s.finishEmbeddingCatalogInternalRead(ctx, caller, route, err); finishErr != nil {
+			return nil, finishErr
+		}
+		return nil, err
+	}
 	var finishErr error
 	if internal {
 		finishErr = s.finishEmbeddingCatalogInternalRead(ctx, caller, route, err)

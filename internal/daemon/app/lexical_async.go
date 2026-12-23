@@ -42,6 +42,10 @@ type asyncLexicalDomainRevisionReader interface {
 	CurrentDomainRevision(ctx context.Context, spaceID string, domainID string) (int64, error)
 }
 
+type asyncLexicalGraphJournalRevisionReader interface {
+	GraphChangeJournalCurrentRevision(ctx context.Context, spaceID string, domainID string) (int64, error)
+}
+
 type asyncLexicalJournalReader interface {
 	GraphChangeJournalEntriesAfter(context.Context, uint32, graphchange.Scope, uint64) ([]graphjournal.Entry, error)
 	GraphChangeJournalScopes(context.Context, uint32) ([]graphchange.Scope, error)
@@ -571,7 +575,7 @@ func replayAsyncLexicalJournalScope(ctx context.Context, logger *slog.Logger, le
 	if err != nil {
 		return fmt.Errorf("read authoritative lexical graph-change journal: %w", err)
 	}
-	if err := validateAsyncLexicalJournalEntries(entries, afterRevision, latestRevision); err != nil {
+	if err := validateAsyncLexicalJournalEntriesWithFrontier(entries, afterRevision, latestRevision, hasAsyncLexicalGraphJournalFrontier(revisions)); err != nil {
 		return err
 	}
 	collector := &asyncLexicalReplayCollector{}
@@ -615,11 +619,24 @@ func acknowledgeAsyncLexicalJournal(ctx context.Context, journal asyncLexicalJou
 	return nil
 }
 
+func hasAsyncLexicalGraphJournalFrontier(revisions asyncLexicalDomainRevisionReader) bool {
+	_, ok := revisions.(asyncLexicalGraphJournalRevisionReader)
+	return ok
+}
+
 func asyncLexicalGraphRevision(ctx context.Context, revisions asyncLexicalDomainRevisionReader, scope graphchange.Scope) (uint64, error) {
 	if revisions == nil {
 		return 0, errors.New("graph revision reader is required for authoritative lexical replay")
 	}
-	revision, err := revisions.CurrentDomainRevision(ctx, scope.SpaceID, scope.DomainID)
+	var (
+		revision int64
+		err      error
+	)
+	if journal, ok := revisions.(asyncLexicalGraphJournalRevisionReader); ok {
+		revision, err = journal.GraphChangeJournalCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
+	} else {
+		revision, err = revisions.CurrentDomainRevision(ctx, scope.SpaceID, scope.DomainID)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("read graph domain revision for authoritative lexical replay: %w", err)
 	}
@@ -692,8 +709,25 @@ func rebuildAsyncLexicalFromGraphSnapshot(ctx context.Context, lexical asyncLexi
 }
 
 func validateAsyncLexicalJournalEntries(entries []graphjournal.Entry, afterRevision uint64, latestRevision uint64) error {
+	return validateAsyncLexicalJournalEntriesWithFrontier(entries, afterRevision, latestRevision, false)
+}
+
+func validateAsyncLexicalJournalEntriesWithFrontier(entries []graphjournal.Entry, afterRevision uint64, latestRevision uint64, graphJournalFrontier bool) error {
 	if latestRevision > afterRevision && len(entries) == 0 {
 		return fmt.Errorf("%w: authoritative lexical graph-change journal has no entries after revision %d through %d", graphnotification.ErrOutOfRange, afterRevision, latestRevision)
+	}
+	if graphJournalFrontier {
+		var previous uint64
+		for _, entry := range entries {
+			if entry.Revision <= afterRevision || entry.Revision > latestRevision || previous != 0 && entry.Revision <= previous {
+				return fmt.Errorf("%w: authoritative lexical replay graph revisions are not ordered", graphnotification.ErrOutOfRange)
+			}
+			previous = entry.Revision
+		}
+		if len(entries) > 0 && entries[len(entries)-1].Revision != latestRevision {
+			return fmt.Errorf("%w: authoritative lexical replay ended at revision %d, want %d", graphnotification.ErrOutOfRange, entries[len(entries)-1].Revision, latestRevision)
+		}
+		return nil
 	}
 	expected := afterRevision + 1
 	for _, entry := range entries {

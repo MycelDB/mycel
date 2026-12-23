@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
@@ -41,6 +42,19 @@ func (f maintenanceTestIndexes) GetOperation(_ context.Context, _ indexservice.S
 }
 func (f maintenanceTestIndexes) ListOperations(context.Context, indexservice.Scope, []indexmodel.OperationState, uint64) ([]indexmodel.OperationIntent, uint64, error) {
 	return append([]indexmodel.OperationIntent(nil), f.operations...), 1, nil
+}
+
+type maintenanceReadinessIndexes struct {
+	maintenanceTestIndexes
+	versions []indexmodel.Version
+	ready    bool
+}
+
+func (f maintenanceReadinessIndexes) ListVersions(context.Context, indexservice.Scope, indexmodel.IndexID, []indexmodel.VersionLifecycle, uint64) ([]indexmodel.Version, uint64, error) {
+	return append([]indexmodel.Version(nil), f.versions...), 1, nil
+}
+func (f maintenanceReadinessIndexes) ReadyForActivation(context.Context, indexservice.Scope, indexmodel.IndexVersionID) (bool, error) {
+	return f.ready, nil
 }
 
 type maintenanceTestStore struct{}
@@ -133,12 +147,12 @@ func (f *maintenanceTestSpaces) AuthorizeDomainCapability(_ context.Context, _, 
 	return nil
 }
 
-func newMaintenanceTestService(t *testing.T, indexes maintenanceTestIndexes, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
+func newMaintenanceTestService(t *testing.T, indexes retrievalMaintenanceIndexManager, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
 	t.Helper()
 	return newMaintenanceTestServiceWithRevisions(t, indexes, maintenanceTestRevisions{}, indexWorker, schemaWorker, spaces, options...)
 }
 
-func newMaintenanceTestServiceWithRevisions(t *testing.T, indexes maintenanceTestIndexes, revisions maintenanceTestRevisions, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
+func newMaintenanceTestServiceWithRevisions(t *testing.T, indexes retrievalMaintenanceIndexManager, revisions maintenanceTestRevisions, indexWorker, schemaWorker *maintenanceTestWorker, spaces *maintenanceTestSpaces, options ...RetrievalMaintenanceServiceOption) *AdminRetrievalMaintenanceService {
 	t.Helper()
 	admission, err := maintenancescheduler.New(maintenancescheduler.Config{MaximumConcurrent: 2, MaximumPerDomain: 1, MaximumCPUUnits: 10, MaximumMemoryBytes: 16 << 20, MaximumIOBytes: 16 << 20})
 	if err != nil {
@@ -170,6 +184,19 @@ func TestRetrievalMaintenanceValidationFailsClosedOnAuthoritativeVectorCorruptio
 	}
 	if strings.Contains(response.GetDiagnostics()[0].GetMessage(), "secret") {
 		t.Fatal("integrity diagnostic exposed the underlying storage error")
+	}
+}
+
+func TestInspectRetrievalMaintenanceWaitsForProjectionReadiness(t *testing.T) {
+	version := indexmodel.Version{ID: "version-1", IndexID: "index-1", SpaceID: "space-1", DomainID: "domain-1", Lifecycle: indexmodel.VersionLifecycleActive, Readiness: catalogmodel.ReadinessReady}
+	indexes := maintenanceReadinessIndexes{versions: []indexmodel.Version{version}, ready: false}
+	service := newMaintenanceTestService(t, indexes, &maintenanceTestWorker{}, &maintenanceTestWorker{}, &maintenanceTestSpaces{})
+	response, err := service.InspectRetrievalMaintenance(maintenanceTestContext(), &adminv1.InspectRetrievalMaintenanceRequest{Scope: maintenanceTestScope(), Target: &adminv1.RetrievalMaintenanceTarget{IndexId: "index-1", IndexVersionId: "version-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetStatus().GetOutstandingWork() == 0 {
+		t.Fatalf("status=%+v", response.GetStatus())
 	}
 }
 

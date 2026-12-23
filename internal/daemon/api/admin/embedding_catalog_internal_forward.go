@@ -22,9 +22,10 @@ type embeddingCatalogUsageClaimRead struct {
 }
 
 // ForwardEmbeddingTypeRead and ForwardUsageClaimRead implement the explicit
-// cross-group bridge used by domain-owned mutations. The caller is already
-// authorized by the outer admin operation; the peer hop still carries and
-// revalidates the caller session and the catalog-read capability.
+// cross-group bridge used by domain-owned operations. The caller is already
+// authorized by the outer operation; the peer hop still carries and
+// revalidates the authenticated caller session. It must not impose the public
+// System-scoped embedding-catalog capability a second time.
 func (s *AdminInferenceService) ForwardEmbeddingTypeRead(ctx context.Context, id catalogmodel.EmbeddingTypeID) (catalogmodel.EmbeddingType, error) {
 	reply := new(adminv1.GetEmbeddingTypeResponse)
 	request, err := proto.Marshal(&adminv1.GetEmbeddingTypeRequest{EmbeddingTypeId: string(id)})
@@ -79,7 +80,7 @@ func (s *AdminInferenceService) forwardInternalEmbeddingCatalogRead(ctx context.
 	if r == nil {
 		return errEmbeddingCatalogRoute
 	}
-	caller, err := s.authorizeEmbeddingCatalogRead(ctx)
+	caller, err := managedQueryCaller(ctx)
 	if err != nil {
 		return err
 	}

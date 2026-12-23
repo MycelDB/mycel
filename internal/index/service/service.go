@@ -368,6 +368,20 @@ func (m *Module) ListVersions(ctx context.Context, scope Scope, indexID indexmod
 	return values, servedRevision, nil
 }
 
+// ReadyForActivation exposes the same fail-closed readiness fence used by
+// ActivateVersion so maintenance inspection cannot report convergence while
+// the physical projection is still catching up.
+func (m *Module) ReadyForActivation(ctx context.Context, scope Scope, versionID indexmodel.IndexVersionID) (bool, error) {
+	version, _, err := m.GetVersion(ctx, scope, versionID, 0)
+	if err != nil {
+		return false, err
+	}
+	if m.activationReadiness == nil {
+		return false, ErrActivationNotReady
+	}
+	return m.activationReadiness.ReadyForActivation(ctx, scope, version)
+}
+
 func (m *Module) ActivateVersion(ctx context.Context, input MutateVersionInput) (ActivationResult, error) {
 	return m.activate(ctx, input, false)
 }
@@ -991,7 +1005,7 @@ func (m *Module) readSchema(ctx context.Context, scope Scope, revision uint64) (
 	}
 	schema, domainRevision, _, err := m.authority.ReadDomainSchemaTransaction(ctx, scope.SpaceID, domainID)
 	if err != nil {
-		return schemamodel.DomainSchema{}, 0, err
+		return schemamodel.DomainSchema{}, 0, fmt.Errorf("read index catalog schema authority=%T: %w", m.authority, err)
 	}
 	return schema.Normalize(), domainRevision, nil
 }

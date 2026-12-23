@@ -3,16 +3,22 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	derivedmodel "github.com/myceldb/mycel/internal/derived/model"
 	definitionmodel "github.com/myceldb/mycel/internal/embedding/definition"
 	embeddingmodel "github.com/myceldb/mycel/internal/embedding/model"
 	embeddingstorage "github.com/myceldb/mycel/internal/embedding/storage"
+	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	indexmodel "github.com/myceldb/mycel/internal/index/model"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // EmbeddingPopulationSelector identifies the immutable vector contract and
@@ -88,24 +94,43 @@ func (m *Module) CaptureEmbeddingPopulation(ctx context.Context, spaceID, domain
 	}
 
 	schema, _, err := store.GetDomainSchemaAt(ctx, revision)
+	schemaAvailable := true
 	if err != nil {
-		return nil, current, store.SecurityRevision(), err
+		notFound := errors.Is(err, schemamodel.ErrNotFound) || errors.Is(err, graphstorage.ErrNotFound) || status.Code(err) == codes.NotFound
+		if notFound && m.schemaValidator != nil {
+			parsedDomain, parseErr := uuid.Parse(domainID)
+			if parseErr == nil {
+				schema, err = m.schemaValidator.GetDomainSchema(ctx, graphmodel.DomainID(parsedDomain))
+			}
+		}
+		notFound = errors.Is(err, schemamodel.ErrNotFound) || errors.Is(err, graphstorage.ErrNotFound) || status.Code(err) == codes.NotFound
+		if err != nil && selector.Partitioning.Mode == indexmodel.PartitionModeSingle && notFound {
+			schemaAvailable = false
+		} else if err != nil {
+			return nil, current, store.SecurityRevision(), fmt.Errorf("embedding population schema lookup mode=%q: %w", selector.Partitioning.Mode, err)
+		}
 	}
-	for id := range definitionIDs {
-		version, ok := schema.Catalog.EmbeddingDefinitionVersions[definitionmodel.VersionID(id)]
-		if !ok || version.SpaceID != spaceID || version.DomainID != domainID {
-			return nil, current, store.SecurityRevision(), errors.New("embedding population: definition version is unavailable at the requested revision")
-		}
-		if version.EmbeddingTypeID != selector.EmbeddingTypeID || !strings.EqualFold(version.EmbeddingTypeFingerprint, selector.EmbeddingTypeFingerprint) {
-			return nil, current, store.SecurityRevision(), errors.New("embedding population: definition version vector contract is incompatible")
-		}
-		if (version.Lifecycle != catalogmodel.LifecycleActive && version.Lifecycle != catalogmodel.LifecycleDeprecated) || version.Readiness != catalogmodel.ReadinessReady {
-			return nil, current, store.SecurityRevision(), errors.New("embedding population: definition version is not retained and ready")
+	if schemaAvailable {
+		for id := range definitionIDs {
+			version, ok := schema.Catalog.EmbeddingDefinitionVersions[definitionmodel.VersionID(id)]
+			if !ok || version.SpaceID != spaceID || version.DomainID != domainID {
+				return nil, current, store.SecurityRevision(), errors.New("embedding population: definition version is unavailable at the requested revision")
+			}
+			if version.EmbeddingTypeID != selector.EmbeddingTypeID || !strings.EqualFold(version.EmbeddingTypeFingerprint, selector.EmbeddingTypeFingerprint) {
+				return nil, current, store.SecurityRevision(), errors.New("embedding population: definition version vector contract is incompatible")
+			}
+			if (version.Lifecycle != catalogmodel.LifecycleActive && version.Lifecycle != catalogmodel.LifecycleDeprecated) || version.Readiness != catalogmodel.ReadinessReady {
+				return nil, current, store.SecurityRevision(), errors.New("embedding population: definition version is not retained and ready")
+			}
 		}
 	}
-	field, partitionFieldFound := findIndexPartitionField(schema, selector.Partitioning.FieldID)
-	if selector.Partitioning.Mode == indexmodel.PartitionModeField && !partitionFieldFound {
-		return nil, current, store.SecurityRevision(), errors.New("embedding population: configured partition field is unavailable at the requested revision")
+	var field schemamodel.FieldSpec
+	if selector.Partitioning.Mode == indexmodel.PartitionModeField {
+		var partitionFieldFound bool
+		field, partitionFieldFound = findIndexPartitionField(schema, selector.Partitioning.FieldID)
+		if !partitionFieldFound {
+			return nil, current, store.SecurityRevision(), errors.New("embedding population: configured partition field is unavailable at the requested revision")
+		}
 	}
 
 	sets, err := store.ListEmbeddingSetsAt(ctx, revision)

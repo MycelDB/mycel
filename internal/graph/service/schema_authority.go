@@ -17,6 +17,17 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+type localRaftApplyContextKey struct{}
+
+func withLocalRaftApply(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localRaftApplyContextKey{}, true)
+}
+
+func isLocalRaftApply(ctx context.Context) bool {
+	value, _ := ctx.Value(localRaftApplyContextKey{}).(bool)
+	return value
+}
+
 // ReadDomainSchemaTransaction returns the authoritative schema/catalog value,
 // the current consistency-domain transaction revision, and the revision that
 // last changed the schema family.
@@ -24,6 +35,17 @@ func (m *Module) ReadDomainSchemaTransaction(ctx context.Context, spaceID string
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" || domainID == uuid.Nil {
 		return schemamodel.DomainSchema{}, 0, 0, fmt.Errorf("space_id and domain_id are required")
+	}
+	if !isLocalRaftApply(ctx) {
+		if leader, forward, err := m.shouldForwardRaftGraphRead(spaceID); err != nil {
+			return schemamodel.DomainSchema{}, 0, 0, err
+		} else if forward {
+			var response raftGraphSchemaResponse
+			if err := m.forwardRaftGraphRead(ctx, leader, raftGraphReadRequest{Op: "get_domain_schema", SpaceID: spaceID, DomainID: domainID.String()}, &response); err != nil {
+				return schemamodel.DomainSchema{}, 0, 0, err
+			}
+			return response.Schema, response.Revision, response.SchemaRevision, nil
+		}
 	}
 	store, err := m.store(ctx, spaceID, domainID.String())
 	if err != nil {
@@ -45,6 +67,17 @@ func (m *Module) ReadDomainSchemaAtTransaction(ctx context.Context, spaceID stri
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" || domainID == uuid.Nil || revision == 0 {
 		return schemamodel.DomainSchema{}, 0, fmt.Errorf("space_id, domain_id, and revision are required")
+	}
+	if !isLocalRaftApply(ctx) {
+		if leader, forward, err := m.shouldForwardRaftGraphRead(spaceID); err != nil {
+			return schemamodel.DomainSchema{}, 0, err
+		} else if forward {
+			var response raftGraphSchemaResponse
+			if err := m.forwardRaftGraphRead(ctx, leader, raftGraphReadRequest{Op: "get_domain_schema", SpaceID: spaceID, DomainID: domainID.String(), Revision: revision}, &response); err != nil {
+				return schemamodel.DomainSchema{}, 0, err
+			}
+			return response.Schema, response.SchemaRevision, nil
+		}
 	}
 	store, err := m.store(ctx, spaceID, domainID.String())
 	if err != nil {

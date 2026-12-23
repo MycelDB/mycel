@@ -22,6 +22,7 @@ import (
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	"github.com/myceldb/mycel/internal/daemon/config"
 	"github.com/myceldb/mycel/internal/daemon/logging"
 	daemonruntime "github.com/myceldb/mycel/internal/daemon/runtime"
@@ -32,7 +33,9 @@ import (
 	graphnotification "github.com/myceldb/mycel/internal/graph/notification"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/graph/writetrace"
+	identityauth "github.com/myceldb/mycel/internal/identity/auth"
 	identityservice "github.com/myceldb/mycel/internal/identity/service"
+	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	projection "github.com/myceldb/mycel/internal/projection"
 	queryengine "github.com/myceldb/mycel/internal/query/engine"
@@ -322,6 +325,14 @@ func Run(ctx context.Context) int {
 		}
 		startupLease = nil
 	}
+	workerSessionID, err := configureSchemaBackfillWorkerAuth(serverCtx, principalService, schemaBackfillWorker)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "myceld schema backfill authentication setup failed: %v\n", err)
+		return 1
+	}
+	defer func() {
+		_ = principalService.RevokePrincipalSession(context.Background(), principalservice.ServicePrincipalManagedGeneration, workerSessionID)
+	}()
 
 	rt.Logger.Info("daemon ready", "grpc_addr", grpcServer.Addr())
 	_ = activityService.Emit(context.Background(), activitymodel.SeverityInfo, activitymodel.CategoryLifecycle, "daemon.started", "Daemon started", nil)
@@ -345,6 +356,25 @@ const (
 	authoritativeBootstrapAttemptTimeout = 3 * time.Second
 	authoritativeBootstrapRetryDelay     = 100 * time.Millisecond
 )
+
+func configureSchemaBackfillWorkerAuth(ctx context.Context, principalService *identityservice.PrincipalModule, worker *schemaservice.SchemaBackfillWorker) (string, error) {
+	if principalService == nil || worker == nil {
+		return "", errors.New("schema backfill authentication dependencies are unavailable")
+	}
+	principal, err := principalService.GetPrincipal(ctx, principalservice.ServicePrincipalManagedGeneration)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed generation principal: %w", err)
+	}
+	_, session, err := principalService.CreateAuthSession(ctx, principal, identityauth.RefreshSessionMetadata{ClientName: "myceld-schema-backfill"}, 32, 365*24*time.Hour, 365*24*time.Hour)
+	if err != nil {
+		return "", fmt.Errorf("create managed generation worker session: %w", err)
+	}
+	workerPrincipal := daemonauth.Principal{Kind: daemonauth.PrincipalKindService, PrincipalID: principal.ID, AuthSessionID: session.ID.String(), Username: principal.Username, CreatedAt: principal.CreatedAt}
+	worker.WithContextProvider(func(runCtx context.Context) context.Context {
+		return daemonauth.ContextWithPrincipal(runCtx, workerPrincipal)
+	})
+	return session.ID.String(), nil
+}
 
 func completeAuthoritativeBootstrap(ctx context.Context, cfg config.Config, inferenceService *inferenceservice.Module, schemaService *schemaservice.Module, principalService *identityservice.PrincipalModule, logger *slog.Logger) error {
 	clustered := cfg.Cluster.RaftRuntimeConfigured()

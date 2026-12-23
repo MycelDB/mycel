@@ -33,6 +33,13 @@ func TestValidateAsyncLexicalJournalEntriesRejectsGap(t *testing.T) {
 	}
 }
 
+func TestValidateAsyncLexicalJournalEntriesAllowsNonGraphRevisionGaps(t *testing.T) {
+	err := validateAsyncLexicalJournalEntriesWithFrontier([]graphjournal.Entry{{Version: 1, Revision: 31}, {Version: 1, Revision: 39}}, 0, 39, true)
+	if err != nil {
+		t.Fatalf("validateAsyncLexicalJournalEntriesWithFrontier() error = %v, want nil", err)
+	}
+}
+
 func TestAsyncLexicalConsumerIndexesGraphChange(t *testing.T) {
 	ctx := context.Background()
 	lexical := newTestLexicalModule(t)

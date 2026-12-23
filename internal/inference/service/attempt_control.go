@@ -707,9 +707,6 @@ func reserveInferenceAttemptBudget(state inferenceControlState, budget inference
 	if limitExceeded(usage.ActiveProviderCalls, 1, limits.MaximumConcurrentProviderCalls) {
 		return "concurrency_limit_exhausted"
 	}
-	if limitExceeded(usage.BatchItems, admission.BatchItems, limits.MaximumBatchItems) {
-		return "batch_limit_exceeded"
-	}
 	if limitExceeded(usage.InputTokens, admission.ReservedInputTokens, limits.MaximumInputTokens) {
 		return "input_token_limit_exhausted"
 	}

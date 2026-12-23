@@ -32,6 +32,10 @@ type asyncGraphChangeJournalAcknowledger interface {
 	AcknowledgeGraphChangeJournal(context.Context, string, graphchange.Scope, uint64) error
 }
 
+type asyncGraphChangeJournalCurrentRevision interface {
+	GraphChangeJournalCurrentRevision(context.Context, string, string) (int64, error)
+}
+
 type asyncSemanticDirtyConsumer struct {
 	semantic       *daemonsemantic.Module
 	logger         *slog.Logger
@@ -169,12 +173,9 @@ func replayAsyncSemanticDirtyJournalScope(ctx context.Context, logger *slog.Logg
 	if err == nil {
 		after = checkpoint.LastGraphRevision
 	}
-	latest, err := consumer.journal.CurrentDomainRevision(ctx, scope.SpaceID, scope.DomainID)
+	latest, graphJournalFrontier, err := asyncSemanticGraphRevision(ctx, consumer.journal, scope)
 	if err != nil {
-		return fmt.Errorf("read current graph revision for authoritative replay: %w", err)
-	}
-	if latest < 0 {
-		return fmt.Errorf("invalid current graph revision %d", latest)
+		return err
 	}
 	entries, err := consumer.journal.GraphChangeJournalEntriesAfter(ctx, uint32(partitionID), scope, after)
 	if err != nil {
@@ -190,11 +191,19 @@ func replayAsyncSemanticDirtyJournalScope(ctx context.Context, logger *slog.Logg
 	if latestRevision > after && (len(entries) == 0 || entries[len(entries)-1].Revision != latestRevision) {
 		return markAsyncSemanticDirtyRebuildRequired(ctx, mgr, checkpoint, scope, "authoritative graph-change journal has a retention gap")
 	}
+	var previous uint64
 	for i, entry := range entries {
-		want := after + uint64(i) + 1
-		if entry.Revision != want {
-			return markAsyncSemanticDirtyRebuildRequired(ctx, mgr, checkpoint, scope, "authoritative graph-change journal is not contiguous")
+		if graphJournalFrontier {
+			if entry.Revision <= after || entry.Revision > latest || i > 0 && entry.Revision <= previous {
+				return markAsyncSemanticDirtyRebuildRequired(ctx, mgr, checkpoint, scope, "authoritative graph-change journal is not ordered")
+			}
+		} else {
+			want := after + uint64(i) + 1
+			if entry.Revision != want {
+				return markAsyncSemanticDirtyRebuildRequired(ctx, mgr, checkpoint, scope, "authoritative graph-change journal is not contiguous")
+			}
 		}
+		previous = entry.Revision
 		event, err := entry.Event()
 		if err != nil {
 			return markAsyncSemanticDirtyRebuildRequired(ctx, mgr, checkpoint, scope, "authoritative graph-change journal entry is invalid")
@@ -212,6 +221,30 @@ func replayAsyncSemanticDirtyJournalScope(ctx context.Context, logger *slog.Logg
 		logger.Info("replayed authoritative graph changes for async semantic dirty consumer", "space_id", scope.SpaceID, "domain_id", scope.DomainID, "after_revision", after, "through_revision", latestRevision)
 	}
 	return nil
+}
+
+func asyncSemanticGraphRevision(ctx context.Context, journal asyncGraphChangeJournalReader, scope graphchange.Scope) (uint64, bool, error) {
+	if journal == nil {
+		return 0, false, errors.New("graph-change journal reader is required for authoritative replay")
+	}
+	if current, ok := journal.(asyncGraphChangeJournalCurrentRevision); ok {
+		revision, err := current.GraphChangeJournalCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
+		if err != nil {
+			return 0, true, fmt.Errorf("read current graph-change journal revision for authoritative replay: %w", err)
+		}
+		if revision < 0 {
+			return 0, true, fmt.Errorf("graph-change journal revision is negative: %d", revision)
+		}
+		return uint64(revision), true, nil
+	}
+	revision, err := journal.CurrentDomainRevision(ctx, scope.SpaceID, scope.DomainID)
+	if err != nil {
+		return 0, false, fmt.Errorf("read current graph revision for authoritative replay: %w", err)
+	}
+	if revision < 0 {
+		return 0, false, fmt.Errorf("invalid current graph revision %d", revision)
+	}
+	return uint64(revision), false, nil
 }
 
 func markAsyncSemanticDirtyRebuildRequired(ctx context.Context, mgr storesemantic.MaintenanceManager, checkpoint storesemantic.MaintenanceCheckpoint, scope graphchange.Scope, reason string) error {

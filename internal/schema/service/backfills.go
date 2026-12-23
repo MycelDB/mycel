@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	schema "github.com/myceldb/mycel/internal/schema/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -90,6 +92,54 @@ func (m *SchemaManager) ListSchemaBackfillActions(ctx context.Context, scope Dom
 		return out[i].ID < out[j].ID
 	})
 	return out, nil
+}
+
+// EnsureEmbeddingBackfillAction creates a fresh embedding backfill action when
+// no non-terminal action exists for the definition version. Completed actions
+// represent a historical snapshot and must not prevent later graph revisions
+// from being reconciled.
+func (m *SchemaManager) EnsureEmbeddingBackfillAction(ctx context.Context, scope DomainCatalogScope, definitionVersionID, commandID string) (schema.SchemaBackfillAction, error) {
+	definitionVersionID = strings.TrimSpace(definitionVersionID)
+	commandID = strings.TrimSpace(commandID)
+	if definitionVersionID == "" || commandID == "" {
+		return schema.SchemaBackfillAction{}, status.Error(codes.InvalidArgument, "definition_version_id and command_id are required")
+	}
+	active, err := m.ListSchemaBackfillActions(ctx, scope, schema.SchemaBackfillPending, schema.SchemaBackfillFailed, schema.SchemaBackfillRunning)
+	if err != nil {
+		return schema.SchemaBackfillAction{}, err
+	}
+	for _, item := range active {
+		if strings.TrimSpace(item.DefinitionVersionID) == definitionVersionID {
+			return item, nil
+		}
+	}
+	var ensured schema.SchemaBackfillAction
+	digest := strings.Join([]string{"embedding-backfill-reconcile", scope.SpaceID, scope.DomainID.String(), definitionVersionID, commandID}, "\x00")
+	if err := m.mutateDomainCatalog(ctx, scope, commandID, digest, func(value *schema.DomainSchema, revision uint64, now time.Time) error {
+		var versionFound bool
+		var definitionID string
+		for _, version := range value.Catalog.EmbeddingDefinitionVersions {
+			if string(version.ID) == definitionVersionID {
+				versionFound = true
+				definitionID = string(version.DefinitionID)
+				break
+			}
+		}
+		if !versionFound {
+			return status.Error(codes.NotFound, "embedding definition version not found")
+		}
+		actionID := uuid.NewSHA1(schemaBackfillNamespace, []byte(strings.Join([]string{commandID, definitionID, definitionVersionID, "embedding"}, "\x00"))).String()
+		ensured = schema.SchemaBackfillAction{ID: actionID, PlanID: commandID, Kind: schema.SchemaBackfillEmbedding, Target: catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: definitionID, VersionID: definitionVersionID, SpaceID: scope.SpaceID, DomainID: scope.DomainID.String()}, DefinitionVersionID: definitionVersionID, State: schema.SchemaBackfillPending, CreateRevision: revision, UpdateRevision: revision, CreateTime: now, UpdateTime: now}
+		if existing, ok := value.Catalog.BackfillActions[actionID]; ok {
+			ensured = existing
+			return nil
+		}
+		value.Catalog.BackfillActions[actionID] = ensured
+		return nil
+	}); err != nil {
+		return schema.SchemaBackfillAction{}, err
+	}
+	return ensured, nil
 }
 
 func (m *SchemaManager) GetSchemaBackfillAction(ctx context.Context, scope DomainCatalogScope, id string) (schema.SchemaBackfillAction, error) {

@@ -99,7 +99,8 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 	domainID := created.Domain.ID
 	cluster.waitForSpace(ctx, t, spaceID)
 
-	if err := cluster.nodes[1].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
+	schemaLeader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[schemaLeader].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
 		t.Fatalf("PutDomainSchema() error = %v", err)
 	}
 	cluster.waitForSchema(ctx, t, domainID)
@@ -196,15 +197,21 @@ func TestPhaseDSchemaPlanStaleReplayFailoverAndRestart(t *testing.T) {
 	if applied.Revision != 3 {
 		t.Fatalf("schema apply revision=%d, want 3", applied.Revision)
 	}
-	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+	readLeader := cluster.leaderForSpace(ctx, t, spaceID)
+	for _, node := range cluster.nodes {
+		node.graph.EnableExperimentalRaftNetworking(readLeader, nil, backend.Client{})
+	}
+	err = consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
 		for _, node := range cluster.nodes {
-			value, domainRevision, schemaRevision, err := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
-			if err != nil || domainRevision != 3 || schemaRevision != 3 || len(value.NodeTypes) != 1 || len(value.NodeTypes[0].Properties) != 2 || value.Catalog.AppliedSchemaPlans[plan.ID].AppliedRevision != 3 {
+			value, domainRevision, schemaRevision, readErr := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+			if readErr != nil || domainRevision != 3 || schemaRevision != 3 || len(value.NodeTypes) != 1 || len(value.NodeTypes[0].Properties) != 2 || value.Catalog.AppliedSchemaPlans[plan.ID].AppliedRevision != 3 {
 				return false
 			}
 		}
 		return true
-	}); err != nil {
+	})
+	cluster.configureGraphLocalIDs()
+	if err != nil {
 		t.Fatalf("schema plan did not converge atomically: %v", err)
 	}
 
@@ -298,16 +305,22 @@ func TestPhaseDSchemaBackfillLeaseFailoverReclaimAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+	readLeader := cluster.leaderForSpace(ctx, t, spaceID)
+	for _, node := range cluster.nodes {
+		node.graph.EnableExperimentalRaftNetworking(readLeader, nil, backend.Client{})
+	}
+	err = consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
 		for _, node := range cluster.nodes {
-			value, _, _, err := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
+			value, _, _, readErr := node.graph.ReadDomainSchemaTransaction(ctx, spaceID, domainID)
 			item := value.Catalog.BackfillActions[first.ID]
-			if err != nil || item.LeaseGeneration != 1 || item.LeaseOwner != "worker-a" {
+			if readErr != nil || item.LeaseGeneration != 1 || item.LeaseOwner != "worker-a" {
 				return false
 			}
 		}
 		return true
-	}); err != nil {
+	})
+	cluster.configureGraphLocalIDs()
+	if err != nil {
 		t.Fatalf("first lease did not converge: %v", err)
 	}
 
@@ -373,7 +386,8 @@ func TestPhaseDGraphCheckpointPublishesCommonMetadata(t *testing.T) {
 	cluster.waitForSpace(ctx, t, spaceID)
 	schema := phaseDTestSchema(domainID)
 	schema.Indexes = []schemamodel.IndexDefinition{{Name: "person-first-name", TargetKind: schemamodel.IndexTargetNode, TargetType: "Person", Labels: []string{"Person"}, Field: schemamodel.FieldPath{Namespace: "properties", Name: "firstName"}, Kind: schemamodel.IndexKindEquality}}
-	if err := cluster.nodes[1].schema.PutDomainSchema(ctx, schema); err != nil {
+	schemaLeader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[schemaLeader].schema.PutDomainSchema(ctx, schema); err != nil {
 		t.Fatal(err)
 	}
 	cluster.waitForSchema(ctx, t, domainID)
@@ -441,7 +455,8 @@ func TestPhaseDCompositeSnapshotRestoresEmptyStorageRejoin(t *testing.T) {
 	spaceID := created.Space.SpaceID.String()
 	domainID := created.Domain.ID
 	cluster.waitForSpace(ctx, t, spaceID)
-	if err := cluster.nodes[1].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
+	schemaLeader := cluster.leaderForSpace(ctx, t, spaceID)
+	if err := cluster.nodes[schemaLeader].schema.PutDomainSchema(ctx, phaseDTestSchema(domainID)); err != nil {
 		t.Fatalf("PutDomainSchema() error = %v", err)
 	}
 	cluster.waitForSchema(ctx, t, domainID)
@@ -947,6 +962,19 @@ func (c *phaseDIntegrationCluster) waitForSchema(ctx context.Context, t *testing
 
 func (c *phaseDIntegrationCluster) waitForSchemaOn(ctx context.Context, t *testing.T, ids []consensus.NodeID, domainID graphmodel.DomainID) {
 	t.Helper()
+	// This in-process fixture has no gRPC backend addresses. Read the
+	// replicated local state directly while asserting convergence, as the graph
+	// assertion helper does below; production schema reads still use the
+	// leader-routed authority path.
+	domain, err := c.nodes[ids[0]].space.GetDomain(ctx, domainID.String())
+	if err != nil {
+		t.Fatalf("resolve schema space for convergence: %v", err)
+	}
+	leader := c.leaderForSpace(ctx, t, domain.SpaceID.String())
+	for _, node := range c.nodes {
+		node.graph.EnableExperimentalRaftNetworking(leader, nil, backend.Client{})
+	}
+	defer c.configureGraphLocalIDs()
 	last := ""
 	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
 		last = ""

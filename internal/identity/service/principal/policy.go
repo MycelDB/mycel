@@ -252,13 +252,13 @@ func roleCapabilities(role string) []string {
 	case RoleAuditReader:
 		return []string{"audit.read"}
 	case RoleSpaceEditor:
-		return []string{"space.read", "domain.read", "graph.read", "graph.write", "query.run", "blob.read", "blob.write", "metadata.read", "metadata.write", "semantic.search", "index.read", "retrieval.execute", "retrieval.explain", "search.profile.read", "search.profile.execute", "embedding.set.read", "embedding.set.write", "derived.data.read", "derived.data.publish", "derived.data.subscribe"}
+		return []string{"space.read", "domain.read", "graph.read", "graph.write", "query.run", "blob.read", "blob.write", "metadata.read", "metadata.write", "semantic.search", "index.read", "retrieval.execute", "retrieval.explain", "search.profile.read", "search.profile.execute", "embedding.set.read", "embedding.set.write", "embedding.type.read", "derived.data.read", "derived.data.publish", "derived.data.subscribe"}
 	case RoleSpaceViewer:
-		return []string{"space.read", "domain.read", "graph.read", "query.run", "blob.read", "metadata.read", "semantic.search", "index.read", "retrieval.execute", "retrieval.explain", "search.profile.read", "search.profile.execute", "embedding.set.read", "derived.data.read", "derived.data.subscribe"}
+		return []string{"space.read", "domain.read", "graph.read", "query.run", "blob.read", "metadata.read", "semantic.search", "index.read", "retrieval.execute", "retrieval.explain", "search.profile.read", "search.profile.execute", "embedding.set.read", "embedding.type.read", "derived.data.read", "derived.data.subscribe"}
 	case RoleAutomationWorker:
 		return []string{"automation.worker"}
 	case RoleManagedGeneration:
-		return []string{"managed-generation.worker", "embedding.set.read", "embedding.set.write", "derived.data.read", "derived.data.publish", "inference.profile.read"}
+		return []string{"managed-generation.worker", "space.read", "embedding.set.read", "embedding.set.write", "derived.data.read", "derived.data.publish", "inference.profile.read"}
 	case RoleSemanticMaintenance:
 		return []string{"semantic.manage", "index.read", "retrieval.maintenance.read", "retrieval.maintenance.manage", "retrieval.storage.inspect", "retrieval.storage.apply", "graph.read", "query.run", "embedding.set.read", "embedding.set.write", "embedding.set.delete", "derived.data.read", "derived.data.publish", "derived.data.subscribe"}
 	case RoleImportWorker:
