@@ -1020,7 +1020,11 @@ func (g *Group) applyEntry(entry raftpb.Entry) error {
 	if err != nil && !IsCommandRejection(err) && !IsFatalApplyError(err) {
 		err = NewFatalApplyError(err)
 	}
-	if err != nil {
+	// Deterministic command rejections are committed Raft entries: they advance
+	// the applied index and do not make the group unusable. Do not fail an
+	// unrelated ReadIndex waiter because a conditional command was rejected;
+	// the corresponding ReadState will still complete after this entry applies.
+	if IsFatalApplyError(err) {
 		g.failReadWaiters(err)
 	}
 	if cmd.CommandID != "" {
