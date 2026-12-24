@@ -153,6 +153,60 @@ func TestMapGraphRaftProposalUnknownFailureToUnavailable(t *testing.T) {
 	}
 }
 
+func TestExecuteLocalRaftGraphReadEnsuresSchemaBarrier(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	m := NewModule()
+	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
+		t.Fatalf("init failed: %v", result.Error)
+	}
+	router := consensus.NewLocalMessageRouter()
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(nodeID consensus.NodeID) (consensus.MessageSender, bool) { return router, true })}
+	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: 1, PeerNodeIDs: []consensus.NodeID{1}, PartitionCount: 4, Transport: transport, StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine { return consensus.NewSystemStateMachine() }, Partition: func(uint32) consensus.StateMachine { return RaftStateMachine{Module: m, PartitionCount: 4} }}, ElectionTick: 5, HeartbeatTick: 1})
+	if err != nil {
+		t.Fatalf("StartMultiGroup() error = %v", err)
+	}
+	defer groups.Stop()
+	for _, group := range groups.Groups() {
+		router.Register(group)
+	}
+	spaceID := uuid.NewString()
+	probe, err := m.buildGraphCommitRaftCommand(graphCommitRecord{SpaceID: spaceID}, 4, "schema-barrier-route")
+	if err != nil {
+		t.Fatalf("buildGraphCommitRaftCommand() error = %v", err)
+	}
+	group, ok := groups.Group(consensus.PartitionGroupID(probe.PartitionID))
+	if !ok {
+		t.Fatal("partition group not found")
+	}
+	if err := consensus.TickUntil(ctx, 10*time.Millisecond, groups.Tick, func() bool { return group.Leader() == 1 }); err != nil {
+		t.Fatalf("leader not elected: %v", err)
+	}
+	m.EnableExperimentalRaft(groups, 4)
+	payload, err := json.Marshal(raftGraphReadRequest{Op: "ensure_linearizable_domain_schema_read", SpaceID: spaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := m.ExecuteLocalRaftGraphRead(ctx, spaceID, payload)
+	if err != nil {
+		t.Fatalf("ExecuteLocalRaftGraphRead() error = %v", err)
+	}
+	var result raftGraphOKResponse
+	if err := json.Unmarshal(response, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK || result.Read == nil || !result.Read.Strong || result.Read.LeaderNodeID != 1 {
+		t.Fatalf("schema barrier response = %#v", result)
+	}
+
+	// The backend target must not serve the same authoritative request after
+	// its local route has become a follower.
+	m.raftLocalNode = 2
+	if _, err := m.ExecuteLocalRaftGraphRead(ctx, spaceID, payload); status.Code(err) != codes.Unavailable {
+		t.Fatalf("follower schema barrier code=%v err=%v; want Unavailable", status.Code(err), err)
+	}
+}
+
 func TestCommitTransactionGraphUsesRaftWhenEnabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

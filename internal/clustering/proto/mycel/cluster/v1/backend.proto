@@ -122,6 +122,9 @@ enum EmbeddingCatalogReadOperation {
   EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_RESOLVE = 7;
   EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_INVOKE = 8;
   EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_ATTEMPT_GET = 9;
+  // Generic authenticated inference control-plane reads are forwarded only to
+  // the expected System leader. The receiver never forwards the request.
+  EMBEDDING_CATALOG_READ_OPERATION_INFERENCE_CONTROL_PLANE_READ = 10;
 }
 
 message ReadEmbeddingCatalogRequest {

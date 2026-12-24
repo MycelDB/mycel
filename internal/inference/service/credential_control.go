@@ -90,6 +90,15 @@ func (m *Module) CreateInferenceCredential(ctx context.Context, input CreateInfe
 }
 
 func (m *Module) GetInferenceCredential(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceCredential, error) {
+	var forwarded inference.InferenceCredential
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_credential", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceCredential{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceCredential{}, err
 	}
@@ -103,6 +112,14 @@ func (m *Module) GetInferenceCredential(ctx context.Context, scope inference.Res
 }
 
 func (m *Module) ListInferenceCredentials(ctx context.Context, scope inference.ResourceScope) ([]inference.InferenceCredential, error) {
+	var forwarded []inference.InferenceCredential
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_credentials", struct {
+		Scope inference.ResourceScope `json:"scope"`
+	}{scope}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}

@@ -153,6 +153,15 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 }
 
 func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
+	var forwarded inference.InferenceAttempt
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_attempt", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceAttempt{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
 			return forwarder.ForwardManagedQueryAttempt(ctx, scope, id)
@@ -169,6 +178,14 @@ func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.Resour
 }
 
 func (m *Module) ListInferenceAttempts(ctx context.Context, scope inference.ResourceScope) ([]inference.InferenceAttempt, error) {
+	var forwarded []inference.InferenceAttempt
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_attempts", struct {
+		Scope inference.ResourceScope `json:"scope"`
+	}{scope}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -185,6 +202,15 @@ func (m *Module) ListInferenceAttempts(ctx context.Context, scope inference.Reso
 }
 
 func (m *Module) ListInferenceAttemptEvents(ctx context.Context, scope inference.ResourceScope, after uint64) ([]inference.InferenceAttemptEvent, error) {
+	var forwarded []inference.InferenceAttemptEvent
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_attempt_events", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		After uint64                  `json:"after"`
+	}{scope, after}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -318,6 +344,16 @@ func (m *Module) ReconcileInferenceAttempts(ctx context.Context, now time.Time, 
 }
 
 func (m *Module) GetInferenceBudgetUsage(ctx context.Context, scope inference.ResourceScope, budgetVersionID string, workload inference.InferenceWorkloadScope) (inference.InferenceBudgetUsageStatus, error) {
+	var forwarded inference.InferenceBudgetUsageStatus
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_budget_usage", struct {
+		Scope           inference.ResourceScope          `json:"scope"`
+		BudgetVersionID string                           `json:"budget_version_id"`
+		Workload        inference.InferenceWorkloadScope `json:"workload"`
+	}{scope, budgetVersionID, workload}, &forwarded); err != nil {
+		return inference.InferenceBudgetUsageStatus{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceBudgetUsageStatus{}, err
 	}

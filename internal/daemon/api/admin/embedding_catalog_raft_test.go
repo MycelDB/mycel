@@ -17,7 +17,36 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
+
+func TestInferenceControlPlaneForwardToUnsupportedPeerFailsClosed(t *testing.T) {
+	listener := bufconn.Listen(64 * 1024)
+	var calls atomic.Int32
+	peer := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, _ grpc.ServerStream) error {
+		calls.Add(1)
+		return status.Error(codes.Unimplemented, "unknown method")
+	}))
+	go peer.Serve(listener)
+	defer peer.Stop()
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	r := embeddingCatalogRaft{addrs: []string{"legacy-leader"}, client: backend.Client{
+		AuthToken: "fixture-peer-token",
+		DialOptions: []grpc.DialOption{
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		},
+	}}
+	route := embeddingCatalogRoute{clusterID: "fixture", local: 2, state: consensus.ReadinessState{Leader: 1, Term: 9}}
+	response := new(wrapperspb.BytesValue)
+	caller := daemonauth.Principal{PrincipalID: "fixture", AuthSessionID: "fixture-session"}
+	err := r.forward(ctx, route, caller, backend.EmbeddingCatalogInferenceControlPlaneRead, &wrapperspb.BytesValue{Value: []byte("payload")}, response)
+	if status.Code(err) != codes.Unavailable || calls.Load() != 1 || len(response.GetValue()) != 0 {
+		t.Fatalf("unsupported inference peer: code=%s calls=%d response=%q", status.Code(err), calls.Load(), response.GetValue())
+	}
+}
 
 func TestEmbeddingCatalogForwardToUnsupportedPeerFailsClosed(t *testing.T) {
 	listener := bufconn.Listen(64 * 1024)

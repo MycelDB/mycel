@@ -29,41 +29,42 @@ var _ mycelruntime.SnapshotReloadable = (*Module)(nil)
 var _ Manager = (*Module)(nil)
 
 type Module struct {
-	mu                    sync.Mutex
-	budgetMu              sync.Mutex
-	budgetApplyMu         sync.Mutex
-	controlMu             sync.RWMutex
-	controlApplyMu        sync.Mutex
-	observabilityMu       sync.Mutex
-	controlPath           string
-	controlState          inferenceControlState
-	budgetPersistenceErr  error
-	dataDir               string
-	globalBase            inferencestorage.GlobalManager
-	global                inferencestorage.GlobalManager
-	usageBase             inferencestorage.UsageLedger
-	usage                 inferencestorage.UsageLedger
-	encryption            *encryption.Service
-	spaces                map[string]inferencestorage.SpaceManager
-	wal                   *wal.Manager
-	walProgress           wal.AppliedLSNStore
-	walWaiter             *wal.ApplyWaiter
-	writeAllowed          func() error
-	useMutationWrappers   bool
-	connectors            map[domaininference.ConnectorType]connectors.Connector
-	secretResolver        SecretResolver
-	principals            PrincipalStatusChecker
-	embeddingTypes        EmbeddingTypeResolver
-	authorizationSource   AuthorizationRevisionSource
-	derivedProjectionErr  string
-	faults                *faultinject.Controller
-	logger                *slog.Logger
-	gate                  *quiesce.Gate
-	raftGroups            *consensus.MultiGroup
-	startedAt             time.Time
-	observer              ObservabilityObserver
-	observedTerminals     map[string]struct{}
-	managedQueryForwarder ManagedQueryForwarder
+	mu                        sync.Mutex
+	budgetMu                  sync.Mutex
+	budgetApplyMu             sync.Mutex
+	controlMu                 sync.RWMutex
+	controlApplyMu            sync.Mutex
+	observabilityMu           sync.Mutex
+	controlPath               string
+	controlState              inferenceControlState
+	budgetPersistenceErr      error
+	dataDir                   string
+	globalBase                inferencestorage.GlobalManager
+	global                    inferencestorage.GlobalManager
+	usageBase                 inferencestorage.UsageLedger
+	usage                     inferencestorage.UsageLedger
+	encryption                *encryption.Service
+	spaces                    map[string]inferencestorage.SpaceManager
+	wal                       *wal.Manager
+	walProgress               wal.AppliedLSNStore
+	walWaiter                 *wal.ApplyWaiter
+	writeAllowed              func() error
+	useMutationWrappers       bool
+	connectors                map[domaininference.ConnectorType]connectors.Connector
+	secretResolver            SecretResolver
+	principals                PrincipalStatusChecker
+	embeddingTypes            EmbeddingTypeResolver
+	authorizationSource       AuthorizationRevisionSource
+	derivedProjectionErr      string
+	faults                    *faultinject.Controller
+	logger                    *slog.Logger
+	gate                      *quiesce.Gate
+	raftGroups                *consensus.MultiGroup
+	startedAt                 time.Time
+	observer                  ObservabilityObserver
+	observedTerminals         map[string]struct{}
+	managedQueryForwarder     ManagedQueryForwarder
+	controlPlaneReadForwarder ControlPlaneReadForwarder
 }
 
 func NewModule() *Module {

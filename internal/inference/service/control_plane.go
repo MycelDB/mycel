@@ -233,6 +233,16 @@ func (m *Module) CreateInferenceCatalogVersion(ctx context.Context, input Create
 }
 
 func (m *Module) GetInferenceCatalogResource(ctx context.Context, scope inference.ResourceScope, kind inference.CatalogResourceKind, id string) (inference.InferenceCatalogResource, error) {
+	var forwarded inference.InferenceCatalogResource
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_catalog_resource", struct {
+		Scope inference.ResourceScope       `json:"scope"`
+		Kind  inference.CatalogResourceKind `json:"kind"`
+		ID    string                        `json:"id"`
+	}{scope, kind, id}, &forwarded); err != nil {
+		return inference.InferenceCatalogResource{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceCatalogResource{}, err
 	}
@@ -246,6 +256,15 @@ func (m *Module) GetInferenceCatalogResource(ctx context.Context, scope inferenc
 }
 
 func (m *Module) ListInferenceCatalogResources(ctx context.Context, scope inference.ResourceScope, kind inference.CatalogResourceKind) ([]inference.InferenceCatalogResource, error) {
+	var forwarded []inference.InferenceCatalogResource
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_catalog_resources", struct {
+		Scope inference.ResourceScope       `json:"scope"`
+		Kind  inference.CatalogResourceKind `json:"kind"`
+	}{scope, kind}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -262,6 +281,15 @@ func (m *Module) ListInferenceCatalogResources(ctx context.Context, scope infere
 }
 
 func (m *Module) GetInferenceCatalogVersion(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceCatalogVersion, error) {
+	var forwarded inference.InferenceCatalogVersion
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_catalog_version", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceCatalogVersion{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceCatalogVersion{}, err
 	}
@@ -275,6 +303,16 @@ func (m *Module) GetInferenceCatalogVersion(ctx context.Context, scope inference
 }
 
 func (m *Module) ListInferenceCatalogVersions(ctx context.Context, scope inference.ResourceScope, kind inference.CatalogResourceKind, resourceID string) ([]inference.InferenceCatalogVersion, error) {
+	var forwarded []inference.InferenceCatalogVersion
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_catalog_versions", struct {
+		Scope      inference.ResourceScope       `json:"scope"`
+		Kind       inference.CatalogResourceKind `json:"kind"`
+		ResourceID string                        `json:"resource_id"`
+	}{scope, kind, resourceID}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -307,6 +345,12 @@ func (m *Module) RetireInferenceCatalogVersion(ctx context.Context, scope infere
 }
 
 func (m *Module) InferenceControlPlaneRevision(ctx context.Context) (uint64, error) {
+	var forwarded uint64
+	if ok, err := m.forwardControlPlaneRead(ctx, "control_plane_revision", struct{}{}, &forwarded); err != nil {
+		return 0, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return 0, err
 	}

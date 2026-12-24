@@ -92,6 +92,15 @@ func (m *Module) CreateInferenceProfile(ctx context.Context, input CreateInferen
 }
 
 func (m *Module) GetInferenceProfile(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceProfile, error) {
+	var forwarded inference.InferenceProfile
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_profile", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceProfile{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceProfile{}, err
 	}
@@ -105,6 +114,15 @@ func (m *Module) GetInferenceProfile(ctx context.Context, scope inference.Resour
 }
 
 func (m *Module) ListInferenceProfiles(ctx context.Context, scope inference.ResourceScope, includeDeleted bool) ([]inference.InferenceProfile, error) {
+	var forwarded []inference.InferenceProfile
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_profiles", struct {
+		Scope          inference.ResourceScope `json:"scope"`
+		IncludeDeleted bool                    `json:"include_deleted"`
+	}{scope, includeDeleted}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -142,6 +160,15 @@ func (m *Module) CreateInferenceProfileVersion(ctx context.Context, input Create
 }
 
 func (m *Module) GetInferenceProfileVersion(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceProfileVersion, error) {
+	var forwarded inference.InferenceProfileVersion
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_profile_version", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceProfileVersion{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
 			return forwarder.ForwardManagedQueryProfile(ctx, scope, id)
@@ -158,6 +185,15 @@ func (m *Module) GetInferenceProfileVersion(ctx context.Context, scope inference
 }
 
 func (m *Module) ListInferenceProfileVersions(ctx context.Context, scope inference.ResourceScope, profileID string) ([]inference.InferenceProfileVersion, error) {
+	var forwarded []inference.InferenceProfileVersion
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_profile_versions", struct {
+		Scope     inference.ResourceScope `json:"scope"`
+		ProfileID string                  `json:"profile_id"`
+	}{scope, profileID}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -224,6 +260,15 @@ func (m *Module) GetInferenceProfileClaim(ctx context.Context, scope inference.R
 	if claimID == "" {
 		return catalogmodel.LocalClaimTombstone{}, status.Error(codes.InvalidArgument, "usage claim id is required")
 	}
+	var forwarded catalogmodel.LocalClaimTombstone
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_profile_claim", struct {
+		Scope   inference.ResourceScope `json:"scope"`
+		ClaimID string                  `json:"claim_id"`
+	}{scope, claimID}, &forwarded); err != nil {
+		return catalogmodel.LocalClaimTombstone{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return catalogmodel.LocalClaimTombstone{}, err
 	}
@@ -254,6 +299,16 @@ func (m *Module) RecordAbandonedInferenceProfileClaim(ctx context.Context, scope
 }
 
 func (m *Module) ListInferenceProfileUsage(ctx context.Context, scope inference.ResourceScope, profileID, versionID string) ([]catalogmodel.UsageReference, error) {
+	var forwarded []catalogmodel.UsageReference
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_profile_usage", struct {
+		Scope     inference.ResourceScope `json:"scope"`
+		ProfileID string                  `json:"profile_id"`
+		VersionID string                  `json:"version_id"`
+	}{scope, profileID, versionID}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -288,6 +343,15 @@ func (m *Module) CreateInferenceBudgetPolicy(ctx context.Context, input CreateIn
 }
 
 func (m *Module) GetInferenceBudgetPolicy(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceBudgetPolicy, error) {
+	var forwarded inference.InferenceBudgetPolicy
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_budget_policy", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceBudgetPolicy{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceBudgetPolicy{}, err
 	}
@@ -301,6 +365,14 @@ func (m *Module) GetInferenceBudgetPolicy(ctx context.Context, scope inference.R
 }
 
 func (m *Module) ListInferenceBudgetPolicies(ctx context.Context, scope inference.ResourceScope) ([]inference.InferenceBudgetPolicy, error) {
+	var forwarded []inference.InferenceBudgetPolicy
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_budget_policies", struct {
+		Scope inference.ResourceScope `json:"scope"`
+	}{scope}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -338,6 +410,15 @@ func (m *Module) CreateInferenceBudgetPolicyVersion(ctx context.Context, input C
 }
 
 func (m *Module) GetInferenceBudgetPolicyVersion(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceBudgetPolicyVersion, error) {
+	var forwarded inference.InferenceBudgetPolicyVersion
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_budget_policy_version", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceBudgetPolicyVersion{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceBudgetPolicyVersion{}, err
 	}
@@ -351,6 +432,15 @@ func (m *Module) GetInferenceBudgetPolicyVersion(ctx context.Context, scope infe
 }
 
 func (m *Module) ListInferenceBudgetPolicyVersions(ctx context.Context, scope inference.ResourceScope, policyID string) ([]inference.InferenceBudgetPolicyVersion, error) {
+	var forwarded []inference.InferenceBudgetPolicyVersion
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_budget_policy_versions", struct {
+		Scope    inference.ResourceScope `json:"scope"`
+		PolicyID string                  `json:"policy_id"`
+	}{scope, policyID}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}

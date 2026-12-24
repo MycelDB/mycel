@@ -92,6 +92,15 @@ func (m *Module) CreateInferenceCredentialGrant(ctx context.Context, input Creat
 }
 
 func (m *Module) GetInferenceCredentialGrant(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceCredentialGrant, error) {
+	var forwarded inference.InferenceCredentialGrant
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_credential_grant", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceCredentialGrant{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceCredentialGrant{}, err
 	}
@@ -105,6 +114,14 @@ func (m *Module) GetInferenceCredentialGrant(ctx context.Context, scope inferenc
 }
 
 func (m *Module) ListInferenceCredentialGrants(ctx context.Context, scope inference.ResourceScope) ([]inference.InferenceCredentialGrant, error) {
+	var forwarded []inference.InferenceCredentialGrant
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_credential_grants", struct {
+		Scope inference.ResourceScope `json:"scope"`
+	}{scope}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -173,6 +190,15 @@ func (m *Module) CreateInferenceAuthorizationPolicy(ctx context.Context, input C
 }
 
 func (m *Module) GetInferenceAuthorizationPolicy(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAuthorizationPolicy, error) {
+	var forwarded inference.InferenceAuthorizationPolicy
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_authorization_policy", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceAuthorizationPolicy{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceAuthorizationPolicy{}, err
 	}
@@ -186,6 +212,14 @@ func (m *Module) GetInferenceAuthorizationPolicy(ctx context.Context, scope infe
 }
 
 func (m *Module) ListInferenceAuthorizationPolicies(ctx context.Context, scope inference.ResourceScope) ([]inference.InferenceAuthorizationPolicy, error) {
+	var forwarded []inference.InferenceAuthorizationPolicy
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_authorization_policies", struct {
+		Scope inference.ResourceScope `json:"scope"`
+	}{scope}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
