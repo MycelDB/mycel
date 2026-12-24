@@ -284,16 +284,18 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		adminv1.RegisterAdminActivityServiceServer(grpcServer, adminapi.NewAdminActivityService(cfg.ActivityManager, cfg.PrincipalManager))
 	}
 	adminInference := adminapi.NewAdminInferenceService(cfg.SemanticManager, cfg.InferenceManager, cfg.PrincipalManager).WithEmbeddingTypeCatalog(cfg.CatalogManager).WithDomainResolver(cfg.SpaceManager)
-	if cfg.CatalogManager != nil && (cfg.RaftGroups != nil || cfg.ClusterConfig.RaftRuntimeConfigured()) {
+	if cfg.RaftGroups != nil || cfg.ClusterConfig.RaftRuntimeConfigured() {
 		adminInference.WithEmbeddingCatalogRaft(cfg.ClusteringManager, cfg.RaftGroups, cfg.ClusterConfig.RaftNodeAddrs, backendClient,
 			func(ctx context.Context, caller daemonauth.Principal) error {
 				return validateAuthSession(ctx, cfg.PrincipalManager, caller)
 			})
-		cfg.CatalogManager.WithReadForwarder(adminInference)
-		if populationManager, ok := cfg.PrincipalManager.(interface {
-			WithPopulationReadForwarder(principalservice.PopulationReadForwarder)
-		}); ok {
-			populationManager.WithPopulationReadForwarder(adminInference)
+		if cfg.CatalogManager != nil {
+			cfg.CatalogManager.WithReadForwarder(adminInference)
+			if populationManager, ok := cfg.PrincipalManager.(interface {
+				WithPopulationReadForwarder(principalservice.PopulationReadForwarder)
+			}); ok {
+				populationManager.WithPopulationReadForwarder(adminInference)
+			}
 		}
 		if svc, ok := cfg.ClusteringServer.(*backend.Service); ok {
 			svc.WithEmbeddingCatalogReader(adminInference.ReadForwardedEmbeddingCatalog)
@@ -302,8 +304,14 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 			WithManagedQueryForwarder(daemoninference.ManagedQueryForwarder) *daemoninference.Module
 		}); ok {
 			// The concrete inference module owns the leader-only control-plane
-			// checks; this bridge is used only by marked graph-leader queries.
+			// checks; these bridges forward only authenticated reads to the
+			// authoritative System leader.
 			manager.WithManagedQueryForwarder(adminInference)
+			if controlPlaneRouter, ok := interface{}(manager).(interface {
+				WithControlPlaneReadForwarder(daemoninference.ControlPlaneReadForwarder) *daemoninference.Module
+			}); ok {
+				controlPlaneRouter.WithControlPlaneReadForwarder(adminInference)
+			}
 		}
 	}
 	if domainCatalog, ok := cfg.SchemaManager.(adminapi.DomainCatalogManager); ok {

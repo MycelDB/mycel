@@ -636,6 +636,8 @@ func (m *Module) ExecuteLocalRaftGraphRead(ctx context.Context, spaceID string, 
 			return nil, err
 		}
 		return json.Marshal(raftGraphIdempotencyResponse{Commit: commit, Found: found, Read: read})
+	case "ensure_linearizable_domain_schema_read":
+		return json.Marshal(raftGraphOKResponse{OK: true, Read: read})
 	case "get_domain_schema":
 		store, err := m.store(ctx, req.SpaceID, req.DomainID)
 		if err != nil {

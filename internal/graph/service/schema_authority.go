@@ -100,6 +100,12 @@ func (m *Module) EnsureLinearizableDomainSchemaRead(ctx context.Context, spaceID
 	if spaceID == "" {
 		return fmt.Errorf("space_id is required")
 	}
+	if leader, forward, err := m.shouldForwardRaftGraphRead(spaceID); err != nil {
+		return err
+	} else if forward {
+		var response raftGraphOKResponse
+		return m.forwardRaftGraphRead(ctx, leader, raftGraphReadRequest{Op: "ensure_linearizable_domain_schema_read", SpaceID: spaceID}, &response)
+	}
 	_, err := m.strongGraphRead(ctx, spaceID)
 	return err
 }

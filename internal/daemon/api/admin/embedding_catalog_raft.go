@@ -39,14 +39,15 @@ type embeddingCatalogRoute struct {
 	state     consensus.ReadinessState
 }
 
-// WithEmbeddingCatalogRaft enables leader routing for the two public catalog
-// reads. All other embedding catalog operations retain their existing path.
+// WithEmbeddingCatalogRaft enables authenticated leader routing for the
+// public embedding catalog and inference control-plane read bridges. Other
+// embedding catalog operations retain their existing path.
 func (s *AdminInferenceService) WithEmbeddingCatalogRaft(manager *clustering.Manager, groups *consensus.MultiGroup, addrs []string, client backend.Client, validateSession func(context.Context, daemonauth.Principal) error) {
 	s.embeddingCatalogRaft = &embeddingCatalogRaft{manager: manager, groups: groups, addrs: slices.Clone(addrs), client: client, validateSession: validateSession}
 }
 
 func (r *embeddingCatalogRaft) route() (embeddingCatalogRoute, error) {
-	if r == nil || r.groups == nil || r.validateSession == nil {
+	if r == nil || r.manager == nil || r.groups == nil || r.validateSession == nil {
 		return embeddingCatalogRoute{}, errEmbeddingCatalogRoute
 	}
 	id := r.manager.ClientForwardingClusterID()
@@ -194,7 +195,11 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 	if managedQuery {
 		ctx = inferenceruntime.WithManagedQueryContext(ctx)
 	}
-	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet || managedQuery
+	inferenceControlPlaneRead := req.Operation == backend.EmbeddingCatalogInferenceControlPlaneRead
+	if inferenceControlPlaneRead {
+		ctx = inferenceruntime.WithForwardedControlPlaneReadContext(ctx)
+	}
+	internal := req.Operation == backend.EmbeddingCatalogInternalGet || req.Operation == backend.EmbeddingCatalogInternalUsageClaimGet || req.Operation == backend.EmbeddingCatalogInternalPopulationGet || managedQuery || inferenceControlPlaneRead
 	if !internal {
 		if _, err := s.authorizeEmbeddingCatalogRead(ctx); err != nil {
 			return nil, err
@@ -305,6 +310,12 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 			}
 			reply = &wrapperspb.BytesValue{Value: replyBytes}
 		}
+	case backend.EmbeddingCatalogInferenceControlPlaneRead:
+		envelope := new(inferenceControlPlaneReadEnvelope)
+		if err := json.Unmarshal(req.Payload, envelope); err != nil || strings.TrimSpace(envelope.Operation) == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid inference control-plane read envelope")
+		}
+		reply, err = s.readForwardedInferenceControlPlane(ctx, envelope.Operation, envelope.Payload)
 	case backend.EmbeddingCatalogInternalUsageClaimGet:
 		read := new(embeddingCatalogUsageClaimRead)
 		if err := json.Unmarshal(req.Payload, read); err != nil || read.UsageClaimID == "" {

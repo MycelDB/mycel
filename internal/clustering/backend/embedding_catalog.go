@@ -22,6 +22,7 @@ const (
 	EmbeddingCatalogInternalManagedQueryResolve = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_RESOLVE)
 	EmbeddingCatalogInternalManagedQueryInvoke  = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_INVOKE)
 	EmbeddingCatalogInternalManagedQueryAttempt = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_ATTEMPT_GET)
+	EmbeddingCatalogInferenceControlPlaneRead   = EmbeddingCatalogOperation(clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INFERENCE_CONTROL_PLANE_READ)
 )
 
 type EmbeddingCatalogRead struct {
@@ -47,7 +48,7 @@ func (s *Service) ReadEmbeddingCatalog(ctx context.Context, req *clusterpb.ReadE
 		return nil, status.Error(codes.Unavailable, "embedding catalog peer reads are not configured")
 	}
 	op := req.GetOperation()
-	if op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_LIST && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_USAGE_CLAIM_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_DOMAIN_ACCESS_POPULATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_PROFILE_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_RESOLVE && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_INVOKE && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_ATTEMPT_GET {
+	if op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_LIST && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_USAGE_CLAIM_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_DOMAIN_ACCESS_POPULATION_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_PROFILE_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_RESOLVE && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_INVOKE && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INTERNAL_MANAGED_QUERY_ATTEMPT_GET && op != clusterpb.EmbeddingCatalogReadOperation_EMBEDDING_CATALOG_READ_OPERATION_INFERENCE_CONTROL_PLANE_READ {
 		return nil, status.Error(codes.InvalidArgument, "unknown embedding catalog read operation")
 	}
 	payload, err := s.readEmbeddingCatalog(ctx, EmbeddingCatalogRead{

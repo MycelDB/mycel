@@ -12,6 +12,7 @@ import (
 var ErrDenied = errors.New("inference request denied")
 
 type managedQueryContextKey struct{}
+type forwardedControlPlaneReadContextKey struct{}
 
 // WithManagedQueryContext marks the control-plane calls made by a semantic
 // query. Replica graph leaders may use this marker to forward the managed
@@ -23,6 +24,18 @@ func WithManagedQueryContext(ctx context.Context) context.Context {
 
 func IsManagedQueryContext(ctx context.Context) bool {
 	value, _ := ctx.Value(managedQueryContextKey{}).(bool)
+	return value
+}
+
+// WithForwardedControlPlaneReadContext marks a backend-dispatched read. The
+// System leader must execute it locally; if leadership changed, the read fails
+// closed instead of creating a forwarding chain.
+func WithForwardedControlPlaneReadContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forwardedControlPlaneReadContextKey{}, true)
+}
+
+func IsForwardedControlPlaneReadContext(ctx context.Context) bool {
+	value, _ := ctx.Value(forwardedControlPlaneReadContextKey{}).(bool)
 	return value
 }
 
