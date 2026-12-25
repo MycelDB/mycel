@@ -14,6 +14,7 @@ import (
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphquery "github.com/myceldb/mycel/internal/graph/query"
+	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
@@ -641,6 +642,9 @@ func (m *Module) ExecuteLocalRaftGraphRead(ctx context.Context, spaceID string, 
 	case "get_domain_schema":
 		store, err := m.store(ctx, req.SpaceID, req.DomainID)
 		if err != nil {
+			if errors.Is(err, graphstorage.ErrNotFound) {
+				return nil, status.Error(codes.NotFound, "schema not found")
+			}
 			return nil, err
 		}
 		var value schemamodel.DomainSchema
@@ -651,6 +655,9 @@ func (m *Module) ExecuteLocalRaftGraphRead(ctx context.Context, spaceID string, 
 			value, schemaRevision, err = store.GetDomainSchemaAt(ctx, req.Revision)
 		}
 		if err != nil {
+			if errors.Is(err, graphstorage.ErrNotFound) {
+				return nil, status.Error(codes.NotFound, "schema not found")
+			}
 			return nil, err
 		}
 		if read != nil {
