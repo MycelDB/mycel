@@ -51,10 +51,11 @@ type indexDomainAuthorizer interface {
 
 type AdminIndexService struct {
 	adminv1.UnimplementedAdminIndexServiceServer
-	indexes indexCatalogManager
-	store   indexGenerationStore
-	spaces  indexDomainAuthorizer
-	tokens  *structured.TokenCodec
+	indexes          indexCatalogManager
+	store            indexGenerationStore
+	spaces           indexDomainAuthorizer
+	tokens           *structured.TokenCodec
+	leaderForwarding *indexControlPlaneRaft
 }
 
 func NewAdminIndexService(indexes indexCatalogManager, store indexGenerationStore, spaces indexDomainAuthorizer, tokenKey []byte) (*AdminIndexService, error) {
@@ -72,6 +73,13 @@ func (s *AdminIndexService) CreateIndex(ctx context.Context, req *adminv1.Create
 	scope, principalID, err := s.authorize(ctx, req.GetScope(), "index.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.CreateIndexResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_CreateIndex_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	kind, err := indexKindFromProto(req.GetKind())
 	if err != nil {
@@ -139,6 +147,13 @@ func (s *AdminIndexService) CreateIndexVersion(ctx context.Context, req *adminv1
 	scope, principalID, err := s.authorize(ctx, req.GetScope(), "index.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.CreateIndexVersionResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_CreateIndexVersion_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	membership, err := indexMembershipFromProto(req.GetMembership())
 	if err != nil {
@@ -241,6 +256,13 @@ func (s *AdminIndexService) ActivateIndexVersion(ctx context.Context, req *admin
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.ActivateIndexVersionResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_ActivateIndexVersion_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	result, err := s.indexes.ActivateVersion(ctx, mutateVersionInput(scope, principalID, req.GetIndexVersionId(), etagPrecondition(req.GetPrecondition()), "", req.GetIdempotencyKey()))
 	if err != nil {
 		return nil, structured.Index(err)
@@ -252,6 +274,13 @@ func (s *AdminIndexService) DeprecateIndexVersion(ctx context.Context, req *admi
 	scope, principalID, err := s.authorize(ctx, req.GetScope(), "index.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.DeprecateIndexVersionResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_DeprecateIndexVersion_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	value, _, err := s.indexes.DeprecateVersion(ctx, mutateVersionInput(scope, principalID, req.GetIndexVersionId(), etagPrecondition(req.GetPrecondition()), req.GetReason(), req.GetIdempotencyKey()))
 	if err != nil {
@@ -265,6 +294,13 @@ func (s *AdminIndexService) ReactivateIndexVersion(ctx context.Context, req *adm
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.ReactivateIndexVersionResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_ReactivateIndexVersion_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	result, err := s.indexes.ReactivateVersion(ctx, mutateVersionInput(scope, principalID, req.GetIndexVersionId(), etagPrecondition(req.GetPrecondition()), "", req.GetIdempotencyKey()))
 	if err != nil {
 		return nil, structured.Index(err)
@@ -277,6 +313,13 @@ func (s *AdminIndexService) RetireIndexVersion(ctx context.Context, req *adminv1
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.RetireIndexVersionResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_RetireIndexVersion_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	result, err := s.indexes.RetireVersion(ctx, mutateVersionInput(scope, principalID, req.GetIndexVersionId(), etagPrecondition(req.GetPrecondition()), "", req.GetIdempotencyKey()))
 	if err != nil {
 		return nil, structured.Index(err)
@@ -288,6 +331,13 @@ func (s *AdminIndexService) DeleteIndex(ctx context.Context, req *adminv1.Delete
 	scope, principalID, err := s.authorize(ctx, req.GetScope(), "index.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.DeleteIndexResponse)
+	if handled, forwardErr := s.leaderForwarding.forwardIfNeeded(ctx, scope.SpaceID, adminv1.AdminIndexService_DeleteIndex_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	result, err := s.indexes.DeleteIndex(ctx, indexservice.DeleteIndexInput{Scope: scope, PrincipalID: principalID, IndexID: indexmodel.IndexID(strings.TrimSpace(req.GetIndexId())), ETag: etagPrecondition(req.GetPrecondition()), IdempotencyKey: req.GetIdempotencyKey()})
 	if err != nil {

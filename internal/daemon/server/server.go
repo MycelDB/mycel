@@ -333,6 +333,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		daemonspace.Manager
 		AuthorizeDomainCapability(context.Context, string, string, string, string) error
 	})
+	var indexAPI *adminapi.AdminIndexService
+	var maintenanceAPI *adminapi.AdminRetrievalMaintenanceService
 	if cfg.IndexManager != nil || cfg.IndexStorage != nil {
 		if cfg.IndexManager == nil || cfg.IndexStorage == nil || !phase5DomainAuthorizationOK {
 			return nil, fmt.Errorf("phase 5 index API dependencies are incomplete")
@@ -341,9 +343,22 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		if deriveErr != nil {
 			return nil, fmt.Errorf("derive index page token key: %w", deriveErr)
 		}
-		indexAPI, constructErr := adminapi.NewAdminIndexService(cfg.IndexManager, cfg.IndexStorage, phase5DomainAuthorizer, indexPageKey)
+		var constructErr error
+		indexAPI, constructErr = adminapi.NewAdminIndexService(cfg.IndexManager, cfg.IndexStorage, phase5DomainAuthorizer, indexPageKey)
 		if constructErr != nil {
 			return nil, fmt.Errorf("construct admin index service: %w", constructErr)
+		}
+		if cfg.ClusteringManager != nil && cfg.RaftGroups != nil && cfg.ClusterConfig.RaftPartitionCount > 0 {
+			indexAPI.WithIndexControlPlaneForwarding(adminapi.IndexControlPlaneForwardingConfig{
+				ClusterID:      cfg.ClusteringManager.ClientForwardingClusterID,
+				Groups:         cfg.RaftGroups,
+				PartitionCount: uint32(cfg.ClusterConfig.RaftPartitionCount),
+				NodeAddrs:      cfg.ClusterConfig.RaftNodeAddrs,
+				Forward:        backendClient.ForwardClientRequest,
+				ValidateAuthSession: func(ctx context.Context, caller daemonauth.Principal) error {
+					return validateAuthSession(ctx, cfg.PrincipalManager, caller)
+				},
+			})
 		}
 		adminv1.RegisterAdminIndexServiceServer(grpcServer, indexAPI)
 	}
@@ -392,9 +407,22 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		if diagnostics != nil {
 			maintenanceOptions = append(maintenanceOptions, adminapi.WithRetrievalMaintenanceObserver(diagnostics))
 		}
-		maintenanceAPI, constructErr := adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey, maintenanceOptions...)
+		var constructErr error
+		maintenanceAPI, constructErr = adminapi.NewAdminRetrievalMaintenanceService(cfg.IndexManager, cfg.IndexStorage, retrievalMaintenanceGraphAdapter{graph: maintenanceGraph}, cfg.IndexWorker, cfg.SchemaBackfillWorker, cfg.MaintenanceScheduler, phase5DomainAuthorizer, maintenanceKey, maintenanceOptions...)
 		if constructErr != nil {
 			return nil, fmt.Errorf("construct retrieval maintenance service: %w", constructErr)
+		}
+		if cfg.ClusteringManager != nil && cfg.RaftGroups != nil && cfg.ClusterConfig.RaftPartitionCount > 0 {
+			maintenanceAPI.WithIndexControlPlaneForwarding(adminapi.IndexControlPlaneForwardingConfig{
+				ClusterID:      cfg.ClusteringManager.ClientForwardingClusterID,
+				Groups:         cfg.RaftGroups,
+				PartitionCount: uint32(cfg.ClusterConfig.RaftPartitionCount),
+				NodeAddrs:      cfg.ClusterConfig.RaftNodeAddrs,
+				Forward:        backendClient.ForwardClientRequest,
+				ValidateAuthSession: func(ctx context.Context, caller daemonauth.Principal) error {
+					return validateAuthSession(ctx, cfg.PrincipalManager, caller)
+				},
+			})
 		}
 		adminv1.RegisterAdminRetrievalMaintenanceServiceServer(grpcServer, maintenanceAPI)
 	}
@@ -499,9 +527,13 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	}
 	metadataCatalogAPI := clientapi.NewMetadataCatalogService(cfg.SessionManager, cfg.GraphManager).WithSpaceManager(cfg.SpaceManager).WithClientRequestRouter(clientRouter)
 	if cfg.ClusteringManager != nil {
-		cfg.ClusteringManager.SetBackendClientRequestForwarder(clientapi.ForwardedClientHandler{
-			LocalNode: localNode, BlobForwardingClusterID: cfg.ClusteringManager.ClientForwardingClusterID,
-			Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Metadata: metadataCatalogAPI,
+		cfg.ClusteringManager.SetBackendClientRequestForwarder(forwardedBackendHandler{
+			client: clientapi.ForwardedClientHandler{
+				LocalNode: localNode, BlobForwardingClusterID: cfg.ClusteringManager.ClientForwardingClusterID,
+				Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Metadata: metadataCatalogAPI,
+			},
+			index:       indexAPI,
+			maintenance: maintenanceAPI,
 		})
 	}
 	clientv1.RegisterSpaceServiceServer(grpcServer, clientapi.NewSpaceService(cfg.SpaceManager))
