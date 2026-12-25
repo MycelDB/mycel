@@ -18,6 +18,7 @@ import (
 	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	config "github.com/myceldb/mycel/internal/runtime/runtimetest"
 	daemonruntime "github.com/myceldb/mycel/internal/runtime/runtimetest"
+	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 	"google.golang.org/grpc/codes"
@@ -204,6 +205,69 @@ func TestExecuteLocalRaftGraphReadEnsuresSchemaBarrier(t *testing.T) {
 	m.raftLocalNode = 2
 	if _, err := m.ExecuteLocalRaftGraphRead(ctx, spaceID, payload); status.Code(err) != codes.Unavailable {
 		t.Fatalf("follower schema barrier code=%v err=%v; want Unavailable", status.Code(err), err)
+	}
+}
+
+func TestExecuteLocalRaftGraphReadMissingDomainSchemaReturnsNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	m := NewModule()
+	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
+		t.Fatalf("init failed: %v", result.Error)
+	}
+	router := consensus.NewLocalMessageRouter()
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(nodeID consensus.NodeID) (consensus.MessageSender, bool) { return router, true })}
+	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: 1, PeerNodeIDs: []consensus.NodeID{1}, PartitionCount: 4, Transport: transport, StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine { return consensus.NewSystemStateMachine() }, Partition: func(uint32) consensus.StateMachine { return RaftStateMachine{Module: m, PartitionCount: 4} }}, ElectionTick: 5, HeartbeatTick: 1})
+	if err != nil {
+		t.Fatalf("StartMultiGroup() error = %v", err)
+	}
+	defer groups.Stop()
+	for _, group := range groups.Groups() {
+		router.Register(group)
+	}
+	spaceID := uuid.NewString()
+	probe, err := m.buildGraphCommitRaftCommand(graphCommitRecord{SpaceID: spaceID}, 4, "missing-schema-route")
+	if err != nil {
+		t.Fatalf("buildGraphCommitRaftCommand() error = %v", err)
+	}
+	group, ok := groups.Group(consensus.PartitionGroupID(probe.PartitionID))
+	if !ok {
+		t.Fatal("partition group not found")
+	}
+	if err := consensus.TickUntil(ctx, 10*time.Millisecond, groups.Tick, func() bool { return group.Leader() == 1 }); err != nil {
+		t.Fatalf("leader not elected: %v", err)
+	}
+	m.EnableExperimentalRaft(groups, 4)
+	payload, err := json.Marshal(raftGraphReadRequest{Op: "get_domain_schema", SpaceID: spaceID, DomainID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = func() error {
+		_, err := m.ExecuteLocalRaftGraphRead(ctx, spaceID, payload)
+		return err
+	}()
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("missing domain schema code=%v err=%v; want NotFound", status.Code(err), err)
+	}
+	if status.Convert(err).Message() != "schema not found" {
+		t.Fatalf("missing domain schema message=%q; want schema not found", status.Convert(err).Message())
+	}
+}
+
+func TestReadDomainSchemaMissingReturnsSchemaNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	m := NewModule()
+	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
+		t.Fatalf("init failed: %v", result.Error)
+	}
+	spaceID := uuid.NewString()
+	domainID := domaingraph.DomainID(uuid.New())
+	if _, _, _, err := m.ReadDomainSchemaTransaction(ctx, spaceID, domainID); !errors.Is(err, schemamodel.ErrNotFound) {
+		t.Fatalf("ReadDomainSchemaTransaction() error=%v; want schema ErrNotFound", err)
+	}
+	if _, _, err := m.ReadDomainSchemaAtTransaction(ctx, spaceID, domainID, 1); !errors.Is(err, schemamodel.ErrNotFound) {
+		t.Fatalf("ReadDomainSchemaAtTransaction() error=%v; want schema ErrNotFound", err)
 	}
 }
 

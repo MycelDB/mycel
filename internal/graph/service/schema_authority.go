@@ -42,6 +42,9 @@ func (m *Module) ReadDomainSchemaTransaction(ctx context.Context, spaceID string
 		} else if forward {
 			var response raftGraphSchemaResponse
 			if err := m.forwardRaftGraphRead(ctx, leader, raftGraphReadRequest{Op: "get_domain_schema", SpaceID: spaceID, DomainID: domainID.String()}, &response); err != nil {
+				if status.Code(err) == codes.NotFound {
+					return schemamodel.DomainSchema{}, 0, 0, schemamodel.ErrNotFound
+				}
 				return schemamodel.DomainSchema{}, 0, 0, err
 			}
 			return response.Schema, response.Revision, response.SchemaRevision, nil
@@ -49,11 +52,14 @@ func (m *Module) ReadDomainSchemaTransaction(ctx context.Context, spaceID string
 	}
 	store, err := m.store(ctx, spaceID, domainID.String())
 	if err != nil {
+		if errors.Is(err, graphstorage.ErrNotFound) {
+			return schemamodel.DomainSchema{}, 0, 0, schemamodel.ErrNotFound
+		}
 		return schemamodel.DomainSchema{}, 0, 0, err
 	}
 	value, schemaRevision, err := store.GetDomainSchema(ctx)
 	if err != nil {
-		if err == graphstorage.ErrNotFound {
+		if errors.Is(err, graphstorage.ErrNotFound) {
 			return schemamodel.DomainSchema{}, store.Revision(), schemaRevision, schemamodel.ErrNotFound
 		}
 		return schemamodel.DomainSchema{}, 0, 0, mapStorageError(err)
@@ -74,6 +80,9 @@ func (m *Module) ReadDomainSchemaAtTransaction(ctx context.Context, spaceID stri
 		} else if forward {
 			var response raftGraphSchemaResponse
 			if err := m.forwardRaftGraphRead(ctx, leader, raftGraphReadRequest{Op: "get_domain_schema", SpaceID: spaceID, DomainID: domainID.String(), Revision: revision}, &response); err != nil {
+				if status.Code(err) == codes.NotFound {
+					return schemamodel.DomainSchema{}, 0, schemamodel.ErrNotFound
+				}
 				return schemamodel.DomainSchema{}, 0, err
 			}
 			return response.Schema, response.SchemaRevision, nil
@@ -81,11 +90,14 @@ func (m *Module) ReadDomainSchemaAtTransaction(ctx context.Context, spaceID stri
 	}
 	store, err := m.store(ctx, spaceID, domainID.String())
 	if err != nil {
+		if errors.Is(err, graphstorage.ErrNotFound) {
+			return schemamodel.DomainSchema{}, 0, schemamodel.ErrNotFound
+		}
 		return schemamodel.DomainSchema{}, 0, err
 	}
 	value, schemaRevision, err := store.GetDomainSchemaAt(ctx, revision)
 	if err != nil {
-		if err == graphstorage.ErrNotFound {
+		if errors.Is(err, graphstorage.ErrNotFound) {
 			return schemamodel.DomainSchema{}, 0, schemamodel.ErrNotFound
 		}
 		return schemamodel.DomainSchema{}, 0, mapStorageError(err)

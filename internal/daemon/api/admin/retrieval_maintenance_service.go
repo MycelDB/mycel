@@ -105,18 +105,19 @@ func WithRetrievalMaintenanceObserver(observer retrievalMaintenanceObserver) Ret
 
 type AdminRetrievalMaintenanceService struct {
 	adminv1.UnimplementedAdminRetrievalMaintenanceServiceServer
-	indexes      retrievalMaintenanceIndexManager
-	store        retrievalMaintenanceStorage
-	revisions    retrievalMaintenanceRevisionSource
-	indexWorker  retrievalMaintenanceIndexWorker
-	schemaWorker retrievalMaintenanceSchemaWorker
-	admission    *maintenancescheduler.Scheduler
-	spaces       indexDomainAuthorizer
-	tokens       *structured.TokenCodec
-	stateStore   retrievalMaintenanceStateStore
-	retention    int
-	now          func() time.Time
-	observer     retrievalMaintenanceObserver
+	indexes          retrievalMaintenanceIndexManager
+	store            retrievalMaintenanceStorage
+	revisions        retrievalMaintenanceRevisionSource
+	indexWorker      retrievalMaintenanceIndexWorker
+	schemaWorker     retrievalMaintenanceSchemaWorker
+	admission        *maintenancescheduler.Scheduler
+	spaces           indexDomainAuthorizer
+	tokens           *structured.TokenCodec
+	stateStore       retrievalMaintenanceStateStore
+	retention        int
+	now              func() time.Time
+	observer         retrievalMaintenanceObserver
+	leaderForwarding *indexControlPlaneRaft
 
 	mu         sync.Mutex
 	operations map[string]*localRetrievalMaintenanceOperation
@@ -179,6 +180,13 @@ func (s *AdminRetrievalMaintenanceService) InspectRetrievalMaintenance(ctx conte
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.InspectRetrievalMaintenanceResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_InspectRetrievalMaintenance_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	generations, err := s.filteredGenerations(ctx, scope, req.GetTarget())
 	if err != nil {
 		return nil, err
@@ -228,6 +236,13 @@ func (s *AdminRetrievalMaintenanceService) ValidateRetrievalMaintenance(ctx cont
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.ValidateRetrievalMaintenanceResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_ValidateRetrievalMaintenance_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	generations, err := s.filteredGenerations(ctx, scope, req.GetTarget())
 	if err != nil {
 		return nil, err
@@ -264,6 +279,13 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalRebuild(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.StartRetrievalRebuildResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartRetrievalRebuild_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	target := cloneMaintenanceTarget(req.GetTarget())
 	if target.GetEmbeddingDefinitionVersionId() != "" {
 		return nil, status.Error(codes.InvalidArgument, "index rebuild does not accept an embedding definition target")
@@ -282,6 +304,13 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalCompaction(ctx context.
 	scope, principalID, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.StartRetrievalCompactionResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartRetrievalCompaction_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	target := cloneMaintenanceTarget(req.GetTarget())
 	if target.GetEmbeddingDefinitionVersionId() != "" && maintenanceTargetSpecifiesIndex(target) {
@@ -304,6 +333,17 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalCompaction(ctx context.
 }
 
 func (s *AdminRetrievalMaintenanceService) StartManagedEmbeddingGeneration(ctx context.Context, req *adminv1.StartManagedEmbeddingGenerationRequest) (*adminv1.StartManagedEmbeddingGenerationResponse, error) {
+	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
+	if err != nil {
+		return nil, err
+	}
+	forwarded := new(adminv1.StartManagedEmbeddingGenerationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartManagedEmbeddingGeneration_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.startSchemaWork(ctx, req.GetScope(), req.GetEmbeddingDefinitionVersionId(), req.GetIdempotencyKey(), adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION)
 	if err != nil {
 		return nil, err
@@ -312,6 +352,17 @@ func (s *AdminRetrievalMaintenanceService) StartManagedEmbeddingGeneration(ctx c
 }
 
 func (s *AdminRetrievalMaintenanceService) StartEmbeddingBackfill(ctx context.Context, req *adminv1.StartEmbeddingBackfillRequest) (*adminv1.StartEmbeddingBackfillResponse, error) {
+	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
+	if err != nil {
+		return nil, err
+	}
+	forwarded := new(adminv1.StartEmbeddingBackfillResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartEmbeddingBackfill_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.startSchemaWork(ctx, req.GetScope(), req.GetEmbeddingDefinitionVersionId(), req.GetIdempotencyKey(), adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_EMBEDDING_BACKFILL)
 	if err != nil {
 		return nil, err
@@ -337,6 +388,13 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalReconciliation(ctx cont
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.StartRetrievalReconciliationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartRetrievalReconciliation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.start(ctx, scope, principalID, adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION, cloneMaintenanceTarget(req.GetTarget()), req.GetIdempotencyKey())
 	if err != nil {
 		return nil, err
@@ -348,6 +406,13 @@ func (s *AdminRetrievalMaintenanceService) RetryRetrievalMaintenanceOperation(ct
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.RetryRetrievalMaintenanceOperationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_RetryRetrievalMaintenanceOperation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	s.mu.Lock()
 	item := s.operations[strings.TrimSpace(req.GetOperationId())]
@@ -393,6 +458,13 @@ func (s *AdminRetrievalMaintenanceService) GetRetrievalMaintenanceOperation(ctx 
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.GetRetrievalMaintenanceOperationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_GetRetrievalMaintenanceOperation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.getOperation(ctx, scope, req.GetOperationId())
 	if err != nil {
 		return nil, err
@@ -404,6 +476,13 @@ func (s *AdminRetrievalMaintenanceService) ListRetrievalMaintenanceOperations(ct
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.read")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.ListRetrievalMaintenanceOperationsResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_ListRetrievalMaintenanceOperations_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	kindFilter := map[string]struct{}{}
 	for _, kind := range req.GetKind() {
@@ -523,6 +602,13 @@ func (s *AdminRetrievalMaintenanceService) CancelRetrievalMaintenanceOperation(c
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.CancelRetrievalMaintenanceOperationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_CancelRetrievalMaintenanceOperation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	s.mu.Lock()
 	item := s.operations[strings.TrimSpace(req.GetOperationId())]
