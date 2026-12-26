@@ -195,6 +195,101 @@ func TestManagedAutomationInvokeUsesActiveRootProfileWithDelegatedAuthorization(
 	}
 }
 
+func TestManagedProfileLookupUsesLinearizableReplicaRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	peers := []consensus.NodeID{1, 2, 3}
+	routers := map[consensus.NodeID]*consensus.LocalMessageRouter{
+		1: consensus.NewLocalMessageRouter(),
+		2: consensus.NewLocalMessageRouter(),
+		3: consensus.NewLocalMessageRouter(),
+	}
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(nodeID consensus.NodeID) (consensus.MessageSender, bool) {
+		router, ok := routers[nodeID]
+		return router, ok
+	})}
+	modules := map[consensus.NodeID]*Module{}
+	groups := map[consensus.NodeID]*consensus.MultiGroup{}
+	for _, nodeID := range peers {
+		module := newControlPlaneTestModule(t, t.TempDir())
+		modules[nodeID] = module
+		authorization := AuthorizationRaftStateMachine{Module: module}
+		system := consensus.NewSystemStateMachine()
+		systemMachine := consensus.StateMachineFunc(func(applyCtx context.Context, apply consensus.ApplyContext, command consensus.RaftCommand) error {
+			if authorization.SupportsRaftCommandRecord(command.Scope, command.RecordType) {
+				return authorization.ApplyCommand(applyCtx, apply, command)
+			}
+			return system.ApplyCommand(applyCtx, apply, command)
+		})
+		group, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+			NodeID: nodeID, PeerNodeIDs: peers, PartitionCount: 1, Transport: transport,
+			StateMachines: consensus.StateMachineFactoryFunc{
+				System:    func() consensus.StateMachine { return systemMachine },
+				Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+			},
+			ElectionTick: 5, HeartbeatTick: 1,
+		})
+		if err != nil {
+			t.Fatalf("start inference control-plane Raft on node %d: %v", nodeID, err)
+		}
+		groups[nodeID] = group
+		module.EnableExperimentalAuthorizationRaft(group)
+		for _, candidate := range groups {
+			for _, raftGroup := range candidate.Groups() {
+				for _, router := range routers {
+					router.Register(raftGroup)
+				}
+			}
+		}
+	}
+	stopTicks := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicks:
+				return
+			case <-ticker.C:
+				for _, group := range groups {
+					group.Tick()
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopTicks)
+		<-stopped
+		for _, group := range groups {
+			group.Stop()
+		}
+	})
+	var leader consensus.NodeID
+	for {
+		systemGroup, ok := groups[1].Group(consensus.SystemGroupID)
+		if ok && systemGroup != nil {
+			leader = systemGroup.Leader()
+		}
+		if leader != 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("inference control-plane leader did not elect: %v", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	followerID := consensus.NodeID(uint64(leader)%uint64(len(peers)) + 1)
+	if followerID == leader {
+		t.Fatalf("selected node %d as both leader and follower", leader)
+	}
+	if err := modules[followerID].ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
+		t.Fatalf("strong control-plane read on follower node %d (leader %d): %v", followerID, leader, err)
+	}
+}
+
 func enableManagedInferenceRaftForTest(t *testing.T, module *Module) {
 	t.Helper()
 	if module == nil {

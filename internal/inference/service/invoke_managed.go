@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	"github.com/myceldb/mycel/internal/clustering/consensus"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	"google.golang.org/grpc/codes"
@@ -114,6 +115,23 @@ func managedInferenceAdmissionFailureReason(input AdmitInferenceAttemptInput, er
 	}
 }
 
+func (m *Module) ensureLinearizableControlPlaneReplicaRead(ctx context.Context) error {
+	m.mu.Lock()
+	groups := m.raftGroups
+	m.mu.Unlock()
+	if groups == nil {
+		return nil
+	}
+	group, ok := groups.Group(consensus.SystemGroupID)
+	if !ok || group == nil || group.Leader() == 0 {
+		return status.Error(codes.Unavailable, "inference control-plane system group is unavailable")
+	}
+	if _, err := group.LinearizableReplicaRead(ctx); err != nil {
+		return status.Error(codes.Unavailable, "inference control-plane linearizable replica read is unavailable")
+	}
+	return nil
+}
+
 func (m *Module) IsManagedProfileVersion(ctx context.Context, ref string) (bool, error) {
 	if _, ok := m.localManagedProfileVersionRef(ref); !ok {
 		return false, nil
@@ -144,7 +162,7 @@ func (m *Module) managedProfileVersionForInvoke(ctx context.Context, req inferen
 	}
 	if candidate != "" {
 		if _, ok := m.localManagedProfileVersionRef(candidate); ok {
-			if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+			if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 				return "", false, err
 			}
 			m.controlMu.RLock()
@@ -176,7 +194,7 @@ func (m *Module) managedActiveProfileVersionForRoot(ctx context.Context, profile
 	if !found {
 		return "", false, nil
 	}
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return "", true, err
 	}
 	m.controlMu.RLock()
