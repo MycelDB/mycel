@@ -55,6 +55,65 @@ func (m *Module) logManagedInferenceStageFailure(stage string, err error) {
 	m.logger.Warn("managed_inference_stage_failed", "stage", stage, "category", category)
 }
 
+func (m *Module) logManagedInferenceAdmissionFailure(input AdmitInferenceAttemptInput, err error) {
+	if m == nil || m.logger == nil || err == nil {
+		return
+	}
+	m.logManagedInferenceStageFailure("attempt_admission", err)
+	// Emit the allowlisted reason separately so no server-generated error text is logged.
+	m.logger.Warn("managed_inference_admission_validation", "reason", managedInferenceAdmissionFailureReason(input, err))
+}
+
+func managedInferenceAdmissionFailureReason(input AdmitInferenceAttemptInput, err error) string {
+	if status.Code(err) != codes.InvalidArgument {
+		return ""
+	}
+	message := status.Convert(err).Message()
+	switch message {
+	case "inference authorization references must be UUIDs":
+		references := []struct {
+			name     string
+			value    string
+			required bool
+		}{
+			{name: "attempt_id_invalid", value: input.AttemptID, required: true},
+			{name: "request_id_invalid", value: input.RequestID, required: true},
+			{name: "profile_version_id_invalid", value: input.ProfileVersionID, required: true},
+			{name: "on_behalf_principal_id_invalid", value: input.OnBehalfOfPrincipalID},
+			{name: "definition_version_id_invalid", value: input.WorkloadScope.DefinitionVersionID},
+			{name: "procedure_id_invalid", value: input.WorkloadScope.ProcedureID},
+			{name: "automation_id_invalid", value: input.WorkloadScope.AutomationID},
+			{name: "invocation_id_invalid", value: input.WorkloadScope.InvocationID},
+			{name: "run_id_invalid", value: input.WorkloadScope.RunID},
+		}
+		for _, reference := range references {
+			if !reference.required && strings.TrimSpace(reference.value) == "" {
+				continue
+			}
+			if _, parseErr := uuid.Parse(strings.TrimSpace(reference.value)); parseErr != nil {
+				return reference.name
+			}
+		}
+		return "uuid_reference_unclassified"
+	case "inference actor principal must be a UUID or the built-in automation principal":
+		return "actor_principal_invalid"
+	case "inference resource scope space_id must be a UUID", "inference resource scope domain_id must be a UUID", "domain-scoped inference resources require space_id":
+		return "resource_scope_invalid"
+	case "inference attempt workload principal must equal the actor principal":
+		return "workload_actor_mismatch"
+	case "inference attempt reservation is invalid":
+		return "reservation_invalid"
+	case "inference attempt preflight denial reason is invalid":
+		return "preflight_denial_invalid"
+	case "inference attempt data class is invalid":
+		return "data_class_invalid"
+	case "inference attempt admission is required":
+		return "admission_missing"
+	default:
+		return "invalid_argument_other"
+	}
+}
+
 func (m *Module) IsManagedProfileVersion(ctx context.Context, ref string) (bool, error) {
 	if _, ok := m.localManagedProfileVersionRef(ref); !ok {
 		return false, nil
@@ -145,7 +204,7 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 	}
 	attempt, _, admissionErr := m.AdmitInferenceAttempt(ctx, plan.Admission)
 	if admissionErr != nil {
-		m.logManagedInferenceStageFailure("attempt_admission", admissionErr)
+		m.logManagedInferenceAdmissionFailure(plan.Admission, admissionErr)
 		if !errors.Is(admissionErr, ErrInferenceAttemptDenied) {
 			return inferenceruntime.InvokeResponse{}, admissionErr
 		}

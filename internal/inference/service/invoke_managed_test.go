@@ -30,6 +30,18 @@ func TestManagedInferenceStageFailureDiagnosticIsAllowlisted(t *testing.T) {
 	}
 }
 
+func TestManagedInferenceAdmissionDiagnosticNamesInvalidReferenceWithoutValue(t *testing.T) {
+	var output bytes.Buffer
+	module := NewModule()
+	module.logger = slog.New(slog.NewJSONHandler(&output, nil))
+	input := AdmitInferenceAttemptInput{AttemptID: "not-a-uuid", RequestID: uuid.NewString(), ProfileVersionID: uuid.NewString()}
+	module.logManagedInferenceAdmissionFailure(input, status.Error(codes.InvalidArgument, "inference authorization references must be UUIDs"))
+	line := output.String()
+	if !strings.Contains(line, `"msg":"managed_inference_admission_validation"`) || !strings.Contains(line, `"reason":"attempt_id_invalid"`) || strings.Contains(line, "not-a-uuid") {
+		t.Fatalf("managed inference admission diagnostic was not safely categorized: %s", line)
+	}
+}
+
 func managedInvokeRequest(fixture managedAttemptFixture, requestID string) inferenceruntime.InvokeRequest {
 	profileID, _ := uuid.Parse(fixture.profile.ProfileID)
 	return inferenceruntime.InvokeRequest{
