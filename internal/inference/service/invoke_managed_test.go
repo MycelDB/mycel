@@ -285,8 +285,18 @@ func TestManagedProfileLookupUsesLinearizableReplicaRead(t *testing.T) {
 	if followerID == leader {
 		t.Fatalf("selected node %d as both leader and follower", leader)
 	}
-	if err := modules[followerID].ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
-		t.Fatalf("strong control-plane read on follower node %d (leader %d): %v", followerID, leader, err)
+	follower := modules[followerID]
+	attemptID := uuid.NewString()
+	scope := inference.ResourceScope{SpaceID: uuid.NewString()}
+	follower.controlMu.Lock()
+	if follower.controlState.InferenceAttempts == nil {
+		follower.controlState.InferenceAttempts = make(map[string]inference.InferenceAttempt)
+	}
+	follower.controlState.InferenceAttempts[attemptID] = inference.InferenceAttempt{ID: attemptID, ResourceScope: scope, State: inference.InferenceAttemptBudgetReserved}
+	follower.controlMu.Unlock()
+	attempt, err := follower.GetInferenceAttempt(ctx, scope, attemptID)
+	if err != nil || attempt.ID != attemptID {
+		t.Fatalf("strong inference-attempt read on follower node %d (leader %d): attempt=%+v err=%v", followerID, leader, attempt, err)
 	}
 }
 

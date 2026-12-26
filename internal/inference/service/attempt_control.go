@@ -153,7 +153,7 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 }
 
 func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return inference.InferenceAttempt{}, err
 	}
 	m.controlMu.RLock()
@@ -201,7 +201,7 @@ func (m *Module) StartInferenceProviderAttempt(ctx context.Context, scope infere
 	if _, err := uuid.Parse(attemptID); err != nil {
 		return ProviderStartResult{}, status.Error(codes.InvalidArgument, "inference attempt id must be a UUID")
 	}
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return ProviderStartResult{}, err
 	}
 	commandID := "start-inference-attempt:" + attemptID
