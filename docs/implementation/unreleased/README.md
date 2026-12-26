@@ -13,6 +13,8 @@ patch-version directories.
 
 ## Future / unassigned plans
 
+- [Embedded vector engine architecture proposal](embedded-vector-engine-architecture.md) ([mycel#484](https://github.com/MycelDB/mycel/issues/484)) — proposed scoring, traversal and storage extraction with the existing graph transaction coordinator; not an implemented or released architecture.
+
 - [AdminTemplateService and Mycel Console template UI implementation plan](admin-template-service-and-ui-implementation-plan.md) — future operator/admin template API and Console Templates tab work. Retained here because the audit found no generated or daemon `AdminTemplateService` implementation.
 - [Atomic inference budget enforcement](atomic-inference-budget-enforcement.md) — internal daemon reservation, replay, and fail-closed accounting semantics from mycel#239; its former client-managed public API delivery is superseded.
 - [Procedure inference observability and control](procedure-inference-observability-and-control-implementation-plan.md) — authoritative procedure attempt records, cursor polling, procedure disable, endpoint revocation, and a transport-neutral future delivery boundary without a current message-queue dependency.
