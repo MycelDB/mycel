@@ -267,18 +267,36 @@ func TestManagedProfileLookupUsesLinearizableReplicaRead(t *testing.T) {
 		}
 	})
 	var leader consensus.NodeID
-	for {
+	stablePolls := 0
+	for stablePolls < 3 {
 		systemGroup, ok := groups[1].Group(consensus.SystemGroupID)
+		candidate := consensus.NodeID(0)
 		if ok && systemGroup != nil {
-			leader = systemGroup.Leader()
+			candidate = systemGroup.Leader()
 		}
-		if leader != 0 {
-			break
+		consistent := candidate != 0
+		for _, group := range groups {
+			replica, replicaOK := group.Group(consensus.SystemGroupID)
+			if !replicaOK || replica == nil || replica.Leader() != candidate {
+				consistent = false
+				break
+			}
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("inference control-plane leader did not elect: %v", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+		if consistent {
+			if candidate == leader {
+				stablePolls++
+			} else {
+				leader, stablePolls = candidate, 1
+			}
+		} else {
+			leader, stablePolls = 0, 0
+		}
+		if stablePolls < 3 {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("inference control-plane leader did not stabilize: %v", ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
 	followerID := consensus.NodeID(uint64(leader)%uint64(len(peers)) + 1)
@@ -298,6 +316,9 @@ func TestManagedProfileLookupUsesLinearizableReplicaRead(t *testing.T) {
 	if err != nil || attempt.ID != attemptID {
 		t.Fatalf("strong inference-attempt read on follower node %d (leader %d): attempt=%+v err=%v", followerID, leader, attempt, err)
 	}
+	follower.controlMu.Lock()
+	delete(follower.controlState.InferenceAttempts, attemptID)
+	follower.controlMu.Unlock()
 }
 
 func enableManagedInferenceRaftForTest(t *testing.T, module *Module) {
