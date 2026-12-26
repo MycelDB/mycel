@@ -42,6 +42,18 @@ func TestManagedInferenceAdmissionDiagnosticNamesInvalidReferenceWithoutValue(t 
 	}
 }
 
+func TestManagedInferenceAdmissionDiagnosticNamesAllowlistedDenialWithoutDetails(t *testing.T) {
+	var output bytes.Buffer
+	module := NewModule()
+	module.logger = slog.New(slog.NewJSONHandler(&output, nil))
+	module.logManagedInferenceAdmissionFailure(AdmitInferenceAttemptInput{}, InferenceAttemptAdmissionError{Reason: "authorization_policy_denied"})
+	module.logManagedInferenceAdmissionFailure(AdmitInferenceAttemptInput{}, InferenceAttemptAdmissionError{Reason: "sensitive-provider-detail"})
+	line := output.String()
+	if !strings.Contains(line, `"reason":"authorization_policy_denied"`) || !strings.Contains(line, `"reason":"admission_denial_other"`) || strings.Contains(line, "sensitive-provider-detail") {
+		t.Fatalf("managed inference denial diagnostic was not safely categorized: %s", line)
+	}
+}
+
 func managedInvokeRequest(fixture managedAttemptFixture, requestID string) inferenceruntime.InvokeRequest {
 	profileID, _ := uuid.Parse(fixture.profile.ProfileID)
 	return inferenceruntime.InvokeRequest{

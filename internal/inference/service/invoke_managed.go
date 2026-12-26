@@ -67,6 +67,10 @@ func (m *Module) logManagedInferenceAdmissionFailure(input AdmitInferenceAttempt
 
 func managedInferenceAdmissionFailureReason(input AdmitInferenceAttemptInput, err error) string {
 	if status.Code(err) != codes.InvalidArgument {
+		var denied InferenceAttemptAdmissionError
+		if errors.As(err, &denied) {
+			return managedInferenceAdmissionDenialReason(denied.Reason)
+		}
 		return ""
 	}
 	message := status.Convert(err).Message()
@@ -113,6 +117,31 @@ func managedInferenceAdmissionFailureReason(input AdmitInferenceAttemptInput, er
 	default:
 		return "invalid_argument_other"
 	}
+}
+
+var managedInferenceAdmissionDenialReasons = map[string]struct{}{
+	"profile_version_unavailable": {}, "profile_operation_or_usage_mode_mismatch": {}, "budget_policy_required": {},
+	"budget_policy_unavailable": {}, "profile_attempt_limit_exhausted": {}, "ambiguous_retry_not_allowed": {},
+	"route_target_unavailable": {}, "route_priority_invalid": {}, "route_target_not_failover_eligible": {},
+	"route_contract_unavailable": {}, "route_capability_limit_exceeded": {}, "credential_unavailable": {},
+	"credential_grant_unavailable": {}, "budget_policy_incompatible": {}, "batch_limit_exceeded": {},
+	"invalid_reservation": {}, "input_tokens_per_request_exceeded": {}, "output_tokens_per_request_exceeded": {},
+	"provider_time_per_request_exceeded": {}, "request_limit_exhausted": {}, "attempt_limit_exhausted": {},
+	"retry_limit_exhausted": {}, "concurrency_limit_exhausted": {}, "input_token_limit_exhausted": {},
+	"output_token_limit_exhausted": {}, "provider_time_limit_exhausted": {}, "cost_limit_exhausted": {},
+	"authorization_policy_unavailable": {}, "authorization_policy_denied": {},
+	"authorization_policy_requires_local_endpoint": {}, "authorization_policy_disallows_third_party": {},
+	"authorization_policy_privacy_class_denied": {}, "authorization_policy_input_token_limit": {},
+	"authorization_policy_output_token_limit": {}, "authorization_policy_request_limit": {},
+	"credential_revoked": {}, "credential_grant_revoked": {},
+}
+
+func managedInferenceAdmissionDenialReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if _, ok := managedInferenceAdmissionDenialReasons[reason]; ok {
+		return reason
+	}
+	return "admission_denial_other"
 }
 
 func (m *Module) ensureLinearizableControlPlaneReplicaRead(ctx context.Context) error {
