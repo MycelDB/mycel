@@ -1014,7 +1014,10 @@ func normalizeInferenceAttemptAdmission(item *inferenceAttemptAdmission) error {
 	if item.PreflightDenialReason != "" && !managedAdmissionBudgetDenial(item.PreflightDenialReason) {
 		return status.Error(codes.InvalidArgument, "inference attempt preflight denial reason is invalid")
 	}
-	if err := validateAuthorizationUUIDs([]string{item.AttemptID, item.RequestID, item.ActorPrincipalID, item.ProfileVersionID}, nonEmptyAuthorizationValues(item.OnBehalfOfPrincipalID)); err != nil {
+	if err := validateAuthorizationUUIDs([]string{item.AttemptID, item.RequestID, item.ProfileVersionID}, nonEmptyAuthorizationValues(item.OnBehalfOfPrincipalID)); err != nil {
+		return err
+	}
+	if err := validateInferenceActorPrincipalID(item.ActorPrincipalID); err != nil {
 		return err
 	}
 	if err := validateInferenceScope(item.ResourceScope); err != nil {
@@ -1240,7 +1243,7 @@ func validateInferenceAttemptSnapshot(item inference.InferenceAttempt, stateRevi
 	if _, err := uuid.Parse(item.RequestID); err != nil {
 		return err
 	}
-	if _, err := uuid.Parse(item.ActorPrincipalID); err != nil {
+	if err := validateInferenceActorPrincipalID(item.ActorPrincipalID); err != nil {
 		return err
 	}
 	if _, err := uuid.Parse(item.ProfileVersionID); err != nil {
