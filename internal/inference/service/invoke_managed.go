@@ -18,6 +18,43 @@ import (
 var managedInferenceAttemptNamespace = uuid.MustParse("70c64fde-8225-5b0d-b793-e0c64eb1a802")
 var managedInferenceRequestNamespace = uuid.MustParse("19d33b78-89d8-5aa8-a6a0-c247ca231ea0")
 
+func (m *Module) logManagedInferenceStageFailure(stage string, err error) {
+	if m == nil || m.logger == nil || err == nil {
+		return
+	}
+	category := "operation_failed"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		category = "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		category = "canceled"
+	default:
+		switch status.Code(err) {
+		case codes.InvalidArgument:
+			category = "invalid_argument"
+		case codes.Unauthenticated:
+			category = "unauthenticated"
+		case codes.PermissionDenied:
+			category = "permission_denied"
+		case codes.NotFound:
+			category = "not_found"
+		case codes.AlreadyExists:
+			category = "already_exists"
+		case codes.FailedPrecondition:
+			category = "failed_precondition"
+		case codes.Aborted:
+			category = "conflict"
+		case codes.ResourceExhausted:
+			category = "resource_exhausted"
+		case codes.Unavailable:
+			category = "unavailable"
+		case codes.Internal:
+			category = "internal"
+		}
+	}
+	m.logger.Warn("managed_inference_stage_failed", "stage", stage, "category", category)
+}
+
 func (m *Module) IsManagedProfileVersion(ctx context.Context, ref string) (bool, error) {
 	if _, ok := m.localManagedProfileVersionRef(ref); !ok {
 		return false, nil
@@ -103,15 +140,20 @@ func (m *Module) managedActiveProfileVersionForRoot(ctx context.Context, profile
 func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string, started time.Time) (inferenceruntime.InvokeResponse, error) {
 	plan, err := m.planManagedInferenceInvocation(ctx, req, profileVersionID)
 	if err != nil {
+		m.logManagedInferenceStageFailure("invocation_planning", err)
 		return inferenceruntime.InvokeResponse{}, err
 	}
 	attempt, _, admissionErr := m.AdmitInferenceAttempt(ctx, plan.Admission)
-	if admissionErr != nil && !errors.Is(admissionErr, ErrInferenceAttemptDenied) {
-		return inferenceruntime.InvokeResponse{}, admissionErr
+	if admissionErr != nil {
+		m.logManagedInferenceStageFailure("attempt_admission", admissionErr)
+		if !errors.Is(admissionErr, ErrInferenceAttemptDenied) {
+			return inferenceruntime.InvokeResponse{}, admissionErr
+		}
 	}
 	authorizationAllowed := admissionErr == nil || managedAdmissionBudgetDenial(attempt.ErrorReason)
 	resolved, resolveErr := m.managedResolveResultForAttempt(ctx, req.Resolve, attempt, authorizationAllowed)
 	if resolveErr != nil {
+		m.logManagedInferenceStageFailure("attempt_authorization", resolveErr)
 		if admissionErr == nil && attempt.ID != "" {
 			_, _ = m.CompleteInferenceAttempt(context.WithoutCancel(ctx), CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: domaininference.InferenceAttemptFailed, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, ErrorReason: "authorization_fence_failed"})
 		}
@@ -149,6 +191,7 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 	}
 	if req.AfterAuthorization != nil {
 		if err := req.AfterAuthorization(ctx, resolved); err != nil {
+			m.logManagedInferenceStageFailure("authorization_callback", err)
 			return failBeforeProvider(err, "authorization_fence_failed")
 		}
 	}
@@ -157,6 +200,7 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 	}
 	if req.BeforeProviderAttempt != nil {
 		if err := req.BeforeProviderAttempt(ctx, resolved); err != nil {
+			m.logManagedInferenceStageFailure("provider_start_callback", err)
 			return failBeforeProvider(err, "provider_start_fence_failed")
 		}
 	}

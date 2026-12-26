@@ -1,8 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +18,17 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestManagedInferenceStageFailureDiagnosticIsAllowlisted(t *testing.T) {
+	var output bytes.Buffer
+	module := NewModule()
+	module.logger = slog.New(slog.NewJSONHandler(&output, nil))
+	module.logManagedInferenceStageFailure("attempt_admission", status.Error(codes.Unavailable, "sensitive provider detail"))
+	line := output.String()
+	if !strings.Contains(line, `"msg":"managed_inference_stage_failed"`) || !strings.Contains(line, `"stage":"attempt_admission"`) || !strings.Contains(line, `"category":"unavailable"`) || strings.Contains(line, "sensitive provider detail") {
+		t.Fatalf("managed inference stage diagnostic was not safely categorized: %s", line)
+	}
+}
 
 func managedInvokeRequest(fixture managedAttemptFixture, requestID string) inferenceruntime.InvokeRequest {
 	profileID, _ := uuid.Parse(fixture.profile.ProfileID)
