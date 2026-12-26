@@ -24,9 +24,10 @@ import (
 
 type AutomationService struct {
 	clientv1.UnimplementedAutomationServiceServer
-	automations automationservice.Manager
-	spaces      daemonspace.Manager
-	cursors     *automationview.CursorCodec
+	automations              automationservice.Manager
+	spaces                   daemonspace.Manager
+	cursors                  *automationview.CursorCodec
+	reconciliationForwarding *automationReconciliationForwarding
 }
 
 func NewAutomationService(automations automationservice.Manager, cursorKey ...[]byte) *AutomationService {
@@ -712,6 +713,14 @@ func (s *AutomationService) StartGraphAutomationReconciliation(ctx context.Conte
 	if _, err := s.spaces.GetVisibleDomain(ctx, principal.PrincipalID, spaceID, domainID.String(), ""); err != nil {
 		return nil, status.Error(codes.NotFound, "domain not found")
 	}
+	forwardedResponse := &clientv1.StartGraphAutomationReconciliationResponse{}
+	forwarded, err := s.forwardReconciliationToLeader(ctx, spaceID, clientv1.AutomationService_StartGraphAutomationReconciliation_FullMethodName, req, forwardedResponse)
+	if err != nil {
+		return nil, err
+	}
+	if forwarded {
+		return forwardedResponse, nil
+	}
 	operation, err := s.automations.StartReconciliation(ctx, principal.PrincipalID, spaceID, domainID, req.GetBindingId(), req.GetIdempotencyKey(), int(req.GetBatchSize()), int(req.GetMaxConcurrency()))
 	if err != nil {
 		return nil, mapAutomationError(err)
@@ -723,6 +732,14 @@ func (s *AutomationService) GetGraphAutomationReconciliation(ctx context.Context
 	principal, err := spaceUserPrincipalFromContext(ctx)
 	if err != nil {
 		return nil, err
+	}
+	forwardedResponse := &clientv1.GetGraphAutomationReconciliationResponse{}
+	forwarded, err := s.forwardReconciliationToLeader(ctx, req.GetSpaceId(), clientv1.AutomationService_GetGraphAutomationReconciliation_FullMethodName, req, forwardedResponse)
+	if err != nil {
+		return nil, err
+	}
+	if forwarded {
+		return forwardedResponse, nil
 	}
 	operation, err := s.automations.GetReconciliation(ctx, req.GetSpaceId(), req.GetOperationId())
 	if err != nil {
@@ -738,6 +755,14 @@ func (s *AutomationService) CancelGraphAutomationReconciliation(ctx context.Cont
 	principal, err := spaceUserPrincipalFromContext(ctx)
 	if err != nil {
 		return nil, err
+	}
+	forwardedResponse := &clientv1.CancelGraphAutomationReconciliationResponse{}
+	forwarded, err := s.forwardReconciliationToLeader(ctx, req.GetSpaceId(), clientv1.AutomationService_CancelGraphAutomationReconciliation_FullMethodName, req, forwardedResponse)
+	if err != nil {
+		return nil, err
+	}
+	if forwarded {
+		return forwardedResponse, nil
 	}
 	operation, err := s.automations.GetReconciliation(ctx, req.GetSpaceId(), req.GetOperationId())
 	if err != nil {
