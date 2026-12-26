@@ -67,6 +67,53 @@ func TestInvokeUsesManagedAttemptAuthorityForExactProfileVersion(t *testing.T) {
 	}
 }
 
+func TestInvokeUsesActiveManagedProfileForRootProfileID(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	if _, _, err := fixture.module.ActivateInferenceProfileVersion(ctx, fixture.scope, fixture.profile.ID, fixture.profile.ETag, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	connector := &connectors.FakeConnector{Text: "managed response"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	request := managedInvokeRequest(fixture, uuid.NewString())
+	request.Resolve.ProfileRef = ""
+
+	resolved, err := fixture.module.Resolve(ctx, request.Resolve)
+	if err != nil || !resolved.Allowed || resolved.Decision.ProfileID.String() != fixture.profile.ProfileID {
+		t.Fatalf("managed root-profile resolve = %+v, %v", resolved, err)
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if err != nil || !response.Allowed || response.Status != inference.UsageStatusSucceeded || response.Text != "managed response" {
+		t.Fatalf("managed root-profile invoke = %+v, %v", response, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls)
+	}
+	attempts, err := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if err != nil || len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptSucceeded || !attempts[0].ProviderStartFenced {
+		t.Fatalf("root-profile authoritative attempts = %+v, %v", attempts, err)
+	}
+}
+
+func TestInvokeFailsClosedForManagedProfileWithoutActiveVersion(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	connector := &connectors.FakeConnector{Text: "must not be called"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	request := managedInvokeRequest(fixture, uuid.NewString())
+	request.Resolve.ProfileRef = ""
+
+	_, err := fixture.module.Invoke(ctx, request)
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("invoke error code = %s, want FailedPrecondition: %v", status.Code(err), err)
+	}
+	_, calls := connector.Calls()
+	if calls != 0 {
+		t.Fatalf("provider calls = %d, want 0", calls)
+	}
+}
+
 func TestManagedInvokeTerminalPublicationFaultLeavesDurableStartedFence(t *testing.T) {
 	ctx := context.Background()
 	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())

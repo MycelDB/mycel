@@ -46,25 +46,58 @@ func (m *Module) managedProfileVersionForInvoke(ctx context.Context, req inferen
 	if candidate == "" {
 		candidate = strings.TrimSpace(req.Resolve.ProfileRef)
 	}
-	if candidate == "" {
-		return "", false, nil
-	}
-	if _, ok := m.localManagedProfileVersionRef(candidate); !ok {
+	if candidate != "" {
+		if _, ok := m.localManagedProfileVersionRef(candidate); ok {
+			if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+				return "", false, err
+			}
+			m.controlMu.RLock()
+			_, ok := m.controlState.ProfileVersions[candidate]
+			m.controlMu.RUnlock()
+			if !ok {
+				return "", false, status.Error(codes.NotFound, "managed inference profile version not found")
+			}
+			return candidate, true, nil
+		}
 		if explicit != "" {
 			return "", false, status.Error(codes.NotFound, "managed inference profile version not found")
 		}
+	}
+	if req.Resolve.ProfileID != uuid.Nil {
+		return m.managedActiveProfileVersionForRoot(ctx, req.Resolve.ProfileID.String())
+	}
+	return "", false, nil
+}
+
+func (m *Module) managedActiveProfileVersionForRoot(ctx context.Context, profileID string) (string, bool, error) {
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
+		return "", false, nil
+	}
+	m.controlMu.RLock()
+	_, found := m.controlState.Profiles[profileID]
+	m.controlMu.RUnlock()
+	if !found {
 		return "", false, nil
 	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
-		return "", false, err
+		return "", true, err
 	}
 	m.controlMu.RLock()
-	_, ok := m.controlState.ProfileVersions[candidate]
-	m.controlMu.RUnlock()
-	if !ok {
-		return "", false, status.Error(codes.NotFound, "managed inference profile version not found")
+	defer m.controlMu.RUnlock()
+	profile, found := m.controlState.Profiles[profileID]
+	if !found {
+		return "", true, status.Error(codes.NotFound, "managed inference profile not found")
 	}
-	return candidate, true, nil
+	versionID := strings.TrimSpace(profile.ActiveVersionID)
+	if versionID == "" {
+		return "", true, status.Error(codes.FailedPrecondition, "managed inference profile has no active version")
+	}
+	version, found := m.controlState.ProfileVersions[versionID]
+	if !found || version.ProfileID != profile.ID || version.Scope != profile.Scope {
+		return "", true, status.Error(codes.FailedPrecondition, "managed inference profile active version is unavailable")
+	}
+	return versionID, true, nil
 }
 
 func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string, started time.Time) (inferenceruntime.InvokeResponse, error) {
