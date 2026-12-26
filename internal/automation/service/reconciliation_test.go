@@ -40,6 +40,52 @@ func TestStartReconciliationIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestReconciliationInvocationIDIsStableUUID(t *testing.T) {
+	operationID := uuid.NewString()
+	nodeID := uuid.NewString()
+	first := reconciliationInvocationID(operationID, nodeID)
+	second := reconciliationInvocationID(operationID, nodeID)
+	if first != second {
+		t.Fatalf("reconciliation invocation ID changed: %q != %q", first, second)
+	}
+	if _, err := uuid.Parse(first); err != nil {
+		t.Fatalf("reconciliation invocation ID is not a UUID: %q (%v)", first, err)
+	}
+}
+
+func TestPutReconciliationInvocationPreservesLegacyIdentityDuringReplay(t *testing.T) {
+	ctx := context.Background()
+	store := storage.NewFileStore(t.TempDir())
+	domainID := graph.DomainID(uuid.New())
+	operationID := uuid.NewString()
+	nodeID := uuid.NewString()
+	eventID := reconciliationEventPrefix + operationID + ":" + nodeID
+	legacyID := legacyReconciliationInvocationIDFromEvent(eventID)
+	newID := reconciliationInvocationID(operationID, nodeID)
+	if legacyID == "" || legacyID == newID {
+		t.Fatalf("legacy/new identity invalid: legacy=%q new=%q", legacyID, newID)
+	}
+	legacy := automation.Invocation{ID: legacyID, DomainID: domainID, SpaceID: uuid.NewString(), AutomationID: uuid.NewString(), AutomationVersion: 1, BindingID: uuid.NewString(), BindingVersion: 1, ProcedureID: uuid.NewString(), ProcedureVersion: 1, EventID: eventID, ChangedElementID: nodeID, ChangedElementKind: "node", EventType: automation.EventNodeUpdated, ActorPrincipalID: automationActor, Status: "pending"}
+	if err := store.PutInvocation(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	updated := legacy
+	updated.ID = newID
+	created, err := NewManager(store).putReconciliationInvocation(ctx, updated)
+	if err != nil {
+		t.Fatalf("put reconciliation invocation after ID format change: %v", err)
+	}
+	if created {
+		t.Fatal("legacy replay created a duplicate invocation")
+	}
+	if _, err := store.GetInvocation(ctx, domainID, newID); err != storage.ErrNotFound {
+		t.Fatalf("new-format invocation unexpectedly persisted: err=%v", err)
+	}
+	if _, err := store.GetInvocation(ctx, domainID, legacyID); err != nil {
+		t.Fatalf("legacy invocation was not preserved: %v", err)
+	}
+}
+
 func TestCancelReconciliationWaitsForActiveInvocations(t *testing.T) {
 	ctx := context.Background()
 	store := storage.NewFileStore(t.TempDir())
