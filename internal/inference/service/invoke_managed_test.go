@@ -96,6 +96,75 @@ func TestInvokeUsesActiveManagedProfileForRootProfileID(t *testing.T) {
 	}
 }
 
+func TestManagedAutomationInvokeUsesActiveRootProfileWithDelegatedAuthorization(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixtureWithUsageModes(t, defaultManagedAttemptLimits(), []inference.WorkloadMode{inference.WorkloadAutomation})
+	if _, _, err := fixture.module.ActivateInferenceProfileVersion(ctx, fixture.scope, fixture.profile.ID, fixture.profile.ETag, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	writerID := uuid.NewString()
+	procedureID := uuid.NewString()
+	grant, err := fixture.module.CreateInferenceCredentialGrant(ctx, CreateInferenceCredentialGrantInput{
+		ResourceScope: fixture.scope, CredentialID: fixture.credential.ID,
+		WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: fixture.scope, PrincipalID: builtInAutomationPrincipalID, ProcedureID: procedureID},
+		Operations:    []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadAutomation},
+		ProfileVersionIDs: []string{fixture.profile.ID}, CapabilityVersionIDs: append([]string(nil), fixture.grant.CapabilityVersionIDs...),
+		ActorPrincipalIDs: []string{builtInAutomationPrincipalID}, OnBehalfOfPrincipalIDs: []string{writerID}, IdempotencyKey: "managed-root-automation-grant",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.module.CreateInferenceAuthorizationPolicy(ctx, CreateInferenceAuthorizationPolicyInput{
+		ResourceScope: fixture.scope,
+		WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: fixture.scope, PrincipalID: builtInAutomationPrincipalID, ProcedureID: procedureID},
+		Operations:    []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadAutomation},
+		ProfileVersionIDs: []string{fixture.profile.ID}, CapabilityVersionIDs: append([]string(nil), fixture.grant.CapabilityVersionIDs...),
+		Action: inference.InferencePolicyAllow, IdempotencyKey: "managed-root-automation-policy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	connector := &connectors.FakeConnector{Text: "managed automation response"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	rootProfileID, err := uuid.Parse(fixture.profile.ProfileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{
+			SpaceID: fixture.scope.SpaceID, DomainID: fixture.scope.DomainID, ProcedureID: procedureID,
+			InvocationID: uuid.NewString(), RunID: uuid.NewString(), Operation: inference.OperationChat,
+			UsageMode: inference.UsageModeAutomation, ProfileID: rootProfileID,
+			ActorPrincipalID: builtInAutomationPrincipalID, OnBehalfOfPrincipalID: writerID,
+		},
+		Input: "managed automation input", RequestID: uuid.NewString(), AutomationID: uuid.NewString(),
+	}
+	request.Resolve.RunID = request.RequestID
+	afterAuthorizationCalled := false
+	beforeProviderCalled := false
+	request.AfterAuthorization = func(_ context.Context, resolved inferenceruntime.ResolveResult) error {
+		afterAuthorizationCalled = true
+		if !resolved.Allowed || resolved.Decision.CredentialGrantID.String() != grant.ID {
+			return errors.New("unexpected managed authorization decision")
+		}
+		return nil
+	}
+	request.BeforeProviderAttempt = func(_ context.Context, resolved inferenceruntime.ResolveResult) error {
+		beforeProviderCalled = true
+		if !resolved.Allowed {
+			return errors.New("managed authorization was not allowed before provider start")
+		}
+		return nil
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if err != nil || response.Status != inference.UsageStatusSucceeded || response.Text != "managed automation response" || !afterAuthorizationCalled || !beforeProviderCalled {
+		t.Fatalf("managed automation root-profile invoke = %+v afterAuthorization=%v beforeProvider=%v err=%v", response, afterAuthorizationCalled, beforeProviderCalled, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("managed automation provider calls = %d, want 1", calls)
+	}
+}
+
 func TestInvokeFailsClosedForManagedProfileWithoutActiveVersion(t *testing.T) {
 	ctx := context.Background()
 	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
