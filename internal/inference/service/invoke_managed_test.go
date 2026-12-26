@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/consensus"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
@@ -123,6 +125,8 @@ func TestManagedAutomationInvokeUsesActiveRootProfileWithDelegatedAuthorization(
 	}); err != nil {
 		t.Fatal(err)
 	}
+	fixture.module.WithAuthorizationRevisionSource(fixedAuthorizationRevisionSource{global: 11, space: 22})
+	enableManagedInferenceRaftForTest(t, fixture.module)
 	connector := &connectors.FakeConnector{Text: "managed automation response"}
 	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
 	rootProfileID, err := uuid.Parse(fixture.profile.ProfileID)
@@ -148,12 +152,12 @@ func TestManagedAutomationInvokeUsesActiveRootProfileWithDelegatedAuthorization(
 		}
 		return nil
 	}
-	request.BeforeProviderAttempt = func(_ context.Context, resolved inferenceruntime.ResolveResult) error {
+	request.BeforeProviderAttempt = func(callbackCtx context.Context, resolved inferenceruntime.ResolveResult) error {
 		beforeProviderCalled = true
 		if !resolved.Allowed {
 			return errors.New("managed authorization was not allowed before provider start")
 		}
-		return nil
+		return fixture.module.AssertGlobalAuthorizationRevision(callbackCtx, resolved.Decision.GlobalAuthorizationRevision)
 	}
 	response, err := fixture.module.Invoke(ctx, request)
 	if err != nil || response.Status != inference.UsageStatusSucceeded || response.Text != "managed automation response" || !afterAuthorizationCalled || !beforeProviderCalled {
@@ -162,6 +166,65 @@ func TestManagedAutomationInvokeUsesActiveRootProfileWithDelegatedAuthorization(
 	_, calls := connector.Calls()
 	if calls != 1 {
 		t.Fatalf("managed automation provider calls = %d, want 1", calls)
+	}
+}
+
+func enableManagedInferenceRaftForTest(t *testing.T, module *Module) {
+	t.Helper()
+	if module == nil {
+		t.Fatal("inference module is required")
+	}
+	authorization := AuthorizationRaftStateMachine{Module: module}
+	system := consensus.NewSystemStateMachine()
+	systemMachine := consensus.StateMachineFunc(func(ctx context.Context, apply consensus.ApplyContext, command consensus.RaftCommand) error {
+		if authorization.SupportsRaftCommandRecord(command.Scope, command.RecordType) {
+			return authorization.ApplyCommand(ctx, apply, command)
+		}
+		return system.ApplyCommand(ctx, apply, command)
+	})
+	groups, err := consensus.StartMultiGroup(context.Background(), consensus.MultiGroupOptions{
+		NodeID: 1, PeerNodeIDs: []consensus.NodeID{1}, PartitionCount: 1,
+		Transport: consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(consensus.NodeID) (consensus.MessageSender, bool) { return nil, false })},
+		StateMachines: consensus.StateMachineFactoryFunc{
+			System:    func() consensus.StateMachine { return systemMachine },
+			Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+		},
+		ElectionTick: 5, HeartbeatTick: 1,
+	})
+	if err != nil {
+		t.Fatalf("start inference authorization Raft: %v", err)
+	}
+	module.EnableExperimentalAuthorizationRaft(groups)
+	stopTicks := make(chan struct{})
+	ticksStopped := make(chan struct{})
+	go func() {
+		defer close(ticksStopped)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicks:
+				return
+			case <-ticker.C:
+				groups.Tick()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopTicks)
+		<-ticksStopped
+		groups.Stop()
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		group, ok := groups.Group(consensus.SystemGroupID)
+		if ok && group.Leader() != 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("inference authorization system group did not elect a leader")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

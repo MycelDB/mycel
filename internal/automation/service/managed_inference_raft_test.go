@@ -1,0 +1,227 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	automation "github.com/myceldb/mycel/internal/automation/model"
+	"github.com/myceldb/mycel/internal/automation/storage"
+	"github.com/myceldb/mycel/internal/clustering/consensus"
+	graph "github.com/myceldb/mycel/internal/graph/model"
+	inferenceconnectors "github.com/myceldb/mycel/internal/inference/connectors"
+	domaininference "github.com/myceldb/mycel/internal/inference/model"
+	inferencestorage "github.com/myceldb/mycel/internal/inference/service"
+	"github.com/myceldb/mycel/internal/runtime/runtimetest"
+)
+
+type managedAutomationRevisionSource struct{}
+
+func (managedAutomationRevisionSource) GlobalAuthorizationRevision(context.Context) (uint64, error) {
+	return 11, nil
+}
+
+func (managedAutomationRevisionSource) SpaceAuthorizationRevision(context.Context, string) (uint64, error) {
+	return 22, nil
+}
+
+func TestManagedAutomationInferenceAttemptFencesProviderStartThroughRaft(t *testing.T) {
+	ctx := context.Background()
+	inferenceModule, fake, scope, domainID, profileID, writerID, procedureID := newManagedAutomationInferenceFixture(t, ctx)
+	inferenceModule.WithAuthorizationRevisionSource(managedAutomationRevisionSource{})
+	var diagnostics bytes.Buffer
+	manager := NewManager(storage.NewFileStore(t.TempDir())).WithInferenceInvoker(inferenceModule).WithLogger(slog.New(slog.NewJSONHandler(&diagnostics, nil)))
+	if err := manager.ApplySpaceAuthorizationRevision(ctx, scope.SpaceID, 22); err != nil {
+		t.Fatalf("seed committed space authorization revision: %v", err)
+	}
+	groups := startManagedAutomationRaftForTest(t, ctx, inferenceModule, manager)
+	if group, ok := groups.Group(consensus.SystemGroupID); !ok || group.Leader() != 1 {
+		t.Fatalf("inference system leader = %v (available=%t), want node 1", group.Leader(), ok)
+	}
+
+	run := automation.Run{ID: uuid.NewString(), DomainID: domainID, BindingID: "managed-binding", BindingVersion: 1, ProcedureID: procedureID, ProcedureVersion: 1, AttemptNumber: 1}
+	def := automation.Definition{ID: uuid.NewString(), Version: 1, DomainID: domainID, OwnerPrincipalID: writerID, Prompt: "Summarize", Inference: automation.InferenceRef{Operation: "chat", ProfileID: profileID}}
+	inv := automation.Invocation{ID: uuid.NewString(), SpaceID: scope.SpaceID, DomainID: domainID, BindingID: run.BindingID, BindingVersion: run.BindingVersion, ProcedureID: procedureID, ProcedureVersion: 1, ChangedElementID: uuid.NewString(), ActorPrincipalID: automationActor, OwnerPrincipalID: writerID, OnBehalfOfPrincipalID: writerID, AutomationOwnerPrincipalID: writerID}
+	text, err := manager.generateWithInference(ctx, def, inv, "managed automation input", &run)
+	if err != nil {
+		t.Fatalf("generate managed automation inference: %v (domain=%s invocation=%+v)", err, domainID, inv)
+	}
+	if text != "managed raft response" || run.CredentialGrantID == "" || run.PolicyDecisionID == "" || run.GlobalAuthorizationRevision == 0 {
+		t.Fatalf("managed automation run provenance is incomplete: text=%q run=%+v", text, run)
+	}
+	if !strings.Contains(diagnostics.String(), `"stage":"global_authorization_fence","result":"completed"`) {
+		t.Fatalf("provider-start authorization fence success was not recorded: %s", diagnostics.String())
+	}
+	_, calls := fake.Calls()
+	if calls != 1 {
+		t.Fatalf("managed automation provider calls = %d, want 1", calls)
+	}
+	ledger, err := manager.GetProcedureInferenceLedger(ctx, scope.SpaceID)
+	if err != nil || len(ledger.Attempts) != 1 || ledger.Attempts[0].State != automation.InferenceAttemptStateSucceeded || ledger.Attempts[0].StartedAt.IsZero() {
+		t.Fatalf("managed automation inference ledger = %+v, err=%v", ledger, err)
+	}
+}
+
+func newManagedAutomationInferenceFixture(t *testing.T, ctx context.Context) (*inferencestorage.Module, *inferenceconnectors.FakeConnector, domaininference.ResourceScope, graph.DomainID, string, string, string) {
+	t.Helper()
+	module := inferencestorage.NewModule()
+	if result := module.Init(ctx, runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))); !result.OK {
+		t.Fatalf("init managed inference module: %#v", result)
+	}
+	fake := &inferenceconnectors.FakeConnector{Text: "managed raft response"}
+	module.SetConnector(domaininference.ConnectorOpenAICompatible, fake)
+	scope := domaininference.ResourceScope{SpaceID: uuid.NewString(), DomainID: uuid.NewString()}
+	endpointRoot, endpoint, err := module.CreateInferenceCatalogResource(ctx, inferencestorage.CreateInferenceCatalogResourceInput{
+		Kind: domaininference.CatalogResourceEndpoint, Scope: scope, Key: "managed-endpoint", DisplayName: "Managed endpoint", IdempotencyKey: "managed-endpoint",
+		InitialVersion: domaininference.InferenceCatalogVersion{Endpoint: &domaininference.EndpointVersionContract{
+			ConnectorType: string(domaininference.ConnectorOpenAICompatible), EndpointURL: "http://127.0.0.1:1", NetworkClass: "LOCAL", PrivacyClass: "LOCAL_ONLY", CredentialAuthTypes: []string{"NONE"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create managed endpoint: %v", err)
+	}
+	_, model, err := module.CreateInferenceCatalogResource(ctx, inferencestorage.CreateInferenceCatalogResourceInput{
+		Kind: domaininference.CatalogResourceModel, Scope: scope, Key: "managed-model", DisplayName: "Managed model", IdempotencyKey: "managed-model",
+		InitialVersion: domaininference.InferenceCatalogVersion{Model: &domaininference.ModelVersionContract{
+			Kind: string(domaininference.ModelKindGenerative), ProviderModelName: "managed-test", InputModalities: []string{"text"}, OutputModalities: []string{"text"}, MaximumOutputTokens: 256,
+			Preprocessing: domaininference.PreprocessingContract{ContractID: "managed-test", ContractVersion: 1, StructuralFingerprint: "managed-test-v1"},
+			Output:        domaininference.OutputContract{OutputSchemaID: "text", StructuralFingerprint: "managed-text-v1"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create managed model: %v", err)
+	}
+	_, capability, err := module.CreateInferenceCatalogResource(ctx, inferencestorage.CreateInferenceCatalogResourceInput{
+		Kind: domaininference.CatalogResourceCapability, Scope: scope, Key: "managed-chat", DisplayName: "Managed chat", IdempotencyKey: "managed-capability",
+		InitialVersion: domaininference.InferenceCatalogVersion{Capability: &domaininference.CapabilityVersionContract{
+			EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, Operation: string(domaininference.OperationChat), BatchingMode: "SINGLE", MaximumInputTokens: 4096, MaximumOutputTokens: 256,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create managed capability: %v", err)
+	}
+	credential, err := module.CreateInferenceCredential(ctx, inferencestorage.CreateInferenceCredentialInput{
+		Scope: scope, Key: "managed-credential", DisplayName: "Managed credential", EndpointID: endpointRoot.ID, AuthType: domaininference.CredentialAuthNone, IdempotencyKey: "managed-credential",
+	})
+	if err != nil {
+		t.Fatalf("create managed credential: %v", err)
+	}
+	budgetRoot, err := module.CreateInferenceBudgetPolicy(ctx, inferencestorage.CreateInferenceBudgetPolicyInput{Scope: scope, Key: "managed-budget", DisplayName: "Managed budget", IdempotencyKey: "managed-budget"})
+	if err != nil {
+		t.Fatalf("create managed budget: %v", err)
+	}
+	budget, err := module.CreateInferenceBudgetPolicyVersion(ctx, inferencestorage.CreateInferenceBudgetPolicyVersionInput{
+		PolicyID: budgetRoot.ID, Scope: scope, Operations: []string{string(domaininference.OperationChat)}, UsageModes: []domaininference.WorkloadMode{domaininference.WorkloadAutomation},
+		Limits:       domaininference.BudgetLimitsContract{MaximumRequests: 10, MaximumAttempts: 20, MaximumRetryAttempts: 10, MaximumConcurrentProviderCalls: 2, BatchingMode: "SINGLE", MaximumBatchItems: 1, MaximumInputTokensPerRequest: 4096, MaximumOutputTokensPerRequest: 256, MaximumInputTokens: 40000, MaximumOutputTokens: 2560, MaximumProviderMillisPerRequest: 10000, MaximumProviderMillis: 100000},
+		ExpectedETag: budgetRoot.ETag, IdempotencyKey: "managed-budget-v1",
+	})
+	if err != nil {
+		t.Fatalf("create managed budget version: %v", err)
+	}
+	profileRoot, err := module.CreateInferenceProfile(ctx, inferencestorage.CreateInferenceProfileInput{Scope: scope, Key: "managed-profile", DisplayName: "Managed profile", IdempotencyKey: "managed-profile"})
+	if err != nil {
+		t.Fatalf("create managed profile: %v", err)
+	}
+	profile, err := module.CreateInferenceProfileVersion(ctx, inferencestorage.CreateInferenceProfileVersionInput{
+		ProfileID: profileRoot.ID, Scope: scope, Operation: string(domaininference.OperationChat), UsageModes: []domaininference.WorkloadMode{domaininference.WorkloadAutomation},
+		ModelVersionID: model.ID, Preprocessing: model.Model.Preprocessing, Output: model.Model.Output,
+		PrivacyRequirement:    domaininference.PrivacyRequirementContract{AllowedPrivacyClasses: []string{"LOCAL_ONLY"}, RequireLocalEndpoint: true, DisallowThirdParty: true},
+		RoutePolicy:           domaininference.RoutePolicyContract{MaximumAttempts: 1, OrderedTargets: []domaininference.RouteTarget{{EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, CapabilityVersionID: capability.ID, CredentialID: credential.ID, Priority: 1}}},
+		BudgetPolicyVersionID: budget.ID, ExpectedETag: profileRoot.ETag, IdempotencyKey: "managed-profile-v1",
+	})
+	if err != nil {
+		t.Fatalf("create managed profile version: %v", err)
+	}
+	if _, _, err := module.ActivateInferenceProfileVersion(ctx, scope, profile.ID, profile.ETag, "managed-profile-activate"); err != nil {
+		t.Fatalf("activate managed profile version: %v", err)
+	}
+	writerID := uuid.NewString()
+	procedureID := uuid.NewString()
+	workload := domaininference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: automationActor, ProcedureID: procedureID}
+	if _, err := module.CreateInferenceCredentialGrant(ctx, inferencestorage.CreateInferenceCredentialGrantInput{
+		ResourceScope: scope, CredentialID: credential.ID, WorkloadScope: workload, Operations: []string{string(domaininference.OperationChat)}, UsageModes: []domaininference.WorkloadMode{domaininference.WorkloadAutomation},
+		ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, ActorPrincipalIDs: []string{automationActor}, OnBehalfOfPrincipalIDs: []string{writerID}, IdempotencyKey: "managed-automation-grant",
+	}); err != nil {
+		t.Fatalf("create managed automation grant: %v", err)
+	}
+	if _, err := module.CreateInferenceAuthorizationPolicy(ctx, inferencestorage.CreateInferenceAuthorizationPolicyInput{
+		ResourceScope: scope, WorkloadScope: workload, Operations: []string{string(domaininference.OperationChat)}, UsageModes: []domaininference.WorkloadMode{domaininference.WorkloadAutomation},
+		ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, Action: domaininference.InferencePolicyAllow,
+		PrivacyRequirement: domaininference.PrivacyRequirementContract{AllowedPrivacyClasses: []string{"LOCAL_ONLY"}, RequireLocalEndpoint: true, DisallowThirdParty: true}, IdempotencyKey: "managed-automation-policy",
+	}); err != nil {
+		t.Fatalf("create managed automation policy: %v", err)
+	}
+	return module, fake, scope, graph.DomainID(uuid.MustParse(scope.DomainID)), profileRoot.ID, writerID, procedureID
+}
+
+func startManagedAutomationRaftForTest(t *testing.T, ctx context.Context, inferenceModule *inferencestorage.Module, manager *AutomationManager) *consensus.MultiGroup {
+	t.Helper()
+	authorization := inferencestorage.AuthorizationRaftStateMachine{Module: inferenceModule}
+	system := consensus.NewSystemStateMachine()
+	systemMachine := consensus.StateMachineFunc(func(applyCtx context.Context, apply consensus.ApplyContext, command consensus.RaftCommand) error {
+		if authorization.SupportsRaftCommandRecord(command.Scope, command.RecordType) {
+			return authorization.ApplyCommand(applyCtx, apply, command)
+		}
+		return system.ApplyCommand(applyCtx, apply, command)
+	})
+	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+		NodeID: 1, PeerNodeIDs: []consensus.NodeID{1}, PartitionCount: 1,
+		Transport: consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(consensus.NodeID) (consensus.MessageSender, bool) { return nil, false })},
+		StateMachines: consensus.StateMachineFactoryFunc{
+			System: func() consensus.StateMachine { return systemMachine },
+			Partition: func(partitionID uint32) consensus.StateMachine {
+				return RaftStateMachine{Manager: manager, PartitionID: partitionID, PartitionCount: 1}
+			},
+		},
+		ElectionTick: 5, HeartbeatTick: 1,
+	})
+	if err != nil {
+		t.Fatalf("start managed automation Raft: %v", err)
+	}
+	inferenceModule.EnableExperimentalAuthorizationRaft(groups)
+	manager.EnableExperimentalRaft(groups, 1)
+	stopTicks := make(chan struct{})
+	ticksStopped := make(chan struct{})
+	go func() {
+		defer close(ticksStopped)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicks:
+				return
+			case <-ticker.C:
+				groups.Tick()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopTicks)
+		<-ticksStopped
+		groups.Stop()
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		system, systemOK := groups.Group(consensus.SystemGroupID)
+		partition, partitionOK := groups.Group(consensus.PartitionGroupID(0))
+		var systemLeader, partitionLeader consensus.NodeID
+		if systemOK {
+			systemLeader = system.Leader()
+		}
+		if partitionOK {
+			partitionLeader = partition.Leader()
+		}
+		if systemLeader == 1 && partitionLeader == 1 {
+			return groups
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("managed automation leaders unavailable: system=%d partition=%d", systemLeader, partitionLeader)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

@@ -774,18 +774,24 @@ func (m *AutomationManager) generateWithInference(ctx context.Context, def autom
 	}
 	beforeProviderAttempt := func(hookCtx context.Context, resolved inferenceruntime.ResolveResult) error {
 		if err := m.requireProcedureEnabledRuntime(hookCtx, inv); err != nil {
+			m.logPublicationStage(*run, "procedure_control_recheck", "failed", publicationFailureCategory(err))
 			return err
 		}
+		m.logPublicationStage(*run, "procedure_control_recheck", "completed", "none")
 		refreshed, err := m.refreshProcedureInferenceAuthorization(hookCtx, attempt, resolved)
 		if err != nil {
+			m.logPublicationStage(*run, "authorization_recheck", "failed", publicationFailureCategory(err))
 			return err
 		}
 		attempt = refreshed
+		m.logPublicationStage(*run, "authorization_recheck", "completed", "none")
 		started, err := m.startProcedureInferenceAttempt(hookCtx, attempt)
 		attempt = started
 		if err != nil {
+			m.logPublicationStage(*run, "global_authorization_fence", "failed", publicationFailureCategory(err))
 			return err
 		}
+		m.logPublicationStage(*run, "global_authorization_fence", "completed", "none")
 		return nil
 	}
 	resp, invokeErr := m.inference.Invoke(ctx, inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{SpaceID: inv.SpaceID, DomainID: inv.DomainID.String(), ProcedureID: inv.ProcedureID, ProcedureVersion: inv.ProcedureVersion, BindingID: inv.BindingID, BindingVersion: inv.BindingVersion, InvocationID: inv.ID, RunID: run.ID, NodeID: firstNonEmptyString(run.TargetNodeID, inv.ChangedElementID), Operation: operation, UsageMode: domaininference.UsageModeAutomation, ProfileRef: strings.TrimSpace(ref.Profile), ProfileID: profileID, EndpointRef: strings.TrimSpace(ref.EndpointRef), ModelRef: strings.TrimSpace(ref.ModelRef), CapabilityRef: strings.TrimSpace(ref.CapabilityRef), ActorPrincipalID: actor, OnBehalfOfPrincipalID: onBehalf, Parameters: params, Metadata: metadata}, Prompt: def.Prompt, Input: rendered, ImageInputs: imageInputs, RequestID: run.ID, AutomationID: def.ID, AutomationRunID: run.ID, Metadata: metadata, AfterAuthorization: afterAuthorization, BeforeProviderAttempt: beforeProviderAttempt})
