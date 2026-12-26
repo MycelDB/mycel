@@ -315,7 +315,7 @@ type managedInferenceInvocationPlan struct {
 }
 
 func (m *Module) planManagedInferenceInvocation(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string) (managedInferenceInvocationPlan, error) {
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return managedInferenceInvocationPlan{}, err
 	}
 	scope := domaininference.ResourceScope{SpaceID: strings.TrimSpace(req.Resolve.SpaceID), DomainID: strings.TrimSpace(req.Resolve.DomainID)}
@@ -467,7 +467,7 @@ func managedAttemptUsageStatus(state domaininference.InferenceAttemptState) doma
 }
 
 func (m *Module) resolveManagedInference(ctx context.Context, req inferenceruntime.ResolveRequest, profileVersionID string) (inferenceruntime.ResolveResult, error) {
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return inferenceruntime.ResolveResult{}, err
 	}
 	scope := domaininference.ResourceScope{SpaceID: strings.TrimSpace(req.SpaceID), DomainID: strings.TrimSpace(req.DomainID)}
