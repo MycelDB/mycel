@@ -5,6 +5,7 @@ import (
 
 	clusterbackend "github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	clientv1 "github.com/myceldb/mycel/internal/gen/mycel/client/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -12,13 +13,15 @@ import (
 )
 
 type ForwardedClientHandler struct {
-	LocalNode               consensus.NodeID
-	BlobForwardingClusterID func() string // authoritative admitted identity at request time
-	Sessions                *SessionService
-	Transactions            *TransactionService
-	Graphs                  *GraphService
-	Queries                 *QueryService
-	Metadata                *MetadataCatalogService
+	LocalNode                  consensus.NodeID
+	BlobForwardingClusterID    func() string // authoritative admitted identity at request time
+	Sessions                   *SessionService
+	Transactions               *TransactionService
+	Graphs                     *GraphService
+	Queries                    *QueryService
+	Metadata                   *MetadataCatalogService
+	Automations                *AutomationService
+	ValidateForwardedPrincipal func(context.Context, daemonauth.Principal) error
 }
 
 func (h ForwardedClientHandler) HandleForwardedClientRequest(ctx context.Context, req clusterbackend.ForwardedClientRequest) (clusterbackend.ForwardedClientResponse, error) {
@@ -95,6 +98,10 @@ func (h ForwardedClientHandler) HandleForwardedClientRequest(ctx context.Context
 		return h.handleMetadataListTags(ctx, req)
 	case clientv1.MetadataCatalogService_ListPropertyNames_FullMethodName:
 		return h.handleMetadataListPropertyNames(ctx, req)
+	case clientv1.AutomationService_StartGraphAutomationReconciliation_FullMethodName,
+		clientv1.AutomationService_GetGraphAutomationReconciliation_FullMethodName,
+		clientv1.AutomationService_CancelGraphAutomationReconciliation_FullMethodName:
+		return h.handleAutomationReconciliation(ctx, req)
 	default:
 		return clusterbackend.ForwardedClientResponse{}, status.Errorf(codes.Unimplemented, "forwarded client operation %q is not supported", req.Operation)
 	}
@@ -113,6 +120,56 @@ func encodeForwarded(msg proto.Message) (clusterbackend.ForwardedClientResponse,
 		return clusterbackend.ForwardedClientResponse{}, status.Errorf(codes.Internal, "encode forwarded response: %v", err)
 	}
 	return clusterbackend.ForwardedClientResponse{PayloadType: clusterbackend.PayloadTypeProto, Payload: payload}, nil
+}
+
+func (h ForwardedClientHandler) handleAutomationReconciliation(ctx context.Context, in clusterbackend.ForwardedClientRequest) (clusterbackend.ForwardedClientResponse, error) {
+	if h.Automations == nil {
+		return clusterbackend.ForwardedClientResponse{}, status.Error(codes.FailedPrecondition, "automation service is not configured")
+	}
+	principal, ok := daemonauth.PrincipalFromContext(ctx)
+	if !ok || principal.PrincipalID == "" {
+		return clusterbackend.ForwardedClientResponse{}, status.Error(codes.Unauthenticated, "forwarded automation principal is required")
+	}
+	if h.ValidateForwardedPrincipal == nil {
+		return clusterbackend.ForwardedClientResponse{}, status.Error(codes.FailedPrecondition, "forwarded automation principal validation is not configured")
+	}
+	if err := h.ValidateForwardedPrincipal(ctx, principal); err != nil {
+		return clusterbackend.ForwardedClientResponse{}, err
+	}
+	switch in.Operation {
+	case clientv1.AutomationService_StartGraphAutomationReconciliation_FullMethodName:
+		request := &clientv1.StartGraphAutomationReconciliationRequest{}
+		if err := decodeForwarded(in.Payload, request); err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		response, err := h.Automations.StartGraphAutomationReconciliation(ctx, request)
+		if err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		return encodeForwarded(response)
+	case clientv1.AutomationService_GetGraphAutomationReconciliation_FullMethodName:
+		request := &clientv1.GetGraphAutomationReconciliationRequest{}
+		if err := decodeForwarded(in.Payload, request); err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		response, err := h.Automations.GetGraphAutomationReconciliation(ctx, request)
+		if err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		return encodeForwarded(response)
+	case clientv1.AutomationService_CancelGraphAutomationReconciliation_FullMethodName:
+		request := &clientv1.CancelGraphAutomationReconciliationRequest{}
+		if err := decodeForwarded(in.Payload, request); err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		response, err := h.Automations.CancelGraphAutomationReconciliation(ctx, request)
+		if err != nil {
+			return clusterbackend.ForwardedClientResponse{}, err
+		}
+		return encodeForwarded(response)
+	default:
+		return clusterbackend.ForwardedClientResponse{}, status.Errorf(codes.Unimplemented, "forwarded automation operation %q is not supported", in.Operation)
+	}
 }
 
 func (h ForwardedClientHandler) handleSessionOpen(ctx context.Context, in clusterbackend.ForwardedClientRequest) (clusterbackend.ForwardedClientResponse, error) {

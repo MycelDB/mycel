@@ -476,10 +476,21 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 		}
 	}
 	metadataCatalogAPI := clientapi.NewMetadataCatalogService(cfg.SessionManager, cfg.GraphManager).WithSpaceManager(cfg.SpaceManager).WithClientRequestRouter(clientRouter)
+	var automationAPI *clientapi.AutomationService
+	if cfg.AutomationManager != nil {
+		automationAPI = clientapi.NewAutomationService(cfg.AutomationManager, procedureInferenceCursorKey).WithSpaceManager(cfg.SpaceManager)
+		if cfg.RaftGroups != nil && clientRouter != nil {
+			automationAPI.WithReconciliationLeaderForwarding(localNode, cfg.RaftGroups, uint32(cfg.ClusterConfig.RaftPartitionCount), clientRouter)
+		}
+	}
 	if cfg.ClusteringManager != nil {
 		cfg.ClusteringManager.SetBackendClientRequestForwarder(clientapi.ForwardedClientHandler{
 			LocalNode: localNode, BlobForwardingClusterID: cfg.ClusteringManager.ClientForwardingClusterID,
 			Sessions: sessionAPI, Transactions: transactionAPI, Graphs: graphAPI, Queries: queryAPI, Metadata: metadataCatalogAPI,
+			Automations: automationAPI,
+			ValidateForwardedPrincipal: func(ctx context.Context, principal daemonauth.Principal) error {
+				return validateAuthSession(ctx, cfg.PrincipalManager, principal)
+			},
 		})
 	}
 	clientv1.RegisterSpaceServiceServer(grpcServer, clientapi.NewSpaceService(cfg.SpaceManager))
@@ -492,8 +503,8 @@ func New(cfg Config, opts ...grpc.ServerOption) (*Server, error) {
 	if cfg.SchemaManager != nil {
 		clientv1.RegisterSchemaServiceServer(grpcServer, clientapi.NewSchemaService(cfg.SchemaManager))
 	}
-	if cfg.AutomationManager != nil {
-		clientv1.RegisterAutomationServiceServer(grpcServer, clientapi.NewAutomationService(cfg.AutomationManager, procedureInferenceCursorKey).WithSpaceManager(cfg.SpaceManager))
+	if automationAPI != nil {
+		clientv1.RegisterAutomationServiceServer(grpcServer, automationAPI)
 	}
 	clientv1.RegisterImportExportServiceServer(grpcServer, importExportAPI)
 	clientv1.RegisterMetadataCatalogServiceServer(grpcServer, metadataCatalogAPI)
