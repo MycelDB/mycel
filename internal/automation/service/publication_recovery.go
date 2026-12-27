@@ -128,10 +128,14 @@ func publicationLogResult(err error) string {
 func publicationFailureCategory(err error) string {
 	var startFailure interface{ ProcedureInferenceAttemptStartFailureReason() string }
 	if errors.As(err, &startFailure) {
-		if startFailure.ProcedureInferenceAttemptStartFailureReason() == "attempt_persistence_failed" {
+		switch startFailure.ProcedureInferenceAttemptStartFailureReason() {
+		case "attempt_persistence_failed":
 			return "procedure_inference_attempt_persistence_failed"
+		case "partition_route_unavailable", "partition_leader_lost", "partition_leader_changed", "partition_apply_failed", "partition_proposal_failed":
+			return "procedure_inference_" + startFailure.ProcedureInferenceAttemptStartFailureReason()
+		default:
+			return "procedure_inference_attempt_start_failed"
 		}
-		return "procedure_inference_attempt_start_failed"
 	}
 	var fenceFailure interface{ AuthorizationFenceFailureReason() string }
 	if errors.As(err, &fenceFailure) {

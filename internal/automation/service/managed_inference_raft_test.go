@@ -187,11 +187,11 @@ func TestManagedInferenceAttemptStartSeparatesSystemFenceFromRemotePartitionLead
 		t.Fatal("attempt start succeeded on a non-leader partition node")
 	}
 	var failure interface{ ProcedureInferenceAttemptStartFailureReason() string }
-	if !errors.As(err, &failure) || failure.ProcedureInferenceAttemptStartFailureReason() != "attempt_persistence_failed" {
-		t.Fatalf("attempt start error=%v, want persistence failure after the system authorization fence", err)
+	if !errors.As(err, &failure) || failure.ProcedureInferenceAttemptStartFailureReason() != "partition_route_unavailable" {
+		t.Fatalf("attempt start error=%v, want partition route failure after the system authorization fence", err)
 	}
-	if category := publicationFailureCategory(err); category != "procedure_inference_attempt_persistence_failed" {
-		t.Fatalf("attempt start category=%q, want procedure_inference_attempt_persistence_failed", category)
+	if category := publicationFailureCategory(err); category != "procedure_inference_partition_route_unavailable" {
+		t.Fatalf("attempt start category=%q, want procedure_inference_partition_route_unavailable", category)
 	}
 }
 
@@ -228,11 +228,11 @@ func TestManagedInferenceAttemptPersistenceFailureIsSeparateFromAuthorizationFen
 		t.Fatal("attempt start succeeded after its partition group stopped")
 	}
 	var failure interface{ ProcedureInferenceAttemptStartFailureReason() string }
-	if !errors.As(err, &failure) || failure.ProcedureInferenceAttemptStartFailureReason() != "attempt_persistence_failed" {
-		t.Fatalf("attempt start failure=%v, want attempt_persistence_failed", err)
+	if !errors.As(err, &failure) || failure.ProcedureInferenceAttemptStartFailureReason() != "partition_proposal_failed" {
+		t.Fatalf("attempt start failure=%v, want partition_proposal_failed", err)
 	}
-	if category := publicationFailureCategory(err); category != "procedure_inference_attempt_persistence_failed" {
-		t.Fatalf("attempt start failure category=%q, want persistence-specific category", category)
+	if category := publicationFailureCategory(err); category != "procedure_inference_partition_proposal_failed" {
+		t.Fatalf("attempt start failure category=%q, want partition proposal category", category)
 	}
 	if system.ApplyFailure() != nil || system.Leader() != 1 {
 		t.Fatalf("system group was affected by partition fault: leader=%d failure=%v", system.Leader(), system.ApplyFailure())
