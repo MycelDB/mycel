@@ -788,7 +788,12 @@ func (m *AutomationManager) generateWithInference(ctx context.Context, def autom
 		started, err := m.startProcedureInferenceAttempt(hookCtx, attempt)
 		attempt = started
 		if err != nil {
-			m.logPublicationStage(*run, "global_authorization_fence", "failed", publicationFailureCategory(err))
+			stage := "global_authorization_fence"
+			var startFailure interface{ ProcedureInferenceAttemptStartFailureReason() string }
+			if errors.As(err, &startFailure) {
+				stage = "inference_attempt_persistence"
+			}
+			m.logPublicationStage(*run, stage, "failed", publicationFailureCategory(err))
 			return err
 		}
 		m.logPublicationStage(*run, "global_authorization_fence", "completed", "none")

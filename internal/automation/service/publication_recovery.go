@@ -126,6 +126,13 @@ func publicationLogResult(err error) string {
 }
 
 func publicationFailureCategory(err error) string {
+	var startFailure interface{ ProcedureInferenceAttemptStartFailureReason() string }
+	if errors.As(err, &startFailure) {
+		if startFailure.ProcedureInferenceAttemptStartFailureReason() == "attempt_persistence_failed" {
+			return "procedure_inference_attempt_persistence_failed"
+		}
+		return "procedure_inference_attempt_start_failed"
+	}
 	var fenceFailure interface{ AuthorizationFenceFailureReason() string }
 	if errors.As(err, &fenceFailure) {
 		switch fenceFailure.AuthorizationFenceFailureReason() {

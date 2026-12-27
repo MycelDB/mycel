@@ -426,6 +426,17 @@ func (e testAuthorizationFenceFailure) Error() string { return "authorization fe
 
 func (e testAuthorizationFenceFailure) AuthorizationFenceFailureReason() string { return e.reason }
 
+func TestProcedureInferenceAttemptPersistenceFailureCategoryIsSafe(t *testing.T) {
+	cause := status.Error(codes.Unavailable, "unsafe detail")
+	err := procedureInferenceAttemptStartError{reason: "attempt_persistence_failed", cause: cause}
+	if !errors.Is(err, cause) || status.Code(err) != codes.Unavailable {
+		t.Fatalf("wrapped attempt persistence error=%v code=%v, want preserved cause and UNAVAILABLE", err, status.Code(err))
+	}
+	if category := publicationFailureCategory(err); category != "procedure_inference_attempt_persistence_failed" {
+		t.Fatalf("category=%q, want procedure_inference_attempt_persistence_failed", category)
+	}
+}
+
 func TestAuthorizationFenceFailureCategoriesAreClosed(t *testing.T) {
 	cases := []struct {
 		reason   string

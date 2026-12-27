@@ -513,6 +513,23 @@ func (m *AutomationManager) refreshProcedureInferenceAuthorization(ctx context.C
 	return refreshed, nil
 }
 
+type procedureInferenceAttemptStartError struct {
+	reason string
+	cause  error
+}
+
+func (e procedureInferenceAttemptStartError) Error() string {
+	return "procedure inference attempt start failed: " + e.reason
+}
+
+func (e procedureInferenceAttemptStartError) Unwrap() error {
+	return e.cause
+}
+
+func (e procedureInferenceAttemptStartError) ProcedureInferenceAttemptStartFailureReason() string {
+	return e.reason
+}
+
 func (m *AutomationManager) startProcedureInferenceAttempt(ctx context.Context, attempt automation.ProcedureInferenceAttempt) (automation.ProcedureInferenceAttempt, error) {
 	if attempt.State != automation.InferenceAttemptStateAuthorized {
 		return attempt, fmt.Errorf("cannot start procedure inference attempt in state %q", attempt.State)
@@ -534,7 +551,7 @@ func (m *AutomationManager) startProcedureInferenceAttempt(ctx context.Context, 
 	started.State = automation.InferenceAttemptStateStarted
 	started.StartedAt = m.now().UTC()
 	if err := m.putProcedureInferenceAttemptRuntime(ctx, started); err != nil {
-		return attempt, err
+		return attempt, procedureInferenceAttemptStartError{reason: "attempt_persistence_failed", cause: err}
 	}
 	if m.raftGroups != nil {
 		revisions := m.inference.(inferenceAuthorizationRevisionReader)
