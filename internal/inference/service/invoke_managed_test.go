@@ -1,11 +1,8 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,41 +15,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-func TestManagedInferenceStageFailureDiagnosticIsAllowlisted(t *testing.T) {
-	var output bytes.Buffer
-	module := NewModule()
-	module.logger = slog.New(slog.NewJSONHandler(&output, nil))
-	module.logManagedInferenceStageFailure("attempt_admission", status.Error(codes.Unavailable, "sensitive provider detail"))
-	line := output.String()
-	if !strings.Contains(line, `"msg":"managed_inference_stage_failed"`) || !strings.Contains(line, `"stage":"attempt_admission"`) || !strings.Contains(line, `"category":"unavailable"`) || strings.Contains(line, "sensitive provider detail") {
-		t.Fatalf("managed inference stage diagnostic was not safely categorized: %s", line)
-	}
-}
-
-func TestManagedInferenceAdmissionDiagnosticNamesInvalidReferenceWithoutValue(t *testing.T) {
-	var output bytes.Buffer
-	module := NewModule()
-	module.logger = slog.New(slog.NewJSONHandler(&output, nil))
-	input := AdmitInferenceAttemptInput{AttemptID: "not-a-uuid", RequestID: uuid.NewString(), ProfileVersionID: uuid.NewString()}
-	module.logManagedInferenceAdmissionFailure(input, status.Error(codes.InvalidArgument, "inference authorization references must be UUIDs"))
-	line := output.String()
-	if !strings.Contains(line, `"msg":"managed_inference_admission_validation"`) || !strings.Contains(line, `"reason":"attempt_id_invalid"`) || strings.Contains(line, "not-a-uuid") {
-		t.Fatalf("managed inference admission diagnostic was not safely categorized: %s", line)
-	}
-}
-
-func TestManagedInferenceAdmissionDiagnosticNamesAllowlistedDenialWithoutDetails(t *testing.T) {
-	var output bytes.Buffer
-	module := NewModule()
-	module.logger = slog.New(slog.NewJSONHandler(&output, nil))
-	module.logManagedInferenceAdmissionFailure(AdmitInferenceAttemptInput{}, InferenceAttemptAdmissionError{Reason: "authorization_policy_denied"})
-	module.logManagedInferenceAdmissionFailure(AdmitInferenceAttemptInput{}, InferenceAttemptAdmissionError{Reason: "sensitive-provider-detail"})
-	line := output.String()
-	if !strings.Contains(line, `"reason":"authorization_policy_denied"`) || !strings.Contains(line, `"reason":"admission_denial_other"`) || strings.Contains(line, "sensitive-provider-detail") {
-		t.Fatalf("managed inference denial diagnostic was not safely categorized: %s", line)
-	}
-}
 
 func managedInvokeRequest(fixture managedAttemptFixture, requestID string) inferenceruntime.InvokeRequest {
 	profileID, _ := uuid.Parse(fixture.profile.ProfileID)

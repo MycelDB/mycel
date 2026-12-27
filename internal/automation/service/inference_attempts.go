@@ -104,13 +104,6 @@ func (e *procedureInferenceAttemptPersistenceError) ProcedureInferenceAttemptPer
 	return e.reason
 }
 
-func (m *AutomationManager) logProcedureInferenceAttemptApplyFailure(category string) {
-	if m.logger == nil {
-		return
-	}
-	m.logger.Warn("procedure_inference_attempt_apply_failure", "stage", "attempt_raft_apply", "result", "failed", "category", category)
-}
-
 func (m *AutomationManager) putProcedureInferenceAttemptRuntime(ctx context.Context, attempt automation.ProcedureInferenceAttempt) error {
 	attempt = automation.NormalizeProcedureInferenceAttempt(attempt)
 	var partitionGroup *consensus.Group
@@ -163,14 +156,12 @@ func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context
 	if errors.Is(err, storage.ErrNotFound) {
 		ledger = automation.ProcedureInferenceLedger{SpaceID: incoming.SpaceID}
 	} else if err != nil {
-		m.logProcedureInferenceAttemptApplyFailure("attempt_ledger_read_failed")
 		return mapStoreError(err)
 	}
 	if strings.TrimSpace(ledger.SpaceID) == "" {
 		ledger.SpaceID = incoming.SpaceID
 	}
 	if ledger.SpaceID != incoming.SpaceID {
-		m.logProcedureInferenceAttemptApplyFailure("attempt_ledger_space_mismatch")
 		return fmt.Errorf("procedure inference ledger space mismatch")
 	}
 	if ledgerExists {
@@ -179,7 +170,6 @@ func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context
 
 	referencedAttemptIDs, err := m.referencedProcedureInferenceAttemptIDs(ctx, ledger.Attempts)
 	if err != nil {
-		m.logProcedureInferenceAttemptApplyFailure("attempt_referenced_runs_read_failed")
 		return err
 	}
 	pruneStats := pruneProcedureInferenceLedger(&ledger, incoming.ID, committedAt, referencedAttemptIDs)
@@ -195,21 +185,11 @@ func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context
 	}
 	if incoming.State == automation.InferenceAttemptStateStarted {
 		if err := m.procedureFenceAllows(ctx, incoming.SpaceID, incoming.DomainID, incoming.ProcedureID); err != nil {
-			category := "attempt_procedure_fence_failed"
-			if errors.Is(err, ErrProcedureDisabled) {
-				category = "attempt_procedure_disabled"
-			}
-			m.logProcedureInferenceAttemptApplyFailure(category)
 			return err
 		}
 		if m.raftGroups != nil {
 			currentRevision, err := m.currentCommittedSpaceAuthorizationRevision(ctx, incoming.SpaceID)
 			if err := validateCommittedSpaceAuthorizationRevision(currentRevision, err, incoming.SpaceAuthorizationRevision); err != nil {
-				category := "space_authorization_revision_read_failed"
-				if errors.Is(err, ErrProcedureAuthorizationRevoked) {
-					category = "space_authorization_revision_mismatch"
-				}
-				m.logProcedureInferenceAttemptApplyFailure(category)
 				return err
 			}
 		}
@@ -218,20 +198,16 @@ func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context
 		if automationJSONEqual(*current, incoming) {
 			return nil
 		}
-		m.logProcedureInferenceAttemptApplyFailure("attempt_version_conflict")
 		return fmt.Errorf("procedure inference attempt %q version %d has different content", incoming.ID, incoming.RecordVersion)
 	}
 	if current != nil && current.RecordVersion > incoming.RecordVersion {
-		m.logProcedureInferenceAttemptApplyFailure("attempt_version_stale")
 		return fmt.Errorf("stale procedure inference attempt transition for %q", incoming.ID)
 	}
 	if err := automation.ValidateProcedureInferenceAttemptTransition(current, incoming); err != nil {
-		m.logProcedureInferenceAttemptApplyFailure("attempt_transition_invalid")
 		return err
 	}
 	if current == nil && len(ledger.Attempts) >= maxProcedureInferenceAttemptsPerSpace {
 		m.recordProcedureInferenceAttemptCapacityRejection(ctx)
-		m.logProcedureInferenceAttemptApplyFailure("attempt_capacity_exceeded")
 		return fmt.Errorf("procedure inference attempt capacity reached for space %s", incoming.SpaceID)
 	}
 	otherActiveStates := make([]string, 0, len(ledger.Attempts))
@@ -242,7 +218,6 @@ func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context
 	}
 	if !procedureInferenceTransitionFits(len(ledger.Changes), incoming.State, otherActiveStates) {
 		m.recordProcedureInferenceChangeCapacityRejection(ctx)
-		m.logProcedureInferenceAttemptApplyFailure("change_capacity_exceeded")
 		return fmt.Errorf("procedure inference change capacity reached for space %s", incoming.SpaceID)
 	}
 
@@ -278,16 +253,13 @@ func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context
 	stateBytes, historyBytes := procedureInferenceLedgerBytes(ledger)
 	if stateBytes > maxProcedureInferenceStateBytes {
 		m.recordProcedureInferenceStateByteCapacityRejection(ctx)
-		m.logProcedureInferenceAttemptApplyFailure("attempt_state_capacity_exceeded")
 		return fmt.Errorf("procedure inference state byte capacity reached for space %s", incoming.SpaceID)
 	}
 	if historyBytes > maxProcedureInferenceHistoryBytes {
 		m.recordProcedureInferenceHistoryByteCapacityRejection(ctx)
-		m.logProcedureInferenceAttemptApplyFailure("attempt_history_capacity_exceeded")
 		return fmt.Errorf("procedure inference history byte capacity reached for space %s", incoming.SpaceID)
 	}
 	if err := mapStoreError(m.store.PutProcedureInferenceLedger(ctx, ledger)); err != nil {
-		m.logProcedureInferenceAttemptApplyFailure("attempt_ledger_write_failed")
 		return err
 	}
 	m.observeProcedureInferenceLedger(ledger)

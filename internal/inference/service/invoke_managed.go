@@ -19,131 +19,6 @@ import (
 var managedInferenceAttemptNamespace = uuid.MustParse("70c64fde-8225-5b0d-b793-e0c64eb1a802")
 var managedInferenceRequestNamespace = uuid.MustParse("19d33b78-89d8-5aa8-a6a0-c247ca231ea0")
 
-func (m *Module) logManagedInferenceStageFailure(stage string, err error) {
-	if m == nil || m.logger == nil || err == nil {
-		return
-	}
-	category := "operation_failed"
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		category = "deadline_exceeded"
-	case errors.Is(err, context.Canceled):
-		category = "canceled"
-	default:
-		switch status.Code(err) {
-		case codes.InvalidArgument:
-			category = "invalid_argument"
-		case codes.Unauthenticated:
-			category = "unauthenticated"
-		case codes.PermissionDenied:
-			category = "permission_denied"
-		case codes.NotFound:
-			category = "not_found"
-		case codes.AlreadyExists:
-			category = "already_exists"
-		case codes.FailedPrecondition:
-			category = "failed_precondition"
-		case codes.Aborted:
-			category = "conflict"
-		case codes.ResourceExhausted:
-			category = "resource_exhausted"
-		case codes.Unavailable:
-			category = "unavailable"
-		case codes.Internal:
-			category = "internal"
-		}
-	}
-	m.logger.Warn("managed_inference_stage_failed", "stage", stage, "category", category)
-}
-
-func (m *Module) logManagedInferenceAdmissionFailure(input AdmitInferenceAttemptInput, err error) {
-	if m == nil || m.logger == nil || err == nil {
-		return
-	}
-	m.logManagedInferenceStageFailure("attempt_admission", err)
-	// Emit the allowlisted reason separately so no server-generated error text is logged.
-	m.logger.Warn("managed_inference_admission_validation", "reason", managedInferenceAdmissionFailureReason(input, err))
-}
-
-func managedInferenceAdmissionFailureReason(input AdmitInferenceAttemptInput, err error) string {
-	if status.Code(err) != codes.InvalidArgument {
-		var denied InferenceAttemptAdmissionError
-		if errors.As(err, &denied) {
-			return managedInferenceAdmissionDenialReason(denied.Reason)
-		}
-		return ""
-	}
-	message := status.Convert(err).Message()
-	switch message {
-	case "inference authorization references must be UUIDs":
-		references := []struct {
-			name     string
-			value    string
-			required bool
-		}{
-			{name: "attempt_id_invalid", value: input.AttemptID, required: true},
-			{name: "request_id_invalid", value: input.RequestID, required: true},
-			{name: "profile_version_id_invalid", value: input.ProfileVersionID, required: true},
-			{name: "on_behalf_principal_id_invalid", value: input.OnBehalfOfPrincipalID},
-			{name: "definition_version_id_invalid", value: input.WorkloadScope.DefinitionVersionID},
-			{name: "procedure_id_invalid", value: input.WorkloadScope.ProcedureID},
-			{name: "automation_id_invalid", value: input.WorkloadScope.AutomationID},
-			{name: "invocation_id_invalid", value: input.WorkloadScope.InvocationID},
-			{name: "run_id_invalid", value: input.WorkloadScope.RunID},
-		}
-		for _, reference := range references {
-			if !reference.required && strings.TrimSpace(reference.value) == "" {
-				continue
-			}
-			if _, parseErr := uuid.Parse(strings.TrimSpace(reference.value)); parseErr != nil {
-				return reference.name
-			}
-		}
-		return "uuid_reference_unclassified"
-	case "inference actor principal must be a UUID or the built-in automation principal":
-		return "actor_principal_invalid"
-	case "inference resource scope space_id must be a UUID", "inference resource scope domain_id must be a UUID", "domain-scoped inference resources require space_id":
-		return "resource_scope_invalid"
-	case "inference attempt workload principal must equal the actor principal":
-		return "workload_actor_mismatch"
-	case "inference attempt reservation is invalid":
-		return "reservation_invalid"
-	case "inference attempt preflight denial reason is invalid":
-		return "preflight_denial_invalid"
-	case "inference attempt data class is invalid":
-		return "data_class_invalid"
-	case "inference attempt admission is required":
-		return "admission_missing"
-	default:
-		return "invalid_argument_other"
-	}
-}
-
-var managedInferenceAdmissionDenialReasons = map[string]struct{}{
-	"profile_version_unavailable": {}, "profile_operation_or_usage_mode_mismatch": {}, "budget_policy_required": {},
-	"budget_policy_unavailable": {}, "profile_attempt_limit_exhausted": {}, "ambiguous_retry_not_allowed": {},
-	"route_target_unavailable": {}, "route_priority_invalid": {}, "route_target_not_failover_eligible": {},
-	"route_contract_unavailable": {}, "route_capability_limit_exceeded": {}, "credential_unavailable": {},
-	"credential_grant_unavailable": {}, "budget_policy_incompatible": {}, "batch_limit_exceeded": {},
-	"invalid_reservation": {}, "input_tokens_per_request_exceeded": {}, "output_tokens_per_request_exceeded": {},
-	"provider_time_per_request_exceeded": {}, "request_limit_exhausted": {}, "attempt_limit_exhausted": {},
-	"retry_limit_exhausted": {}, "concurrency_limit_exhausted": {}, "input_token_limit_exhausted": {},
-	"output_token_limit_exhausted": {}, "provider_time_limit_exhausted": {}, "cost_limit_exhausted": {},
-	"authorization_policy_unavailable": {}, "authorization_policy_denied": {},
-	"authorization_policy_requires_local_endpoint": {}, "authorization_policy_disallows_third_party": {},
-	"authorization_policy_privacy_class_denied": {}, "authorization_policy_input_token_limit": {},
-	"authorization_policy_output_token_limit": {}, "authorization_policy_request_limit": {},
-	"credential_revoked": {}, "credential_grant_revoked": {},
-}
-
-func managedInferenceAdmissionDenialReason(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if _, ok := managedInferenceAdmissionDenialReasons[reason]; ok {
-		return reason
-	}
-	return "admission_denial_other"
-}
-
 func (m *Module) ensureLinearizableControlPlaneReplicaRead(ctx context.Context) error {
 	m.mu.Lock()
 	groups := m.raftGroups
@@ -246,12 +121,10 @@ func (m *Module) managedActiveProfileVersionForRoot(ctx context.Context, profile
 func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string, started time.Time) (inferenceruntime.InvokeResponse, error) {
 	plan, err := m.planManagedInferenceInvocation(ctx, req, profileVersionID)
 	if err != nil {
-		m.logManagedInferenceStageFailure("invocation_planning", err)
 		return inferenceruntime.InvokeResponse{}, err
 	}
 	attempt, _, admissionErr := m.AdmitInferenceAttempt(ctx, plan.Admission)
 	if admissionErr != nil {
-		m.logManagedInferenceAdmissionFailure(plan.Admission, admissionErr)
 		if !errors.Is(admissionErr, ErrInferenceAttemptDenied) {
 			return inferenceruntime.InvokeResponse{}, admissionErr
 		}
@@ -259,7 +132,6 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 	authorizationAllowed := admissionErr == nil || managedAdmissionBudgetDenial(attempt.ErrorReason)
 	resolved, resolveErr := m.managedResolveResultForAttempt(ctx, req.Resolve, attempt, authorizationAllowed)
 	if resolveErr != nil {
-		m.logManagedInferenceStageFailure("attempt_authorization", resolveErr)
 		if admissionErr == nil && attempt.ID != "" {
 			_, _ = m.CompleteInferenceAttempt(context.WithoutCancel(ctx), CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: domaininference.InferenceAttemptFailed, UsageKnown: true, OutcomeKnown: true, ProviderDurationKnown: true, ErrorReason: "authorization_fence_failed"})
 		}
@@ -297,7 +169,6 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 	}
 	if req.AfterAuthorization != nil {
 		if err := req.AfterAuthorization(ctx, resolved); err != nil {
-			m.logManagedInferenceStageFailure("authorization_callback", err)
 			return failBeforeProvider(err, "authorization_fence_failed")
 		}
 	}
@@ -306,7 +177,6 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 	}
 	if req.BeforeProviderAttempt != nil {
 		if err := req.BeforeProviderAttempt(ctx, resolved); err != nil {
-			m.logManagedInferenceStageFailure("provider_start_callback", err)
 			return failBeforeProvider(err, "provider_start_fence_failed")
 		}
 	}

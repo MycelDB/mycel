@@ -19,30 +19,6 @@ import (
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 )
 
-func TestProcedureInferenceAttemptApplyFailureLogsSafeStageCategory(t *testing.T) {
-	var logs bytes.Buffer
-	manager := NewManager(storage.NewFileStore(t.TempDir())).WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
-	now := time.Now().UTC()
-	attempt := automation.ProcedureInferenceAttempt{
-		ID: uuid.NewString(), RecordVersion: 1, SpaceID: uuid.NewString(), DomainID: graph.DomainID(uuid.New()),
-		ProcedureID: uuid.NewString(), ProcedureVersion: 1, BindingID: uuid.NewString(), BindingVersion: 1,
-		InvocationID: uuid.NewString(), RunID: uuid.NewString(), RunAttemptNumber: 1, ProviderAttemptNumber: 1,
-		State: automation.InferenceAttemptStateStarted, RequestedAt: now, StartedAt: now,
-	}
-	if err := manager.applyProcedureInferenceAttemptTransition(context.Background(), attempt, now); err == nil {
-		t.Fatal("invalid started transition unexpectedly applied without a requested attempt")
-	}
-	encoded := logs.String()
-	for _, expected := range []string{`"msg":"procedure_inference_attempt_apply_failure"`, `"stage":"attempt_raft_apply"`, `"category":"attempt_transition_invalid"`} {
-		if !strings.Contains(encoded, expected) {
-			t.Fatalf("safe apply failure diagnostic missing %s: %s", expected, encoded)
-		}
-	}
-	if strings.Contains(encoded, "new procedure inference attempt must start") {
-		t.Fatalf("raw apply error leaked into diagnostic: %s", encoded)
-	}
-}
-
 func TestProcedureInferenceAttemptLedgerIsMonotonicAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	store := storage.NewFileStore(t.TempDir())
