@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
+	"github.com/myceldb/mycel/internal/clustering/consensus"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	"google.golang.org/grpc/codes"
@@ -17,6 +18,23 @@ import (
 
 var managedInferenceAttemptNamespace = uuid.MustParse("70c64fde-8225-5b0d-b793-e0c64eb1a802")
 var managedInferenceRequestNamespace = uuid.MustParse("19d33b78-89d8-5aa8-a6a0-c247ca231ea0")
+
+func (m *Module) ensureLinearizableControlPlaneReplicaRead(ctx context.Context) error {
+	m.mu.Lock()
+	groups := m.raftGroups
+	m.mu.Unlock()
+	if groups == nil {
+		return nil
+	}
+	group, ok := groups.Group(consensus.SystemGroupID)
+	if !ok || group == nil || group.Leader() == 0 {
+		return status.Error(codes.Unavailable, "inference control-plane system group is unavailable")
+	}
+	if _, err := group.LinearizableReplicaRead(ctx); err != nil {
+		return status.Error(codes.Unavailable, "inference control-plane linearizable replica read is unavailable")
+	}
+	return nil
+}
 
 func (m *Module) IsManagedProfileVersion(ctx context.Context, ref string) (bool, error) {
 	if _, ok := m.localManagedProfileVersionRef(ref); !ok {
@@ -46,25 +64,58 @@ func (m *Module) managedProfileVersionForInvoke(ctx context.Context, req inferen
 	if candidate == "" {
 		candidate = strings.TrimSpace(req.Resolve.ProfileRef)
 	}
-	if candidate == "" {
-		return "", false, nil
-	}
-	if _, ok := m.localManagedProfileVersionRef(candidate); !ok {
+	if candidate != "" {
+		if _, ok := m.localManagedProfileVersionRef(candidate); ok {
+			if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
+				return "", false, err
+			}
+			m.controlMu.RLock()
+			_, ok := m.controlState.ProfileVersions[candidate]
+			m.controlMu.RUnlock()
+			if !ok {
+				return "", false, status.Error(codes.NotFound, "managed inference profile version not found")
+			}
+			return candidate, true, nil
+		}
 		if explicit != "" {
 			return "", false, status.Error(codes.NotFound, "managed inference profile version not found")
 		}
+	}
+	if req.Resolve.ProfileID != uuid.Nil {
+		return m.managedActiveProfileVersionForRoot(ctx, req.Resolve.ProfileID.String())
+	}
+	return "", false, nil
+}
+
+func (m *Module) managedActiveProfileVersionForRoot(ctx context.Context, profileID string) (string, bool, error) {
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
 		return "", false, nil
 	}
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
-		return "", false, err
+	m.controlMu.RLock()
+	_, found := m.controlState.Profiles[profileID]
+	m.controlMu.RUnlock()
+	if !found {
+		return "", false, nil
+	}
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
+		return "", true, err
 	}
 	m.controlMu.RLock()
-	_, ok := m.controlState.ProfileVersions[candidate]
-	m.controlMu.RUnlock()
-	if !ok {
-		return "", false, status.Error(codes.NotFound, "managed inference profile version not found")
+	defer m.controlMu.RUnlock()
+	profile, found := m.controlState.Profiles[profileID]
+	if !found {
+		return "", true, status.Error(codes.NotFound, "managed inference profile not found")
 	}
-	return candidate, true, nil
+	versionID := strings.TrimSpace(profile.ActiveVersionID)
+	if versionID == "" {
+		return "", true, status.Error(codes.FailedPrecondition, "managed inference profile has no active version")
+	}
+	version, found := m.controlState.ProfileVersions[versionID]
+	if !found || version.ProfileID != profile.ID || version.Scope != profile.Scope {
+		return "", true, status.Error(codes.FailedPrecondition, "managed inference profile active version is unavailable")
+	}
+	return versionID, true, nil
 }
 
 func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string, started time.Time) (inferenceruntime.InvokeResponse, error) {
@@ -73,8 +124,10 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 		return inferenceruntime.InvokeResponse{}, err
 	}
 	attempt, _, admissionErr := m.AdmitInferenceAttempt(ctx, plan.Admission)
-	if admissionErr != nil && !errors.Is(admissionErr, ErrInferenceAttemptDenied) {
-		return inferenceruntime.InvokeResponse{}, admissionErr
+	if admissionErr != nil {
+		if !errors.Is(admissionErr, ErrInferenceAttemptDenied) {
+			return inferenceruntime.InvokeResponse{}, admissionErr
+		}
 	}
 	authorizationAllowed := admissionErr == nil || managedAdmissionBudgetDenial(attempt.ErrorReason)
 	resolved, resolveErr := m.managedResolveResultForAttempt(ctx, req.Resolve, attempt, authorizationAllowed)
@@ -161,7 +214,7 @@ type managedInferenceInvocationPlan struct {
 }
 
 func (m *Module) planManagedInferenceInvocation(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string) (managedInferenceInvocationPlan, error) {
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return managedInferenceInvocationPlan{}, err
 	}
 	scope := domaininference.ResourceScope{SpaceID: strings.TrimSpace(req.Resolve.SpaceID), DomainID: strings.TrimSpace(req.Resolve.DomainID)}
@@ -313,7 +366,7 @@ func managedAttemptUsageStatus(state domaininference.InferenceAttemptState) doma
 }
 
 func (m *Module) resolveManagedInference(ctx context.Context, req inferenceruntime.ResolveRequest, profileVersionID string) (inferenceruntime.ResolveResult, error) {
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return inferenceruntime.ResolveResult{}, err
 	}
 	scope := domaininference.ResourceScope{SpaceID: strings.TrimSpace(req.SpaceID), DomainID: strings.TrimSpace(req.DomainID)}

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/myceldb/mycel/internal/clustering/consensus"
+	consensustest "github.com/myceldb/mycel/internal/clustering/consensus/testutil"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
@@ -64,6 +67,287 @@ func TestInvokeUsesManagedAttemptAuthorityForExactProfileVersion(t *testing.T) {
 	_, calls = connector.Calls()
 	if calls != 1 {
 		t.Fatalf("provider calls after duplicate = %d, want 1", calls)
+	}
+}
+
+func TestInvokeUsesActiveManagedProfileForRootProfileID(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	if _, _, err := fixture.module.ActivateInferenceProfileVersion(ctx, fixture.scope, fixture.profile.ID, fixture.profile.ETag, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	connector := &connectors.FakeConnector{Text: "managed response"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	request := managedInvokeRequest(fixture, uuid.NewString())
+	request.Resolve.ProfileRef = ""
+
+	resolved, err := fixture.module.Resolve(ctx, request.Resolve)
+	if err != nil || !resolved.Allowed || resolved.Decision.ProfileID.String() != fixture.profile.ProfileID {
+		t.Fatalf("managed root-profile resolve = %+v, %v", resolved, err)
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if err != nil || !response.Allowed || response.Status != inference.UsageStatusSucceeded || response.Text != "managed response" {
+		t.Fatalf("managed root-profile invoke = %+v, %v", response, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls)
+	}
+	attempts, err := fixture.module.ListInferenceAttempts(ctx, fixture.scope)
+	if err != nil || len(attempts) != 1 || attempts[0].State != inference.InferenceAttemptSucceeded || !attempts[0].ProviderStartFenced {
+		t.Fatalf("root-profile authoritative attempts = %+v, %v", attempts, err)
+	}
+}
+
+func TestManagedAutomationInvokeUsesActiveRootProfileWithDelegatedAuthorization(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixtureWithUsageModes(t, defaultManagedAttemptLimits(), []inference.WorkloadMode{inference.WorkloadAutomation})
+	if _, _, err := fixture.module.ActivateInferenceProfileVersion(ctx, fixture.scope, fixture.profile.ID, fixture.profile.ETag, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	writerID := uuid.NewString()
+	procedureID := uuid.NewString()
+	grant, err := fixture.module.CreateInferenceCredentialGrant(ctx, CreateInferenceCredentialGrantInput{
+		ResourceScope: fixture.scope, CredentialID: fixture.credential.ID,
+		WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: fixture.scope, PrincipalID: builtInAutomationPrincipalID, ProcedureID: procedureID},
+		Operations:    []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadAutomation},
+		ProfileVersionIDs: []string{fixture.profile.ID}, CapabilityVersionIDs: append([]string(nil), fixture.grant.CapabilityVersionIDs...),
+		ActorPrincipalIDs: []string{builtInAutomationPrincipalID}, OnBehalfOfPrincipalIDs: []string{writerID}, IdempotencyKey: "managed-root-automation-grant",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.module.CreateInferenceAuthorizationPolicy(ctx, CreateInferenceAuthorizationPolicyInput{
+		ResourceScope: fixture.scope,
+		WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: fixture.scope, PrincipalID: builtInAutomationPrincipalID, ProcedureID: procedureID},
+		Operations:    []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadAutomation},
+		ProfileVersionIDs: []string{fixture.profile.ID}, CapabilityVersionIDs: append([]string(nil), fixture.grant.CapabilityVersionIDs...),
+		Action: inference.InferencePolicyAllow, IdempotencyKey: "managed-root-automation-policy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.module.WithAuthorizationRevisionSource(fixedAuthorizationRevisionSource{global: 11, space: 22})
+	enableManagedInferenceRaftForTest(t, fixture.module)
+	connector := &connectors.FakeConnector{Text: "managed automation response"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	rootProfileID, err := uuid.Parse(fixture.profile.ProfileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{
+			SpaceID: fixture.scope.SpaceID, DomainID: fixture.scope.DomainID, ProcedureID: procedureID,
+			InvocationID: uuid.NewString(), RunID: uuid.NewString(), Operation: inference.OperationChat,
+			UsageMode: inference.UsageModeAutomation, ProfileID: rootProfileID,
+			ActorPrincipalID: builtInAutomationPrincipalID, OnBehalfOfPrincipalID: writerID,
+		},
+		Input: "managed automation input", RequestID: uuid.NewString(), AutomationID: uuid.NewString(),
+	}
+	request.Resolve.RunID = request.RequestID
+	afterAuthorizationCalled := false
+	beforeProviderCalled := false
+	request.AfterAuthorization = func(_ context.Context, resolved inferenceruntime.ResolveResult) error {
+		afterAuthorizationCalled = true
+		if !resolved.Allowed || resolved.Decision.CredentialGrantID.String() != grant.ID {
+			return errors.New("unexpected managed authorization decision")
+		}
+		return nil
+	}
+	request.BeforeProviderAttempt = func(callbackCtx context.Context, resolved inferenceruntime.ResolveResult) error {
+		beforeProviderCalled = true
+		if !resolved.Allowed {
+			return errors.New("managed authorization was not allowed before provider start")
+		}
+		return fixture.module.AssertGlobalAuthorizationRevision(callbackCtx, resolved.Decision.GlobalAuthorizationRevision)
+	}
+	response, err := fixture.module.Invoke(ctx, request)
+	if err != nil || response.Status != inference.UsageStatusSucceeded || response.Text != "managed automation response" || !afterAuthorizationCalled || !beforeProviderCalled {
+		t.Fatalf("managed automation root-profile invoke = %+v afterAuthorization=%v beforeProvider=%v err=%v", response, afterAuthorizationCalled, beforeProviderCalled, err)
+	}
+	_, calls := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("managed automation provider calls = %d, want 1", calls)
+	}
+}
+
+func TestManagedProfileLookupUsesLinearizableReplicaRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	peers := []consensus.NodeID{1, 2, 3}
+	routers := map[consensus.NodeID]*consensus.LocalMessageRouter{
+		1: consensus.NewLocalMessageRouter(),
+		2: consensus.NewLocalMessageRouter(),
+		3: consensus.NewLocalMessageRouter(),
+	}
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(nodeID consensus.NodeID) (consensus.MessageSender, bool) {
+		router, ok := routers[nodeID]
+		return router, ok
+	})}
+	modules := map[consensus.NodeID]*Module{}
+	groups := map[consensus.NodeID]*consensus.MultiGroup{}
+	for _, nodeID := range peers {
+		module := newControlPlaneTestModule(t, t.TempDir())
+		modules[nodeID] = module
+		authorization := AuthorizationRaftStateMachine{Module: module}
+		system := consensus.NewSystemStateMachine()
+		systemMachine := consensus.StateMachineFunc(func(applyCtx context.Context, apply consensus.ApplyContext, command consensus.RaftCommand) error {
+			if authorization.SupportsRaftCommandRecord(command.Scope, command.RecordType) {
+				return authorization.ApplyCommand(applyCtx, apply, command)
+			}
+			return system.ApplyCommand(applyCtx, apply, command)
+		})
+		group, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+			NodeID: nodeID, PeerNodeIDs: peers, PartitionCount: 1, Transport: transport,
+			StateMachines: consensus.StateMachineFactoryFunc{
+				System:    func() consensus.StateMachine { return systemMachine },
+				Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+			},
+			ElectionTick: 5, HeartbeatTick: 1,
+		})
+		if err != nil {
+			t.Fatalf("start inference control-plane Raft on node %d: %v", nodeID, err)
+		}
+		groups[nodeID] = group
+		module.EnableExperimentalAuthorizationRaft(group)
+		for _, candidate := range groups {
+			for _, raftGroup := range candidate.Groups() {
+				for _, router := range routers {
+					router.Register(raftGroup)
+				}
+			}
+		}
+	}
+	stopTicks := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicks:
+				return
+			case <-ticker.C:
+				for _, group := range groups {
+					group.Tick()
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopTicks)
+		<-stopped
+		for _, group := range groups {
+			group.Stop()
+		}
+	})
+	var leader consensus.NodeID
+	stablePolls := 0
+	for stablePolls < 3 {
+		systemGroup, ok := groups[1].Group(consensus.SystemGroupID)
+		candidate := consensus.NodeID(0)
+		if ok && systemGroup != nil {
+			candidate = systemGroup.Leader()
+		}
+		consistent := candidate != 0
+		for _, group := range groups {
+			replica, replicaOK := group.Group(consensus.SystemGroupID)
+			if !replicaOK || replica == nil || replica.Leader() != candidate {
+				consistent = false
+				break
+			}
+		}
+		if consistent {
+			if candidate == leader {
+				stablePolls++
+			} else {
+				leader, stablePolls = candidate, 1
+			}
+		} else {
+			leader, stablePolls = 0, 0
+		}
+		if stablePolls < 3 {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("inference control-plane leader did not stabilize: %v", ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	followerID := consensus.NodeID(uint64(leader)%uint64(len(peers)) + 1)
+	if followerID == leader {
+		t.Fatalf("selected node %d as both leader and follower", leader)
+	}
+	follower := modules[followerID]
+	attemptID := uuid.NewString()
+	scope := inference.ResourceScope{SpaceID: uuid.NewString()}
+	follower.controlMu.Lock()
+	if follower.controlState.InferenceAttempts == nil {
+		follower.controlState.InferenceAttempts = make(map[string]inference.InferenceAttempt)
+	}
+	follower.controlState.InferenceAttempts[attemptID] = inference.InferenceAttempt{ID: attemptID, ResourceScope: scope, State: inference.InferenceAttemptBudgetReserved}
+	follower.controlMu.Unlock()
+	attempt, err := follower.GetInferenceAttempt(ctx, scope, attemptID)
+	if err != nil || attempt.ID != attemptID {
+		t.Fatalf("strong inference-attempt read on follower node %d (leader %d): attempt=%+v err=%v", followerID, leader, attempt, err)
+	}
+	follower.controlMu.Lock()
+	delete(follower.controlState.InferenceAttempts, attemptID)
+	follower.controlMu.Unlock()
+}
+
+func enableManagedInferenceRaftForTest(t *testing.T, module *Module) {
+	t.Helper()
+	if module == nil {
+		t.Fatal("inference module is required")
+	}
+	authorization := AuthorizationRaftStateMachine{Module: module}
+	system := consensus.NewSystemStateMachine()
+	systemMachine := consensus.StateMachineFunc(func(ctx context.Context, apply consensus.ApplyContext, command consensus.RaftCommand) error {
+		if authorization.SupportsRaftCommandRecord(command.Scope, command.RecordType) {
+			return authorization.ApplyCommand(ctx, apply, command)
+		}
+		return system.ApplyCommand(ctx, apply, command)
+	})
+	groups, err := consensus.StartMultiGroup(context.Background(), consensus.MultiGroupOptions{
+		NodeID: 1, PeerNodeIDs: []consensus.NodeID{1}, PartitionCount: 1,
+		Transport: consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(consensus.NodeID) (consensus.MessageSender, bool) { return nil, false })},
+		StateMachines: consensus.StateMachineFactoryFunc{
+			System:    func() consensus.StateMachine { return systemMachine },
+			Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+		},
+		ElectionTick: 5, HeartbeatTick: 1,
+	})
+	if err != nil {
+		t.Fatalf("start inference authorization Raft: %v", err)
+	}
+	module.EnableExperimentalAuthorizationRaft(groups)
+	t.Cleanup(func() { groups.Stop() })
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := consensustest.TickUntil(waitCtx, groups, 5*time.Millisecond, func() bool {
+		group, ok := groups.Group(consensus.SystemGroupID)
+		return ok && group.Leader() != 0
+	}); err != nil {
+		t.Fatalf("inference authorization system group did not elect a leader: %v", err)
+	}
+}
+
+func TestInvokeFailsClosedForManagedProfileWithoutActiveVersion(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	connector := &connectors.FakeConnector{Text: "must not be called"}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	request := managedInvokeRequest(fixture, uuid.NewString())
+	request.Resolve.ProfileRef = ""
+
+	_, err := fixture.module.Invoke(ctx, request)
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("invoke error code = %s, want FailedPrecondition: %v", status.Code(err), err)
+	}
+	_, calls := connector.Calls()
+	if calls != 0 {
+		t.Fatalf("provider calls = %d, want 0", calls)
 	}
 }
 

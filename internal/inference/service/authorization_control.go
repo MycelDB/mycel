@@ -14,6 +14,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// The built-in automation service principal intentionally uses a stable non-UUID ID.
+const builtInAutomationPrincipalID = "automation"
+
 var (
 	inferenceCredentialGrantNamespace     = uuid.MustParse("2ae2df99-42f8-53d9-b916-eb06a92b4bda")
 	inferenceAuthorizationPolicyNamespace = uuid.MustParse("d7837b6f-6846-5e65-804b-e30c9867423c")
@@ -342,7 +345,10 @@ func normalizeInferenceCredentialGrant(item *inference.InferenceCredentialGrant,
 	item.CapabilityVersionIDs = normalizeAuthorizationStrings(item.CapabilityVersionIDs)
 	item.ActorPrincipalIDs = normalizeAuthorizationStrings(item.ActorPrincipalIDs)
 	item.OnBehalfOfPrincipalIDs = normalizeAuthorizationStrings(item.OnBehalfOfPrincipalIDs)
-	if err := validateAuthorizationUUIDs(item.ProfileVersionIDs, item.CapabilityVersionIDs, item.ActorPrincipalIDs, item.OnBehalfOfPrincipalIDs); err != nil {
+	if err := validateAuthorizationUUIDs(item.ProfileVersionIDs, item.CapabilityVersionIDs, item.OnBehalfOfPrincipalIDs); err != nil {
+		return err
+	}
+	if err := validateInferenceActorPrincipalIDs(item.ActorPrincipalIDs); err != nil {
 		return err
 	}
 	if len(item.Operations) == 0 || len(item.UsageModes) == 0 || len(item.ActorPrincipalIDs) == 0 {
@@ -512,7 +518,12 @@ func normalizeInferenceWorkloadScope(resourceScope inference.ResourceScope, valu
 	value.AutomationID = strings.TrimSpace(value.AutomationID)
 	value.InvocationID = strings.TrimSpace(value.InvocationID)
 	value.RunID = strings.TrimSpace(value.RunID)
-	if err := validateAuthorizationUUIDs(nonEmptyAuthorizationValues(value.PrincipalID, value.DefinitionVersionID, value.ProcedureID, value.AutomationID, value.InvocationID, value.RunID)); err != nil {
+	if value.PrincipalID != "" {
+		if err := validateInferenceActorPrincipalID(value.PrincipalID); err != nil {
+			return err
+		}
+	}
+	if err := validateAuthorizationUUIDs(nonEmptyAuthorizationValues(value.DefinitionVersionID, value.ProcedureID, value.AutomationID, value.InvocationID, value.RunID)); err != nil {
 		return err
 	}
 	return nil
@@ -605,6 +616,26 @@ func validateAuthorizationUUIDs(groups ...[]string) error {
 			if _, err := uuid.Parse(value); err != nil {
 				return status.Error(codes.InvalidArgument, "inference authorization references must be UUIDs")
 			}
+		}
+	}
+	return nil
+}
+
+func validateInferenceActorPrincipalID(value string) error {
+	value = strings.TrimSpace(value)
+	if value == builtInAutomationPrincipalID {
+		return nil
+	}
+	if _, err := uuid.Parse(value); err != nil {
+		return status.Error(codes.InvalidArgument, "inference actor principal must be a UUID or the built-in automation principal")
+	}
+	return nil
+}
+
+func validateInferenceActorPrincipalIDs(values []string) error {
+	for _, value := range values {
+		if err := validateInferenceActorPrincipalID(value); err != nil {
+			return err
 		}
 	}
 	return nil

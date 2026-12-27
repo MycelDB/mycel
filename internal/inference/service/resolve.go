@@ -58,6 +58,15 @@ func (m *Module) Resolve(ctx context.Context, req inferenceruntime.ResolveReques
 	if profileVersionID, ok := m.localManagedProfileVersionRef(req.ProfileRef); ok {
 		return m.resolveManagedInference(ctx, req, profileVersionID)
 	}
+	if req.ProfileID != uuid.Nil {
+		profileVersionID, managed, err := m.managedActiveProfileVersionForRoot(ctx, req.ProfileID.String())
+		if err != nil {
+			return inferenceruntime.ResolveResult{}, err
+		}
+		if managed {
+			return m.resolveManagedInference(ctx, req, profileVersionID)
+		}
+	}
 	return m.resolve(ctx, req, nil)
 }
 

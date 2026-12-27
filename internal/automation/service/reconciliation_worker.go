@@ -186,6 +186,19 @@ func (m *AutomationManager) putReconciliationInvocation(ctx context.Context, inv
 	if !errors.Is(err, storage.ErrNotFound) {
 		return false, mapStoreError(err)
 	}
+	if legacyID := legacyReconciliationInvocationIDFromEvent(invocation.EventID); legacyID != "" && legacyID != invocation.ID {
+		legacy, legacyErr := m.store.GetInvocation(ctx, invocation.DomainID, legacyID)
+		if legacyErr == nil {
+			legacy.ID = invocation.ID
+			if !sameInvocationTrigger(legacy, invocation) {
+				return false, fmt.Errorf("legacy reconciliation invocation %q has different trigger metadata", legacyID)
+			}
+			return false, nil
+		}
+		if !errors.Is(legacyErr, storage.ErrNotFound) {
+			return false, mapStoreError(legacyErr)
+		}
+	}
 	if err := m.putInvocationRuntime(ctx, invocation); err != nil {
 		return false, err
 	}
@@ -273,6 +286,19 @@ func (m *AutomationManager) failReconciliation(ctx context.Context, operation au
 }
 
 func reconciliationInvocationID(operationID, nodeID string) string {
+	key := strings.Join([]string{"mycel", "automation", "reconciliation-invocation", "v2", strings.TrimSpace(operationID), strings.TrimSpace(nodeID)}, "\x00")
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(key)).String()
+}
+
+func legacyReconciliationInvocationIDFromEvent(eventID string) string {
+	value, ok := strings.CutPrefix(strings.TrimSpace(eventID), reconciliationEventPrefix)
+	if !ok {
+		return ""
+	}
+	operationID, nodeID, ok := strings.Cut(value, ":")
+	if !ok || strings.TrimSpace(operationID) == "" || strings.TrimSpace(nodeID) == "" {
+		return ""
+	}
 	sum := sha256.Sum256([]byte(operationID + "\x00" + nodeID))
 	return "reconciliation-invocation-" + hex.EncodeToString(sum[:])
 }

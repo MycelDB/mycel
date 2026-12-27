@@ -39,6 +39,14 @@ func (f *outputFenceRevisionInference) AssertGlobalAuthorizationRevision(context
 	return nil
 }
 
+func TestCurrentCommittedSpaceAuthorizationRevisionDefaultsToInitialRevision(t *testing.T) {
+	manager := NewManager(storage.NewFileStore(t.TempDir()))
+	revision, err := manager.currentCommittedSpaceAuthorizationRevision(context.Background(), uuid.NewString())
+	if err != nil || revision != 1 {
+		t.Fatalf("initial committed space authorization revision=%d, err=%v; want 1", revision, err)
+	}
+}
+
 func TestValidateAutomationOutputFenceAcceptsCurrentClaim(t *testing.T) {
 	ctx := context.Background()
 	store := storage.NewFileStore(t.TempDir())

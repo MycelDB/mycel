@@ -153,7 +153,7 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 }
 
 func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return inference.InferenceAttempt{}, err
 	}
 	m.controlMu.RLock()
@@ -201,7 +201,7 @@ func (m *Module) StartInferenceProviderAttempt(ctx context.Context, scope infere
 	if _, err := uuid.Parse(attemptID); err != nil {
 		return ProviderStartResult{}, status.Error(codes.InvalidArgument, "inference attempt id must be a UUID")
 	}
-	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return ProviderStartResult{}, err
 	}
 	commandID := "start-inference-attempt:" + attemptID
@@ -1014,7 +1014,10 @@ func normalizeInferenceAttemptAdmission(item *inferenceAttemptAdmission) error {
 	if item.PreflightDenialReason != "" && !managedAdmissionBudgetDenial(item.PreflightDenialReason) {
 		return status.Error(codes.InvalidArgument, "inference attempt preflight denial reason is invalid")
 	}
-	if err := validateAuthorizationUUIDs([]string{item.AttemptID, item.RequestID, item.ActorPrincipalID, item.ProfileVersionID}, nonEmptyAuthorizationValues(item.OnBehalfOfPrincipalID)); err != nil {
+	if err := validateAuthorizationUUIDs([]string{item.AttemptID, item.RequestID, item.ProfileVersionID}, nonEmptyAuthorizationValues(item.OnBehalfOfPrincipalID)); err != nil {
+		return err
+	}
+	if err := validateInferenceActorPrincipalID(item.ActorPrincipalID); err != nil {
 		return err
 	}
 	if err := validateInferenceScope(item.ResourceScope); err != nil {
@@ -1240,7 +1243,7 @@ func validateInferenceAttemptSnapshot(item inference.InferenceAttempt, stateRevi
 	if _, err := uuid.Parse(item.RequestID); err != nil {
 		return err
 	}
-	if _, err := uuid.Parse(item.ActorPrincipalID); err != nil {
+	if err := validateInferenceActorPrincipalID(item.ActorPrincipalID); err != nil {
 		return err
 	}
 	if _, err := uuid.Parse(item.ProfileVersionID); err != nil {

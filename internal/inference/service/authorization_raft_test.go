@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/myceldb/mycel/internal/clustering/consensus"
 	model "github.com/myceldb/mycel/internal/inference/model"
+	"github.com/myceldb/mycel/internal/runtime/runtimetest"
+	semanticservice "github.com/myceldb/mycel/internal/semantic/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -216,6 +220,138 @@ func TestInferenceBudgetRaftRejectsStaleConcurrentScopeMutation(t *testing.T) {
 	persisted, err := module.GetBudgetScope(ctx, initial.ID)
 	if err != nil || !persisted.UpdatedAt.Equal(first.UpdatedAt) {
 		t.Fatalf("stale mutation overwrote scope=%+v error=%v", persisted, err)
+	}
+}
+
+func TestAuthorizationRaftAssertionRoutesFromFollowerToLeader(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	peers := []consensus.NodeID{1, 2, 3}
+	routers := map[consensus.NodeID]*consensus.LocalMessageRouter{}
+	for _, id := range peers {
+		routers[id] = consensus.NewLocalMessageRouter()
+	}
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(id consensus.NodeID) (consensus.MessageSender, bool) {
+		router, ok := routers[id]
+		return router, ok
+	})}
+	modules := map[consensus.NodeID]*Module{}
+	groups := map[consensus.NodeID]*consensus.MultiGroup{}
+	for _, id := range peers {
+		module := NewModule()
+		if result := module.Init(ctx, runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))); !result.OK {
+			t.Fatalf("init inference module %d: %#v", id, result)
+		}
+		semanticModule := semanticservice.NewModule()
+		if result := semanticModule.Init(ctx, runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))); !result.OK {
+			t.Fatalf("init semantic module %d: %#v", id, result)
+		}
+		module.WithAuthorizationRevisionSource(semanticModule)
+		mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+			NodeID: id, PeerNodeIDs: peers, PartitionCount: 1, Transport: transport,
+			StateMachines: consensus.StateMachineFactoryFunc{
+				System:    func() consensus.StateMachine { return AuthorizationRaftStateMachine{Module: module} },
+				Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+			},
+			ElectionTick: 5, HeartbeatTick: 1,
+		})
+		if err != nil {
+			t.Fatalf("start inference raft groups for node %d: %v", id, err)
+		}
+		module.EnableExperimentalAuthorizationRaft(mg)
+		modules[id], groups[id] = module, mg
+		for _, group := range mg.Groups() {
+			for _, router := range routers {
+				router.Register(group)
+			}
+		}
+	}
+	stopTicks := make(chan struct{})
+	ticksStopped := make(chan struct{})
+	go func() {
+		defer close(ticksStopped)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicks:
+				return
+			case <-ticker.C:
+				for _, mg := range groups {
+					mg.Tick()
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopTicks)
+		<-ticksStopped
+		for _, mg := range groups {
+			mg.Stop()
+		}
+	})
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, mg := range groups {
+			group, ok := mg.Group(consensus.SystemGroupID)
+			if !ok || group.Leader() == 0 {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("system raft group leader was not elected: %v", err)
+	}
+	leaderGroup, ok := groups[1].Group(consensus.SystemGroupID)
+	if !ok || leaderGroup == nil {
+		t.Fatal("node 1 is missing the system raft group")
+	}
+	leader := leaderGroup.Leader()
+	var follower consensus.NodeID
+	for _, id := range peers {
+		if id != leader {
+			follower = id
+			break
+		}
+	}
+	if follower == 0 {
+		t.Fatalf("system raft leader %d has no follower", leader)
+	}
+	if err := modules[follower].AssertGlobalAuthorizationRevision(ctx, 1); err != nil {
+		t.Fatalf("follower node %d could not assert revision through system leader %d: %v", follower, leader, err)
+	}
+	for _, id := range peers {
+		group, ok := groups[id].Group(consensus.SystemGroupID)
+		if !ok || group == nil {
+			t.Fatalf("system group is missing on node %d", id)
+		}
+		if group.Leader() != leader || group.ApplyFailure() != nil {
+			t.Fatalf("system group on node %d leader=%d failure=%v; expected leader %d and healthy group", id, group.Leader(), group.ApplyFailure(), leader)
+		}
+	}
+}
+
+func TestGlobalAuthorizationFenceUnavailableHasUnavailableStatus(t *testing.T) {
+	ctx := context.Background()
+	module := NewModule()
+	if result := module.Init(ctx, runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))); !result.OK {
+		t.Fatalf("init inference module: %#v", result)
+	}
+	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+		NodeID: 1, PeerNodeIDs: []consensus.NodeID{1, 2, 3}, PartitionCount: 1,
+		Transport: consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(consensus.NodeID) (consensus.MessageSender, bool) { return nil, false })},
+		StateMachines: consensus.StateMachineFactoryFunc{
+			System:    func() consensus.StateMachine { return AuthorizationRaftStateMachine{Module: module} },
+			Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+		},
+		ElectionTick: 50, HeartbeatTick: 1,
+	})
+	if err != nil {
+		t.Fatalf("start inference raft groups: %v", err)
+	}
+	defer groups.Stop()
+	module.EnableExperimentalAuthorizationRaft(groups)
+	if err := module.AssertGlobalAuthorizationRevision(ctx, 1); status.Code(err) != codes.Unavailable {
+		t.Fatalf("no-leader assertion error=%v code=%v, want UNAVAILABLE", err, status.Code(err))
 	}
 }
 

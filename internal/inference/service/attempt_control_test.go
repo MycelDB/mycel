@@ -47,6 +47,10 @@ type managedAttemptFixture struct {
 }
 
 func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContract) managedAttemptFixture {
+	return newManagedAttemptFixtureWithUsageModes(t, limits, []inference.WorkloadMode{inference.WorkloadInteractive})
+}
+
+func newManagedAttemptFixtureWithUsageModes(t *testing.T, limits inference.BudgetLimitsContract, usageModes []inference.WorkloadMode) managedAttemptFixture {
 	t.Helper()
 	ctx := context.Background()
 	module := newEncryptedCredentialModule(t, t.TempDir(), newCredentialEncryptionService(t))
@@ -79,7 +83,7 @@ func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContrac
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, err := module.CreateInferenceBudgetPolicyVersion(ctx, CreateInferenceBudgetPolicyVersionInput{PolicyID: budgetRoot.ID, Scope: scope, Operations: []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, Limits: limits, ExpectedETag: budgetRoot.ETag, IdempotencyKey: "attempt-budget-v1"})
+	budget, err := module.CreateInferenceBudgetPolicyVersion(ctx, CreateInferenceBudgetPolicyVersionInput{PolicyID: budgetRoot.ID, Scope: scope, Operations: []string{string(inference.OperationChat)}, UsageModes: append([]inference.WorkloadMode(nil), usageModes...), Limits: limits, ExpectedETag: budgetRoot.ETag, IdempotencyKey: "attempt-budget-v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,16 +91,16 @@ func newManagedAttemptFixture(t *testing.T, limits inference.BudgetLimitsContrac
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := module.CreateInferenceProfileVersion(ctx, CreateInferenceProfileVersionInput{ProfileID: profileRoot.ID, Scope: scope, Operation: string(inference.OperationChat), UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, ModelVersionID: model.ID, Preprocessing: model.Model.Preprocessing, Output: model.Model.Output, RoutePolicy: inference.RoutePolicyContract{MaximumAttempts: 2, OrderedTargets: []inference.RouteTarget{{EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, CapabilityVersionID: capability.ID, CredentialID: credential.ID, Priority: 1, FailoverEligible: true}}}, BudgetPolicyVersionID: budget.ID, ExpectedETag: profileRoot.ETag, IdempotencyKey: "attempt-profile-v1"})
+	profile, err := module.CreateInferenceProfileVersion(ctx, CreateInferenceProfileVersionInput{ProfileID: profileRoot.ID, Scope: scope, Operation: string(inference.OperationChat), UsageModes: append([]inference.WorkloadMode(nil), usageModes...), ModelVersionID: model.ID, Preprocessing: model.Model.Preprocessing, Output: model.Model.Output, RoutePolicy: inference.RoutePolicyContract{MaximumAttempts: 2, OrderedTargets: []inference.RouteTarget{{EndpointVersionID: endpoint.ID, ModelVersionID: model.ID, CapabilityVersionID: capability.ID, CredentialID: credential.ID, Priority: 1, FailoverEligible: true}}}, BudgetPolicyVersionID: budget.ID, ExpectedETag: profileRoot.ETag, IdempotencyKey: "attempt-profile-v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	actorID := uuid.NewString()
-	grant, err := module.CreateInferenceCredentialGrant(ctx, CreateInferenceCredentialGrantInput{ResourceScope: scope, CredentialID: credential.ID, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: actorID}, Operations: []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, ActorPrincipalIDs: []string{actorID}, IdempotencyKey: "attempt-grant"})
+	grant, err := module.CreateInferenceCredentialGrant(ctx, CreateInferenceCredentialGrantInput{ResourceScope: scope, CredentialID: credential.ID, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: actorID}, Operations: []string{string(inference.OperationChat)}, UsageModes: append([]inference.WorkloadMode(nil), usageModes...), ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, ActorPrincipalIDs: []string{actorID}, IdempotencyKey: "attempt-grant"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := module.CreateInferenceAuthorizationPolicy(ctx, CreateInferenceAuthorizationPolicyInput{ResourceScope: scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: actorID}, Operations: []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive}, ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, Action: inference.InferencePolicyRestrict, MaximumInputTokens: 100, MaximumOutputTokens: 50, IdempotencyKey: "attempt-policy"})
+	policy, err := module.CreateInferenceAuthorizationPolicy(ctx, CreateInferenceAuthorizationPolicyInput{ResourceScope: scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: scope, PrincipalID: actorID}, Operations: []string{string(inference.OperationChat)}, UsageModes: append([]inference.WorkloadMode(nil), usageModes...), ProfileVersionIDs: []string{profile.ID}, CapabilityVersionIDs: []string{capability.ID}, Action: inference.InferencePolicyRestrict, MaximumInputTokens: 100, MaximumOutputTokens: 50, IdempotencyKey: "attempt-policy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +171,54 @@ func defaultManagedAttemptLimits() inference.BudgetLimitsContract {
 
 func managedAttemptInput(f managedAttemptFixture, attemptID, requestID string, providerMillis int64) AdmitInferenceAttemptInput {
 	return AdmitInferenceAttemptInput{AttemptID: attemptID, RequestID: requestID, ResourceScope: f.scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: f.scope, PrincipalID: f.actorID, RunID: uuid.NewString()}, ActorPrincipalID: f.actorID, Operation: string(inference.OperationChat), UsageMode: inference.WorkloadInteractive, ProfileVersionID: f.profile.ID, BatchItems: 1, ReservedInputTokens: 20, ReservedOutputTokens: 10, ReservedProviderMillis: providerMillis}
+}
+
+func TestManagedInferenceAttemptAllowsBuiltInAutomationActorWithExplicitDelegation(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
+	onBehalfOf := uuid.NewString()
+	grant, err := fixture.module.CreateInferenceCredentialGrant(ctx, CreateInferenceCredentialGrantInput{
+		ResourceScope: fixture.scope, CredentialID: fixture.credential.ID,
+		WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: fixture.scope, PrincipalID: builtInAutomationPrincipalID},
+		Operations:    []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive},
+		ProfileVersionIDs: []string{fixture.profile.ID}, CapabilityVersionIDs: append([]string(nil), fixture.grant.CapabilityVersionIDs...),
+		ActorPrincipalIDs: []string{builtInAutomationPrincipalID}, OnBehalfOfPrincipalIDs: []string{onBehalfOf}, IdempotencyKey: "automation-managed-grant",
+	})
+	if err != nil {
+		t.Fatalf("create automation credential grant: %v", err)
+	}
+	policy, err := fixture.module.CreateInferenceAuthorizationPolicy(ctx, CreateInferenceAuthorizationPolicyInput{
+		ResourceScope: fixture.scope, WorkloadScope: inference.InferenceWorkloadScope{ResourceScope: fixture.scope, PrincipalID: builtInAutomationPrincipalID},
+		Operations: []string{string(inference.OperationChat)}, UsageModes: []inference.WorkloadMode{inference.WorkloadInteractive},
+		ProfileVersionIDs: []string{fixture.profile.ID}, CapabilityVersionIDs: append([]string(nil), fixture.grant.CapabilityVersionIDs...),
+		Action: inference.InferencePolicyAllow, IdempotencyKey: "automation-managed-policy",
+	})
+	if err != nil {
+		t.Fatalf("create automation authorization policy: %v", err)
+	}
+	input := managedAttemptInput(fixture, uuid.NewString(), uuid.NewString(), 2000)
+	input.ActorPrincipalID = builtInAutomationPrincipalID
+	input.OnBehalfOfPrincipalID = onBehalfOf
+	input.WorkloadScope.PrincipalID = builtInAutomationPrincipalID
+	attempt, duplicate, err := fixture.module.AdmitInferenceAttempt(ctx, input)
+	if err != nil || duplicate || attempt.State != inference.InferenceAttemptBudgetReserved || attempt.CredentialGrantID != grant.ID || attempt.AuthorizationPolicyID != policy.ID || attempt.ActorPrincipalID != builtInAutomationPrincipalID || attempt.OnBehalfOfPrincipalID != onBehalfOf {
+		t.Fatalf("automation inference attempt=%+v duplicate=%v err=%v", attempt, duplicate, err)
+	}
+	snapshot, err := (AuthorizationRaftStateMachine{Module: fixture.module}).Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := newEncryptedCredentialModule(t, t.TempDir(), newCredentialEncryptionService(t))
+	if err := (AuthorizationRaftStateMachine{Module: restored}).RestoreSnapshot(snapshot); err != nil {
+		t.Fatalf("restore automation attempt snapshot: %v", err)
+	}
+	got, err := restored.GetInferenceAttempt(ctx, fixture.scope, attempt.ID)
+	if err != nil || got.ActorPrincipalID != builtInAutomationPrincipalID || got.OnBehalfOfPrincipalID != onBehalfOf {
+		t.Fatalf("restored automation attempt=%+v err=%v", got, err)
+	}
+	if err := validateInferenceActorPrincipalID("not-a-principal"); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("arbitrary service actor should remain invalid, got %v", err)
+	}
 }
 
 func TestAuthoritativeInferenceAttemptAdmissionStartCompletionReplayAndSnapshot(t *testing.T) {
