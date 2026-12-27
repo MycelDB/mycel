@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -64,6 +65,50 @@ func TestManagedAutomationInferenceAttemptFencesProviderStartThroughRaft(t *test
 	ledger, err := manager.GetProcedureInferenceLedger(ctx, scope.SpaceID)
 	if err != nil || len(ledger.Attempts) != 1 || ledger.Attempts[0].State != automation.InferenceAttemptStateSucceeded || ledger.Attempts[0].StartedAt.IsZero() {
 		t.Fatalf("managed automation inference ledger = %+v, err=%v", ledger, err)
+	}
+}
+
+func TestManagedInferenceAttemptPersistenceFailureIsSeparateFromAuthorizationFence(t *testing.T) {
+	ctx := context.Background()
+	inferenceModule, _, scope, domainID, _, _, procedureID := newManagedAutomationInferenceFixture(t, ctx)
+	inferenceModule.WithAuthorizationRevisionSource(managedAutomationRevisionSource{})
+	manager := NewManager(storage.NewFileStore(t.TempDir())).WithInferenceInvoker(inferenceModule)
+	if err := manager.ApplySpaceAuthorizationRevision(ctx, scope.SpaceID, 22); err != nil {
+		t.Fatalf("seed committed space authorization revision: %v", err)
+	}
+	groups := startManagedAutomationRaftForTest(t, ctx, inferenceModule, manager)
+	partition, ok := groups.Group(consensus.PartitionGroupID(0))
+	if !ok || partition == nil {
+		t.Fatal("automation partition group is missing")
+	}
+	system, ok := groups.Group(consensus.SystemGroupID)
+	if !ok || system == nil || system.Leader() != 1 {
+		t.Fatalf("system group is not healthy before fault injection: available=%t", ok)
+	}
+
+	// Stop only the automation partition group. The global authorization
+	// assertion remains available, so the subsequent failure must be attempt
+	// persistence rather than the system-group authorization fence.
+	partition.Stop()
+	attempt := automation.ProcedureInferenceAttempt{
+		ID: uuid.NewString(), SpaceID: scope.SpaceID, DomainID: domainID, ProcedureID: procedureID, ProcedureVersion: 1,
+		BindingID: "managed-binding", BindingVersion: 1, InvocationID: uuid.NewString(), RunID: uuid.NewString(), RunAttemptNumber: 1,
+		AuthorizationRevision: 1, GlobalAuthorizationRevision: 11, SpaceAuthorizationRevision: 22, ConfigurationRevision: 1,
+		State: automation.InferenceAttemptStateAuthorized,
+	}
+	_, err := manager.startProcedureInferenceAttempt(ctx, attempt)
+	if err == nil {
+		t.Fatal("attempt start succeeded after its partition group stopped")
+	}
+	var failure interface{ ProcedureInferenceAttemptStartFailureReason() string }
+	if !errors.As(err, &failure) || failure.ProcedureInferenceAttemptStartFailureReason() != "attempt_persistence_failed" {
+		t.Fatalf("attempt start failure=%v, want attempt_persistence_failed", err)
+	}
+	if category := publicationFailureCategory(err); category != "procedure_inference_attempt_persistence_failed" {
+		t.Fatalf("attempt start failure category=%q, want persistence-specific category", category)
+	}
+	if system.ApplyFailure() != nil || system.Leader() != 1 {
+		t.Fatalf("system group was affected by partition fault: leader=%d failure=%v", system.Leader(), system.ApplyFailure())
 	}
 }
 
