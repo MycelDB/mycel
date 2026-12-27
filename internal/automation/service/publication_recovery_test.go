@@ -418,6 +418,34 @@ func TestGlobalAuthorizationAssertionErrorsPreserveInfrastructureCategories(t *t
 	}
 }
 
+type testAuthorizationFenceFailure struct {
+	reason string
+}
+
+func (e testAuthorizationFenceFailure) Error() string { return "authorization fence failed" }
+
+func (e testAuthorizationFenceFailure) AuthorizationFenceFailureReason() string { return e.reason }
+
+func TestAuthorizationFenceFailureCategoriesAreClosed(t *testing.T) {
+	cases := []struct {
+		reason   string
+		expected string
+	}{
+		{"system_group_missing", "authorization_fence_system_group_missing"},
+		{"system_group_no_leader", "authorization_fence_system_group_no_leader"},
+		{"system_group_apply_failed", "authorization_fence_system_group_apply_failed"},
+		{"system_group_leader_lost", "authorization_fence_system_group_leader_lost"},
+		{"system_group_proposal_failed", "authorization_fence_system_group_proposal_failed"},
+		{"unrecognized", "authorization_fence_other"},
+	}
+	for _, tc := range cases {
+		err := errors.Join(errors.New("wrapped"), testAuthorizationFenceFailure{reason: tc.reason})
+		if actual := publicationFailureCategory(err); actual != tc.expected {
+			t.Fatalf("reason=%q category=%q, want %q", tc.reason, actual, tc.expected)
+		}
+	}
+}
+
 func TestPublicationFailureCategoriesAreClosed(t *testing.T) {
 	cases := []struct {
 		err      error

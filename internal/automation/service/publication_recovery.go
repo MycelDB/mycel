@@ -126,6 +126,15 @@ func publicationLogResult(err error) string {
 }
 
 func publicationFailureCategory(err error) string {
+	var fenceFailure interface{ AuthorizationFenceFailureReason() string }
+	if errors.As(err, &fenceFailure) {
+		switch fenceFailure.AuthorizationFenceFailureReason() {
+		case "system_group_missing", "system_group_no_leader", "system_group_apply_failed", "system_group_leader_lost", "system_group_proposal_failed":
+			return "authorization_fence_" + fenceFailure.AuthorizationFenceFailureReason()
+		default:
+			return "authorization_fence_other"
+		}
+	}
 	switch {
 	case err == nil:
 		return "none"
