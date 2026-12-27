@@ -19,36 +19,6 @@ type globalAuthorizationAssertion struct {
 	ExpectedRevision uint64 `json:"expected_revision"`
 }
 
-type globalAuthorizationFenceError struct {
-	reason string
-	code   codes.Code
-	cause  error
-}
-
-func (e globalAuthorizationFenceError) Error() string {
-	return "global inference authorization fence failed: " + e.reason
-}
-
-func (e globalAuthorizationFenceError) Unwrap() error {
-	return e.cause
-}
-
-func (e globalAuthorizationFenceError) GRPCStatus() *status.Status {
-	return status.New(e.code, e.Error())
-}
-
-func (e globalAuthorizationFenceError) AuthorizationFenceFailureReason() string {
-	return e.reason
-}
-
-func newGlobalAuthorizationFenceError(reason string, cause error) error {
-	code := status.Code(cause)
-	if code == codes.OK {
-		code = codes.Unavailable
-	}
-	return globalAuthorizationFenceError{reason: reason, code: code, cause: cause}
-}
-
 type inferenceSystemSnapshot struct {
 	Version              uint32                `json:"version"`
 	BudgetScopeHighWater uint64                `json:"budget_scope_high_water"`
@@ -287,25 +257,12 @@ func (m *Module) AssertGlobalAuthorizationRevision(ctx context.Context, expected
 		return err
 	}
 	group, ok := groups.Group(consensus.SystemGroupID)
-	if !ok || group == nil {
-		return newGlobalAuthorizationFenceError("system_group_missing", status.Error(codes.Unavailable, "inference authorization system group is missing"))
-	}
-	if group.Leader() == 0 {
-		return newGlobalAuthorizationFenceError("system_group_no_leader", status.Error(codes.Unavailable, "inference authorization system group has no leader"))
+	if !ok || group == nil || group.Leader() == 0 {
+		return status.Error(codes.Unavailable, "inference authorization system group is unavailable")
 	}
 	cmd := consensus.NewCommand(consensus.CommandScopeSystem, recordTypeInferenceGlobalAuthorizationAssert, payload, "inference-auth-assert-"+uuid.NewString())
 	if _, err := group.Propose(ctx, cmd); err != nil {
-		if status.Code(err) == codes.FailedPrecondition {
-			return err
-		}
-		switch {
-		case group.ApplyFailure() != nil:
-			return newGlobalAuthorizationFenceError("system_group_apply_failed", err)
-		case group.Leader() == 0:
-			return newGlobalAuthorizationFenceError("system_group_leader_lost", err)
-		default:
-			return newGlobalAuthorizationFenceError("system_group_proposal_failed", err)
-		}
+		return err
 	}
 	return nil
 }

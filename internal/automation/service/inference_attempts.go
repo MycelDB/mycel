@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	automation "github.com/myceldb/mycel/internal/automation/model"
 	"github.com/myceldb/mycel/internal/automation/storage"
-	"github.com/myceldb/mycel/internal/clustering/consensus"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
@@ -87,59 +86,20 @@ func procedureInferenceChangeEventID(attemptID string, recordVersion uint64) str
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(key)).String()
 }
 
-type procedureInferenceAttemptPersistenceError struct {
-	reason string
-	cause  error
-}
-
-func (e *procedureInferenceAttemptPersistenceError) Error() string {
-	return "procedure inference attempt persistence failed: " + e.reason
-}
-
-func (e *procedureInferenceAttemptPersistenceError) Unwrap() error {
-	return e.cause
-}
-
-func (e *procedureInferenceAttemptPersistenceError) ProcedureInferenceAttemptPersistenceFailureReason() string {
-	return e.reason
-}
-
 func (m *AutomationManager) putProcedureInferenceAttemptRuntime(ctx context.Context, attempt automation.ProcedureInferenceAttempt) error {
 	attempt = automation.NormalizeProcedureInferenceAttempt(attempt)
-	var partitionGroup *consensus.Group
 	if m.raftGroups != nil {
-		leader, local, group, _, err := m.executionRoute(attempt.SpaceID)
-		if err != nil {
-			return &procedureInferenceAttemptPersistenceError{reason: "partition_route_unavailable", cause: err}
+		if err := m.requireLocalExecutionLeader(ctx, attempt.SpaceID); err != nil {
+			return err
 		}
-		if leader != local {
-			return &procedureInferenceAttemptPersistenceError{reason: "partition_route_unavailable", cause: m.requireLocalExecutionLeader(ctx, attempt.SpaceID)}
-		}
-		if err := ctx.Err(); err != nil {
-			return &procedureInferenceAttemptPersistenceError{reason: "partition_route_unavailable", cause: err}
-		}
-		partitionGroup = group
 	}
-	err := mapStoreError(m.commitAutomationMutation(ctx, automationMutationRecord{
+	return mapStoreError(m.commitAutomationMutation(ctx, automationMutationRecord{
 		Kind:     "procedure_inference_attempt.transition",
 		DomainID: attempt.DomainID,
 		SpaceID:  attempt.SpaceID,
 		ID:       attempt.ID,
 		Payload:  rawAutomation(attempt),
 	}))
-	if err == nil || partitionGroup == nil {
-		return err
-	}
-	reason := "partition_proposal_failed"
-	switch {
-	case partitionGroup.ApplyFailure() != nil:
-		reason = "partition_apply_failed"
-	case partitionGroup.Leader() == 0:
-		reason = "partition_leader_lost"
-	case partitionGroup.Leader() != m.raftGroups.NodeID():
-		reason = "partition_leader_changed"
-	}
-	return &procedureInferenceAttemptPersistenceError{reason: reason, cause: err}
 }
 
 func (m *AutomationManager) applyProcedureInferenceAttemptTransition(ctx context.Context, incoming automation.ProcedureInferenceAttempt, committedAt time.Time) error {
@@ -553,23 +513,6 @@ func (m *AutomationManager) refreshProcedureInferenceAuthorization(ctx context.C
 	return refreshed, nil
 }
 
-type procedureInferenceAttemptStartError struct {
-	reason string
-	cause  error
-}
-
-func (e procedureInferenceAttemptStartError) Error() string {
-	return "procedure inference attempt start failed: " + e.reason
-}
-
-func (e procedureInferenceAttemptStartError) Unwrap() error {
-	return e.cause
-}
-
-func (e procedureInferenceAttemptStartError) ProcedureInferenceAttemptStartFailureReason() string {
-	return e.reason
-}
-
 func (m *AutomationManager) startProcedureInferenceAttempt(ctx context.Context, attempt automation.ProcedureInferenceAttempt) (automation.ProcedureInferenceAttempt, error) {
 	if attempt.State != automation.InferenceAttemptStateAuthorized {
 		return attempt, fmt.Errorf("cannot start procedure inference attempt in state %q", attempt.State)
@@ -591,12 +534,7 @@ func (m *AutomationManager) startProcedureInferenceAttempt(ctx context.Context, 
 	started.State = automation.InferenceAttemptStateStarted
 	started.StartedAt = m.now().UTC()
 	if err := m.putProcedureInferenceAttemptRuntime(ctx, started); err != nil {
-		reason := "attempt_persistence_failed"
-		var persistenceFailure interface{ ProcedureInferenceAttemptPersistenceFailureReason() string }
-		if errors.As(err, &persistenceFailure) {
-			reason = persistenceFailure.ProcedureInferenceAttemptPersistenceFailureReason()
-		}
-		return attempt, procedureInferenceAttemptStartError{reason: reason, cause: err}
+		return attempt, err
 	}
 	if m.raftGroups != nil {
 		revisions := m.inference.(inferenceAuthorizationRevisionReader)

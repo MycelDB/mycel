@@ -418,45 +418,6 @@ func TestGlobalAuthorizationAssertionErrorsPreserveInfrastructureCategories(t *t
 	}
 }
 
-type testAuthorizationFenceFailure struct {
-	reason string
-}
-
-func (e testAuthorizationFenceFailure) Error() string { return "authorization fence failed" }
-
-func (e testAuthorizationFenceFailure) AuthorizationFenceFailureReason() string { return e.reason }
-
-func TestProcedureInferenceAttemptPersistenceFailureCategoryIsSafe(t *testing.T) {
-	cause := status.Error(codes.Unavailable, "unsafe detail")
-	err := procedureInferenceAttemptStartError{reason: "attempt_persistence_failed", cause: cause}
-	if !errors.Is(err, cause) || status.Code(err) != codes.Unavailable {
-		t.Fatalf("wrapped attempt persistence error=%v code=%v, want preserved cause and UNAVAILABLE", err, status.Code(err))
-	}
-	if category := publicationFailureCategory(err); category != "procedure_inference_attempt_persistence_failed" {
-		t.Fatalf("category=%q, want procedure_inference_attempt_persistence_failed", category)
-	}
-}
-
-func TestAuthorizationFenceFailureCategoriesAreClosed(t *testing.T) {
-	cases := []struct {
-		reason   string
-		expected string
-	}{
-		{"system_group_missing", "authorization_fence_system_group_missing"},
-		{"system_group_no_leader", "authorization_fence_system_group_no_leader"},
-		{"system_group_apply_failed", "authorization_fence_system_group_apply_failed"},
-		{"system_group_leader_lost", "authorization_fence_system_group_leader_lost"},
-		{"system_group_proposal_failed", "authorization_fence_system_group_proposal_failed"},
-		{"unrecognized", "authorization_fence_other"},
-	}
-	for _, tc := range cases {
-		err := errors.Join(errors.New("wrapped"), testAuthorizationFenceFailure{reason: tc.reason})
-		if actual := publicationFailureCategory(err); actual != tc.expected {
-			t.Fatalf("reason=%q category=%q, want %q", tc.reason, actual, tc.expected)
-		}
-	}
-}
-
 func TestPublicationFailureCategoriesAreClosed(t *testing.T) {
 	cases := []struct {
 		err      error

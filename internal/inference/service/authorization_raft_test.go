@@ -330,7 +330,7 @@ func TestAuthorizationRaftAssertionRoutesFromFollowerToLeader(t *testing.T) {
 	}
 }
 
-func TestGlobalAuthorizationFenceUnavailableHasSafeReason(t *testing.T) {
+func TestGlobalAuthorizationFenceUnavailableHasUnavailableStatus(t *testing.T) {
 	ctx := context.Background()
 	module := NewModule()
 	if result := module.Init(ctx, runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))); !result.OK {
@@ -352,11 +352,6 @@ func TestGlobalAuthorizationFenceUnavailableHasSafeReason(t *testing.T) {
 	module.EnableExperimentalAuthorizationRaft(groups)
 	if err := module.AssertGlobalAuthorizationRevision(ctx, 1); status.Code(err) != codes.Unavailable {
 		t.Fatalf("no-leader assertion error=%v code=%v, want UNAVAILABLE", err, status.Code(err))
-	} else {
-		fenceFailure, ok := err.(interface{ AuthorizationFenceFailureReason() string })
-		if !ok || fenceFailure.AuthorizationFenceFailureReason() != "system_group_no_leader" {
-			t.Fatalf("no-leader failure reason=%v, want system_group_no_leader", err)
-		}
 	}
 }
 

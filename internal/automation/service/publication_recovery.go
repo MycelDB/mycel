@@ -126,26 +126,6 @@ func publicationLogResult(err error) string {
 }
 
 func publicationFailureCategory(err error) string {
-	var startFailure interface{ ProcedureInferenceAttemptStartFailureReason() string }
-	if errors.As(err, &startFailure) {
-		switch startFailure.ProcedureInferenceAttemptStartFailureReason() {
-		case "attempt_persistence_failed":
-			return "procedure_inference_attempt_persistence_failed"
-		case "partition_route_unavailable", "partition_leader_lost", "partition_leader_changed", "partition_apply_failed", "partition_proposal_failed":
-			return "procedure_inference_" + startFailure.ProcedureInferenceAttemptStartFailureReason()
-		default:
-			return "procedure_inference_attempt_start_failed"
-		}
-	}
-	var fenceFailure interface{ AuthorizationFenceFailureReason() string }
-	if errors.As(err, &fenceFailure) {
-		switch fenceFailure.AuthorizationFenceFailureReason() {
-		case "system_group_missing", "system_group_no_leader", "system_group_apply_failed", "system_group_leader_lost", "system_group_proposal_failed":
-			return "authorization_fence_" + fenceFailure.AuthorizationFenceFailureReason()
-		default:
-			return "authorization_fence_other"
-		}
-	}
 	switch {
 	case err == nil:
 		return "none"
