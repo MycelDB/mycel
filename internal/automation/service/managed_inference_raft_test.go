@@ -11,6 +11,7 @@ import (
 	automation "github.com/myceldb/mycel/internal/automation/model"
 	"github.com/myceldb/mycel/internal/automation/storage"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	consensustest "github.com/myceldb/mycel/internal/clustering/consensus/testutil"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	inferenceconnectors "github.com/myceldb/mycel/internal/inference/connectors"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
@@ -372,43 +373,24 @@ func startManagedAutomationRaftForTest(t *testing.T, ctx context.Context, infere
 	}
 	inferenceModule.EnableExperimentalAuthorizationRaft(groups)
 	manager.EnableExperimentalRaft(groups, 1)
-	stopTicks := make(chan struct{})
-	ticksStopped := make(chan struct{})
-	go func() {
-		defer close(ticksStopped)
-		ticker := time.NewTicker(5 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopTicks:
-				return
-			case <-ticker.C:
-				groups.Tick()
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stopTicks)
-		<-ticksStopped
-		groups.Stop()
-	})
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	t.Cleanup(func() { groups.Stop() })
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var systemLeader, partitionLeader consensus.NodeID
+	err = consensustest.TickUntil(waitCtx, groups, 5*time.Millisecond, func() bool {
 		system, systemOK := groups.Group(consensus.SystemGroupID)
 		partition, partitionOK := groups.Group(consensus.PartitionGroupID(0))
-		var systemLeader, partitionLeader consensus.NodeID
+		systemLeader, partitionLeader = 0, 0
 		if systemOK {
 			systemLeader = system.Leader()
 		}
 		if partitionOK {
 			partitionLeader = partition.Leader()
 		}
-		if systemLeader == 1 && partitionLeader == 1 {
-			return groups
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("managed automation leaders unavailable: system=%d partition=%d", systemLeader, partitionLeader)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return systemLeader == 1 && partitionLeader == 1
+	})
+	if err != nil {
+		t.Fatalf("managed automation leaders unavailable: system=%d partition=%d: %v", systemLeader, partitionLeader, err)
 	}
+	return groups
 }

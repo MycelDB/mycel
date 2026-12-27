@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	consensustest "github.com/myceldb/mycel/internal/clustering/consensus/testutil"
 	"github.com/myceldb/mycel/internal/inference/connectors"
 	inference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
@@ -321,36 +322,14 @@ func enableManagedInferenceRaftForTest(t *testing.T, module *Module) {
 		t.Fatalf("start inference authorization Raft: %v", err)
 	}
 	module.EnableExperimentalAuthorizationRaft(groups)
-	stopTicks := make(chan struct{})
-	ticksStopped := make(chan struct{})
-	go func() {
-		defer close(ticksStopped)
-		ticker := time.NewTicker(5 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopTicks:
-				return
-			case <-ticker.C:
-				groups.Tick()
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stopTicks)
-		<-ticksStopped
-		groups.Stop()
-	})
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	t.Cleanup(func() { groups.Stop() })
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := consensustest.TickUntil(waitCtx, groups, 5*time.Millisecond, func() bool {
 		group, ok := groups.Group(consensus.SystemGroupID)
-		if ok && group.Leader() != 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("inference authorization system group did not elect a leader")
-		}
-		time.Sleep(5 * time.Millisecond)
+		return ok && group.Leader() != 0
+	}); err != nil {
+		t.Fatalf("inference authorization system group did not elect a leader: %v", err)
 	}
 }
 
