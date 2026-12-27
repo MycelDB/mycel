@@ -162,6 +162,12 @@ type CompactHistoryInput struct {
 	MaxRetainedCompletedWork int
 }
 
+// HistoryCompactionPlanner reports whether compacting the current durable
+// maintenance state would change it. Implementations must not mutate state.
+type HistoryCompactionPlanner interface {
+	WouldCompactHistoryChange(context.Context, CompactHistoryInput) (bool, error)
+}
+
 type WorkResult struct {
 	CompletedAt time.Time `json:"completed_at,omitempty"`
 	Generation  int       `json:"generation,omitempty"`

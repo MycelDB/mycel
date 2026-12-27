@@ -178,6 +178,15 @@ func (w *walMaintenanceManager) ListDirtyWorkItems(ctx context.Context) ([]domai
 	return w.inner.ListDirtyWorkItems(ctx)
 }
 func (w *walMaintenanceManager) CompactHistory(ctx context.Context, in storesemantic.CompactHistoryInput) error {
+	if planner, ok := w.inner.(storesemantic.HistoryCompactionPlanner); ok {
+		changed, err := planner.WouldCompactHistoryChange(ctx, in)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+	}
 	payload, err := json.Marshal(in)
 	if err != nil {
 		return err
