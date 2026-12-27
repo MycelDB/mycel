@@ -68,6 +68,133 @@ func TestManagedAutomationInferenceAttemptFencesProviderStartThroughRaft(t *test
 	}
 }
 
+func TestManagedInferenceAttemptStartSeparatesSystemFenceFromRemotePartitionLeader(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	peers := []consensus.NodeID{1, 2, 3}
+	routers := map[consensus.NodeID]*consensus.LocalMessageRouter{}
+	for _, id := range peers {
+		routers[id] = consensus.NewLocalMessageRouter()
+	}
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(id consensus.NodeID) (consensus.MessageSender, bool) {
+		router, ok := routers[id]
+		return router, ok
+	})}
+	type raftNode struct {
+		inference *inferencestorage.Module
+		manager   *AutomationManager
+		groups    *consensus.MultiGroup
+	}
+	nodes := map[consensus.NodeID]*raftNode{}
+	for _, id := range peers {
+		inferenceModule := inferencestorage.NewModule()
+		if result := inferenceModule.Init(ctx, runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))); !result.OK {
+			t.Fatalf("init inference module %d: %#v", id, result)
+		}
+		inferenceModule.WithAuthorizationRevisionSource(managedAutomationRevisionSource{})
+		manager := NewManager(storage.NewFileStore(t.TempDir())).WithInferenceInvoker(inferenceModule)
+		authorization := inferencestorage.AuthorizationRaftStateMachine{Module: inferenceModule}
+		system := consensus.NewSystemStateMachine()
+		systemMachine := consensus.StateMachineFunc(func(applyCtx context.Context, apply consensus.ApplyContext, command consensus.RaftCommand) error {
+			if authorization.SupportsRaftCommandRecord(command.Scope, command.RecordType) {
+				return authorization.ApplyCommand(applyCtx, apply, command)
+			}
+			return system.ApplyCommand(applyCtx, apply, command)
+		})
+		groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
+			NodeID: id, PeerNodeIDs: peers, PartitionCount: 1, Transport: transport,
+			StateMachines: consensus.StateMachineFactoryFunc{
+				System: func() consensus.StateMachine { return systemMachine },
+				Partition: func(partitionID uint32) consensus.StateMachine {
+					return RaftStateMachine{Manager: manager, PartitionID: partitionID, PartitionCount: 1}
+				},
+			},
+			ElectionTick: 20, HeartbeatTick: 1,
+		})
+		if err != nil {
+			for _, started := range nodes {
+				started.groups.Stop()
+			}
+			t.Fatalf("start managed automation Raft node %d: %v", id, err)
+		}
+		inferenceModule.EnableExperimentalAuthorizationRaft(groups)
+		manager.EnableExperimentalRaft(groups, 1)
+		nodes[id] = &raftNode{inference: inferenceModule, manager: manager, groups: groups}
+		for _, group := range groups.Groups() {
+			for _, router := range routers {
+				router.Register(group)
+			}
+		}
+	}
+	stopTicks := make(chan struct{})
+	ticksStopped := make(chan struct{})
+	go func() {
+		defer close(ticksStopped)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicks:
+				return
+			case <-ticker.C:
+				for _, node := range nodes {
+					node.groups.Tick()
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopTicks)
+		<-ticksStopped
+		for _, node := range nodes {
+			node.groups.Stop()
+		}
+	}()
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, node := range nodes {
+			for _, groupID := range []consensus.GroupID{consensus.SystemGroupID, consensus.PartitionGroupID(0)} {
+				group, ok := node.groups.Group(groupID)
+				if !ok || group == nil || group.Leader() == 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("multi-node system and partition leaders were not elected: %v", err)
+	}
+	var caller consensus.NodeID
+	var partitionLeader consensus.NodeID
+	for _, id := range peers {
+		group, _ := nodes[id].groups.Group(consensus.PartitionGroupID(0))
+		partitionLeader = group.Leader()
+		if id != partitionLeader {
+			caller = id
+			break
+		}
+	}
+	if caller == 0 {
+		t.Fatalf("no partition follower found for leader %d", partitionLeader)
+	}
+	attempt := automation.ProcedureInferenceAttempt{
+		ID: uuid.NewString(), SpaceID: uuid.NewString(), DomainID: graph.DomainID(uuid.New()), ProcedureID: uuid.NewString(), ProcedureVersion: 1,
+		BindingID: uuid.NewString(), BindingVersion: 1, InvocationID: uuid.NewString(), RunID: uuid.NewString(), RunAttemptNumber: 1,
+		AuthorizationRevision: 1, GlobalAuthorizationRevision: 11, SpaceAuthorizationRevision: 22, ConfigurationRevision: 1,
+		State: automation.InferenceAttemptStateAuthorized,
+	}
+	_, err := nodes[caller].manager.startProcedureInferenceAttempt(ctx, attempt)
+	if err == nil {
+		t.Fatal("attempt start succeeded on a non-leader partition node")
+	}
+	var failure interface{ ProcedureInferenceAttemptStartFailureReason() string }
+	if !errors.As(err, &failure) || failure.ProcedureInferenceAttemptStartFailureReason() != "attempt_persistence_failed" {
+		t.Fatalf("attempt start error=%v, want persistence failure after the system authorization fence", err)
+	}
+	if category := publicationFailureCategory(err); category != "procedure_inference_attempt_persistence_failed" {
+		t.Fatalf("attempt start category=%q, want procedure_inference_attempt_persistence_failed", category)
+	}
+}
+
 func TestManagedInferenceAttemptPersistenceFailureIsSeparateFromAuthorizationFence(t *testing.T) {
 	ctx := context.Background()
 	inferenceModule, _, scope, domainID, _, _, procedureID := newManagedAutomationInferenceFixture(t, ctx)
