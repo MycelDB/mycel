@@ -68,6 +68,42 @@ func TestManagedAutomationInferenceAttemptFencesProviderStartThroughRaft(t *test
 	}
 }
 
+func TestManagedInferenceAttemptStartAcceptsInitialSpaceAuthorizationRevisionWithoutMirrorRow(t *testing.T) {
+	ctx := context.Background()
+	inferenceModule, _, scope, domainID, _, _, procedureID := newManagedAutomationInferenceFixture(t, ctx)
+	inferenceModule.WithAuthorizationRevisionSource(managedAutomationRevisionSource{})
+	manager := NewManager(storage.NewFileStore(t.TempDir())).WithInferenceInvoker(inferenceModule)
+
+	attempt := automation.ProcedureInferenceAttempt{
+		ID: uuid.NewString(), RecordVersion: 1, SpaceID: scope.SpaceID, DomainID: domainID, ProcedureID: procedureID, ProcedureVersion: 1,
+		BindingID: "managed-binding", BindingVersion: 1, InvocationID: uuid.NewString(), RunID: uuid.NewString(), RunAttemptNumber: 1, ProviderAttemptNumber: 1,
+		AuthorizationRevision: 1, GlobalAuthorizationRevision: 11, SpaceAuthorizationRevision: 1, ConfigurationRevision: 1,
+		State: automation.InferenceAttemptStateRequested, RequestedAt: time.Now().UTC(),
+	}
+	if err := manager.putProcedureInferenceAttemptRuntime(ctx, attempt); err != nil {
+		t.Fatalf("persist requested attempt: %v", err)
+	}
+	attempt.RecordVersion++
+	attempt.State = automation.InferenceAttemptStateAuthorized
+	attempt.AuthorizedAt = attempt.RequestedAt.Add(time.Second)
+	if err := manager.putProcedureInferenceAttemptRuntime(ctx, attempt); err != nil {
+		t.Fatalf("persist authorized attempt: %v", err)
+	}
+	startManagedAutomationRaftForTest(t, ctx, inferenceModule, manager)
+
+	started, err := manager.startProcedureInferenceAttempt(ctx, attempt)
+	if err != nil {
+		t.Fatalf("start attempt at initial space authorization revision: %v", err)
+	}
+	if started.State != automation.InferenceAttemptStateStarted || started.StartedAt.IsZero() {
+		t.Fatalf("started attempt = %+v; want durable Started state", started)
+	}
+	ledger, err := manager.GetProcedureInferenceLedger(ctx, scope.SpaceID)
+	if err != nil || len(ledger.Attempts) != 1 || ledger.Attempts[0].State != automation.InferenceAttemptStateStarted {
+		t.Fatalf("attempt ledger = %+v, err=%v; want one Started attempt", ledger, err)
+	}
+}
+
 func TestManagedInferenceAttemptStartSeparatesSystemFenceFromRemotePartitionLeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

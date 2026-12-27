@@ -27,6 +27,11 @@ func (m *AutomationManager) ApplySpaceAuthorizationRevision(ctx context.Context,
 
 func (m *AutomationManager) currentCommittedSpaceAuthorizationRevision(ctx context.Context, spaceID string) (uint64, error) {
 	revision, err := m.store.GetSpaceAuthorizationRevision(ctx, spaceID)
+	if errors.Is(err, storage.ErrNotFound) {
+		// Semantic authorization counters begin at revision 1 before their
+		// first committed increment; the automation mirror may have no row yet.
+		return 1, nil
+	}
 	if err != nil {
 		return 0, mapStoreError(err)
 	}
