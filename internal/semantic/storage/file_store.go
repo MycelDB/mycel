@@ -1994,73 +1994,40 @@ func (m *maintenanceManager) ListDirtyWorkItems(ctx context.Context) ([]domainse
 	return append([]domainsemantic.SemanticDirtyWorkItem(nil), m.dirtyQueue.Items...), nil
 }
 
+func (m *maintenanceManager) WouldCompactHistoryChange(ctx context.Context, in CompactHistoryInput) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	retainedEvents, retainedWork, err := compactMaintenanceHistory(m.dirtyEvents, m.dirtyQueue.Items, in)
+	if err != nil {
+		// Preserve the existing replicated rejection path for capacity failures;
+		// a preflight must never turn a deterministic Raft rejection into success.
+		return true, nil
+	}
+	// A multi-record work log still needs its checkpoint rewrite even when its
+	// materialized items are unchanged.
+	workLogNeedsCheckpoint := (m.workLogRecords == 0 && len(m.dirtyQueue.Items) > 0) || m.workLogRecords > 1
+	return !sameMaintenanceEvents(m.dirtyEvents, retainedEvents) || !sameMaintenanceWork(m.dirtyQueue.Items, retainedWork) || workLogNeedsCheckpoint, nil
+}
+
 func (m *maintenanceManager) CompactHistory(ctx context.Context, in CompactHistoryInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	maxEvents := in.MaxRetainedEvents
-	if maxEvents <= 0 || maxEvents > maxRetainedDirtyEvents {
-		maxEvents = maxRetainedDirtyEvents
-	}
-	maxCompleted := in.MaxRetainedCompletedWork
-	if maxCompleted < 0 {
-		maxCompleted = 0
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	frontierByDomain := map[graphmodel.DomainID]uint64{}
-	for _, consumer := range in.Consumers {
-		if consumer.DomainID == uuid.Nil {
-			continue
-		}
-		frontier, ok := frontierByDomain[consumer.DomainID]
-		if !ok || consumer.LastGraphRevision < frontier {
-			frontierByDomain[consumer.DomainID] = consumer.LastGraphRevision
-		}
+	retainedEvents, retainedWork, err := compactMaintenanceHistory(m.dirtyEvents, m.dirtyQueue.Items, in)
+	if err != nil {
+		return err
 	}
-	latestByDomain := map[graphmodel.DomainID]domainsemantic.GraphDirtyEventID{}
-	for _, event := range m.dirtyEvents {
-		for _, domainID := range event.DomainIDs {
-			latestByDomain[domainID] = event.ID
-		}
-	}
-	retainedEvents := make([]domainsemantic.GraphDirtyEvent, 0, min(len(m.dirtyEvents), maxEvents))
-	for _, event := range m.dirtyEvents {
-		processed := true
-		keepLatest := false
-		for _, domainID := range event.DomainIDs {
-			if latestByDomain[domainID] == event.ID {
-				keepLatest = true
-			}
-			if frontier, ok := frontierByDomain[domainID]; ok && event.GraphRevision > frontier {
-				processed = false
-			}
-		}
-		if !processed || keepLatest {
-			retainedEvents = append(retainedEvents, event)
-		}
-	}
-	if len(retainedEvents) > maxEvents {
-		return fmt.Errorf("semantic dirty-event retention capacity exhausted; analysis required")
-	}
-	completedToDrop := 0
-	for _, item := range m.dirtyQueue.Items {
-		if item.Status == domainsemantic.SemanticDirtyWorkStatusComplete {
-			completedToDrop++
-		}
-	}
-	if completedToDrop > maxCompleted {
-		completedToDrop -= maxCompleted
-	} else {
-		completedToDrop = 0
-	}
-	retainedWork := make([]domainsemantic.SemanticDirtyWorkItem, 0, len(m.dirtyQueue.Items)-completedToDrop)
-	for _, item := range m.dirtyQueue.Items {
-		if item.Status == domainsemantic.SemanticDirtyWorkStatusComplete && completedToDrop > 0 {
-			completedToDrop--
-			continue
-		}
-		retainedWork = append(retainedWork, item)
+	// Avoid rewriting unchanged state on every analyzer pass. A multi-record
+	// append-only work log remains a real compaction target even if its current
+	// materialized items are unchanged.
+	workLogNeedsCheckpoint := (m.workLogRecords == 0 && len(m.dirtyQueue.Items) > 0) || m.workLogRecords > 1
+	if sameMaintenanceEvents(m.dirtyEvents, retainedEvents) && sameMaintenanceWork(m.dirtyQueue.Items, retainedWork) && !workLogNeedsCheckpoint {
+		return nil
 	}
 	eventBytes := make([]byte, 0)
 	for _, event := range retainedEvents {
@@ -2085,6 +2052,96 @@ func (m *maintenanceManager) CompactHistory(ctx context.Context, in CompactHisto
 	m.rebuildDirtyEventIndexLocked()
 	m.rebuildWorkItemIndexLocked()
 	return nil
+}
+
+func compactMaintenanceHistory(events []domainsemantic.GraphDirtyEvent, workItems []domainsemantic.SemanticDirtyWorkItem, in CompactHistoryInput) ([]domainsemantic.GraphDirtyEvent, []domainsemantic.SemanticDirtyWorkItem, error) {
+	maxEvents := in.MaxRetainedEvents
+	if maxEvents <= 0 || maxEvents > maxRetainedDirtyEvents {
+		maxEvents = maxRetainedDirtyEvents
+	}
+	maxCompleted := in.MaxRetainedCompletedWork
+	if maxCompleted < 0 {
+		maxCompleted = 0
+	}
+	frontierByDomain := map[graphmodel.DomainID]uint64{}
+	for _, consumer := range in.Consumers {
+		if consumer.DomainID == uuid.Nil {
+			continue
+		}
+		frontier, ok := frontierByDomain[consumer.DomainID]
+		if !ok || consumer.LastGraphRevision < frontier {
+			frontierByDomain[consumer.DomainID] = consumer.LastGraphRevision
+		}
+	}
+	latestByDomain := map[graphmodel.DomainID]domainsemantic.GraphDirtyEventID{}
+	for _, event := range events {
+		for _, domainID := range event.DomainIDs {
+			latestByDomain[domainID] = event.ID
+		}
+	}
+	retainedEvents := make([]domainsemantic.GraphDirtyEvent, 0, min(len(events), maxEvents))
+	for _, event := range events {
+		processed := true
+		keepLatest := false
+		for _, domainID := range event.DomainIDs {
+			if latestByDomain[domainID] == event.ID {
+				keepLatest = true
+			}
+			if frontier, ok := frontierByDomain[domainID]; ok && event.GraphRevision > frontier {
+				processed = false
+			}
+		}
+		if !processed || keepLatest {
+			retainedEvents = append(retainedEvents, event)
+		}
+	}
+	if len(retainedEvents) > maxEvents {
+		return nil, nil, fmt.Errorf("semantic dirty-event retention capacity exhausted; analysis required")
+	}
+	completedToDrop := 0
+	for _, item := range workItems {
+		if item.Status == domainsemantic.SemanticDirtyWorkStatusComplete {
+			completedToDrop++
+		}
+	}
+	if completedToDrop > maxCompleted {
+		completedToDrop -= maxCompleted
+	} else {
+		completedToDrop = 0
+	}
+	retainedWork := make([]domainsemantic.SemanticDirtyWorkItem, 0, len(workItems)-completedToDrop)
+	for _, item := range workItems {
+		if item.Status == domainsemantic.SemanticDirtyWorkStatusComplete && completedToDrop > 0 {
+			completedToDrop--
+			continue
+		}
+		retainedWork = append(retainedWork, item)
+	}
+	return retainedEvents, retainedWork, nil
+}
+
+func sameMaintenanceEvents(left, right []domainsemantic.GraphDirtyEvent) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if !reflect.DeepEqual(left[index], right[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameMaintenanceWork(left, right []domainsemantic.SemanticDirtyWorkItem) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if !reflect.DeepEqual(left[index], right[index]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *maintenanceManager) ClaimReadyWork(ctx context.Context, in ClaimReadyWorkInput) ([]domainsemantic.SemanticDirtyWorkItem, error) {

@@ -15,7 +15,60 @@ import (
 	domainsemantic "github.com/myceldb/mycel/internal/semantic/model"
 	storesemantic "github.com/myceldb/mycel/internal/semantic/storage"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
+	"github.com/myceldb/mycel/internal/wal"
 )
+
+func TestWALMaintenanceCompactHistorySkipsNoopAndPersistsRealCompaction(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	spaceID := domainspace.SpaceID(uuid.New())
+	maintenanceDir := filepath.Join(root, "graphs", spaceID.String(), "semantic", "maintenance")
+	inner := storesemantic.NewMaintenanceManager()
+	if err := inner.Init(ctx, maintenanceDir, spaceID); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := wal.Open(ctx, wal.Options{Dir: filepath.Join(root, "wal"), SegmentBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	module := NewModule()
+	module.dataDir = root
+	module.wal = manager
+	module.maintenanceManagers = map[domainspace.SpaceID]storesemantic.MaintenanceManager{spaceID: inner}
+	maintenance := &walMaintenanceManager{inner: inner, module: module, spaceID: spaceID}
+	input := storesemantic.CompactHistoryInput{MaxRetainedEvents: 16, MaxRetainedCompletedWork: 8}
+	if err := maintenance.CompactHistory(ctx, input); err != nil {
+		t.Fatalf("no-op compaction error = %v", err)
+	}
+	if got := manager.LastCommittedLSN(); got != 0 {
+		t.Fatalf("no-op compaction wrote WAL LSN %d, want none", got)
+	}
+
+	domainID := graphmodel.DomainID(uuid.New())
+	for revision := uint64(1); revision <= 2; revision++ {
+		if _, err := inner.AppendGraphDirtyEvent(ctx, domainsemantic.GraphDirtyEvent{TxnID: uuid.New(), GraphRevision: revision, SpaceID: spaceID, DomainIDs: []graphmodel.DomainID{domainID}, CommittedAt: time.Now().UTC()}); err != nil {
+			t.Fatalf("append event at revision %d: %v", revision, err)
+		}
+	}
+	if err := maintenance.CompactHistory(ctx, input); err != nil {
+		t.Fatalf("real compaction error = %v", err)
+	}
+	if got := manager.LastCommittedLSN(); got == 0 {
+		t.Fatal("real compaction did not write a WAL record")
+	}
+	events, err := inner.ListGraphDirtyEvents(ctx)
+	if err != nil || len(events) != 1 || events[0].GraphRevision != 2 {
+		t.Fatalf("events after real compaction=%+v err=%v, want latest revision only", events, err)
+	}
+	lastLSN := manager.LastCommittedLSN()
+	if err := maintenance.CompactHistory(ctx, input); err != nil {
+		t.Fatalf("repeated no-op compaction error = %v", err)
+	}
+	if got := manager.LastCommittedLSN(); got != lastLSN {
+		t.Fatalf("repeated no-op compaction advanced WAL from %d to %d", lastLSN, got)
+	}
+}
 
 func TestReplicatedMaintenanceWorkMutationsAreDeterministic(t *testing.T) {
 	ctx := context.Background()

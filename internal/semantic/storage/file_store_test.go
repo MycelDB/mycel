@@ -1716,6 +1716,93 @@ func TestMaintenanceHistoryCompactionBoundsEventsWorkAndRestartState(t *testing.
 	}
 }
 
+func TestMaintenanceHistoryCompactionDetectsNoopAndRealChanges(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	spaceID := domainspace.SpaceID(uuid.New())
+	manager := NewMaintenanceManager()
+	if err := manager.Init(ctx, root, spaceID); err != nil {
+		t.Fatal(err)
+	}
+	planner := manager.(HistoryCompactionPlanner)
+	input := CompactHistoryInput{MaxRetainedEvents: 16, MaxRetainedCompletedWork: 8}
+	changed, err := planner.WouldCompactHistoryChange(ctx, input)
+	if err != nil || changed {
+		t.Fatalf("empty compaction plan changed=%v err=%v, want unchanged", changed, err)
+	}
+	concrete := manager.(*maintenanceManager)
+	statePath := concrete.workStatePath()
+	stateBefore, stateErr := os.Stat(statePath)
+	if stateErr != nil && !os.IsNotExist(stateErr) {
+		t.Fatal(stateErr)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := manager.CompactHistory(ctx, input); err != nil {
+		t.Fatalf("empty CompactHistory() error = %v", err)
+	}
+	for _, path := range []string{concrete.graphDirtyEventsPath(), concrete.workEventsPath()} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("no-op compaction unexpectedly created %s (stat err=%v)", filepath.Base(path), err)
+		}
+	}
+	stateAfter, stateErr := os.Stat(statePath)
+	if stateBefore == nil {
+		if !os.IsNotExist(stateErr) {
+			t.Fatalf("no-op compaction changed missing work state (stat err=%v)", stateErr)
+		}
+	} else if stateErr != nil || stateAfter.Size() != stateBefore.Size() || !stateAfter.ModTime().Equal(stateBefore.ModTime()) {
+		t.Fatalf("no-op compaction rewrote work state: before=%v after=%v err=%v", stateBefore.ModTime(), stateAfter, stateErr)
+	}
+
+	domainID := graph.DomainID(uuid.New())
+	for revision := uint64(1); revision <= 2; revision++ {
+		if _, err := manager.AppendGraphDirtyEvent(ctx, domainsemantic.GraphDirtyEvent{TxnID: uuid.New(), GraphRevision: revision, SpaceID: spaceID, DomainIDs: []graph.DomainID{domainID}, CommittedAt: time.Now().UTC()}); err != nil {
+			t.Fatalf("append event at revision %d: %v", revision, err)
+		}
+	}
+	changed, err = planner.WouldCompactHistoryChange(ctx, input)
+	if err != nil || !changed {
+		t.Fatalf("history compaction plan changed=%v err=%v, want change", changed, err)
+	}
+	if err := manager.CompactHistory(ctx, input); err != nil {
+		t.Fatalf("compact real history: %v", err)
+	}
+	events, err := manager.ListGraphDirtyEvents(ctx)
+	if err != nil || len(events) != 1 || events[0].GraphRevision != 2 {
+		t.Fatalf("compacted events=%+v err=%v, want latest revision only", events, err)
+	}
+	changed, err = planner.WouldCompactHistoryChange(ctx, input)
+	if err != nil || changed {
+		t.Fatalf("repeated compaction plan changed=%v err=%v, want unchanged", changed, err)
+	}
+
+	item, err := manager.UpsertDirtyWorkItem(ctx, domainsemantic.SemanticDirtyWorkItem{SpaceID: spaceID, DomainID: domainID, SemanticRuleID: domainsemantic.SemanticRuleID(uuid.New()), EmbeddingBindingKey: "search", TargetNodeID: graph.NodeID(uuid.New())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := manager.ClaimReadyWork(ctx, ClaimReadyWorkInput{Limit: 1, Now: time.Now().UTC(), ClaimedBy: "test"})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim work for log compaction: claimed=%+v err=%v", claimed, err)
+	}
+	if concrete.workLogRecords <= 1 {
+		t.Fatalf("expected multiple work-log records before compaction, got %d", concrete.workLogRecords)
+	}
+	changed, err = planner.WouldCompactHistoryChange(ctx, input)
+	if err != nil || !changed {
+		t.Fatalf("work-log compaction plan changed=%v err=%v, want change", changed, err)
+	}
+	if err := manager.CompactHistory(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	if concrete.workLogRecords != 1 {
+		t.Fatalf("work log records after compaction=%d, want one checkpoint for item %s", concrete.workLogRecords, item.ID)
+	}
+	changed, err = planner.WouldCompactHistoryChange(ctx, input)
+	if err != nil || changed {
+		t.Fatalf("checkpointed work compaction plan changed=%v err=%v, want unchanged", changed, err)
+	}
+}
+
 func TestMaintenanceWorkLogCheckpointsRetryChurnWithoutAnalyzer(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
