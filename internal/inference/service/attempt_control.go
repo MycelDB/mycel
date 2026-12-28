@@ -153,7 +153,19 @@ func (m *Module) AdmitInferenceAttempt(ctx context.Context, input AdmitInference
 }
 
 func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.ResourceScope, id string) (inference.InferenceAttempt, error) {
+	var forwarded inference.InferenceAttempt
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_attempt", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		ID    string                  `json:"id"`
+	}{scope, id}, &forwarded); err != nil {
+		return inference.InferenceAttempt{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
+		if forwarder := m.managedQueryForwarderFor(ctx); forwarder != nil {
+			return forwarder.ForwardManagedQueryAttempt(ctx, scope, id)
+		}
 		return inference.InferenceAttempt{}, err
 	}
 	m.controlMu.RLock()
@@ -166,6 +178,14 @@ func (m *Module) GetInferenceAttempt(ctx context.Context, scope inference.Resour
 }
 
 func (m *Module) ListInferenceAttempts(ctx context.Context, scope inference.ResourceScope) ([]inference.InferenceAttempt, error) {
+	var forwarded []inference.InferenceAttempt
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_attempts", struct {
+		Scope inference.ResourceScope `json:"scope"`
+	}{scope}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -182,6 +202,15 @@ func (m *Module) ListInferenceAttempts(ctx context.Context, scope inference.Reso
 }
 
 func (m *Module) ListInferenceAttemptEvents(ctx context.Context, scope inference.ResourceScope, after uint64) ([]inference.InferenceAttemptEvent, error) {
+	var forwarded []inference.InferenceAttemptEvent
+	if ok, err := m.forwardControlPlaneRead(ctx, "list_attempt_events", struct {
+		Scope inference.ResourceScope `json:"scope"`
+		After uint64                  `json:"after"`
+	}{scope, after}, &forwarded); err != nil {
+		return nil, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return nil, err
 	}
@@ -315,6 +344,16 @@ func (m *Module) ReconcileInferenceAttempts(ctx context.Context, now time.Time, 
 }
 
 func (m *Module) GetInferenceBudgetUsage(ctx context.Context, scope inference.ResourceScope, budgetVersionID string, workload inference.InferenceWorkloadScope) (inference.InferenceBudgetUsageStatus, error) {
+	var forwarded inference.InferenceBudgetUsageStatus
+	if ok, err := m.forwardControlPlaneRead(ctx, "get_budget_usage", struct {
+		Scope           inference.ResourceScope          `json:"scope"`
+		BudgetVersionID string                           `json:"budget_version_id"`
+		Workload        inference.InferenceWorkloadScope `json:"workload"`
+	}{scope, budgetVersionID, workload}, &forwarded); err != nil {
+		return inference.InferenceBudgetUsageStatus{}, err
+	} else if ok {
+		return forwarded, nil
+	}
 	if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
 		return inference.InferenceBudgetUsageStatus{}, err
 	}
@@ -704,9 +743,6 @@ func reserveInferenceAttemptBudget(state inferenceControlState, budget inference
 	if limitExceeded(usage.ActiveProviderCalls, 1, limits.MaximumConcurrentProviderCalls) {
 		return "concurrency_limit_exhausted"
 	}
-	if limitExceeded(usage.BatchItems, admission.BatchItems, limits.MaximumBatchItems) {
-		return "batch_limit_exceeded"
-	}
 	if limitExceeded(usage.InputTokens, admission.ReservedInputTokens, limits.MaximumInputTokens) {
 		return "input_token_limit_exhausted"
 	}
@@ -797,14 +833,10 @@ func selectInferenceCredentialGrant(state inferenceControlState, admission infer
 }
 
 func inferenceCredentialGrantMatches(grant inference.InferenceCredentialGrant, admission inferenceAttemptAdmission, attempt inference.InferenceAttempt, at time.Time) bool {
-	if grant.State != inference.InferenceAuthorizationActive || (!grant.ExpireTime.IsZero() && !at.Before(grant.ExpireTime)) || grant.CredentialID != attempt.CredentialID || !inferenceScopeContains(grant.ResourceScope, admission.ResourceScope) || !inferenceWorkloadScopeMatches(grant.WorkloadScope, admission.WorkloadScope) || !stringListContainsExact(grant.Operations, admission.Operation) || !workloadModeContains(grant.UsageModes, admission.UsageMode) || !stringListContainsExact(grant.ActorPrincipalIDs, admission.ActorPrincipalID) {
+	if grant.State != inference.InferenceAuthorizationActive || (!grant.ExpireTime.IsZero() && !at.Before(grant.ExpireTime)) || grant.CredentialID != attempt.CredentialID || !inferenceScopeContains(grant.ResourceScope, admission.ResourceScope) || !inferenceWorkloadScopeMatches(grant.WorkloadScope, admission.WorkloadScope) || !stringListContainsExact(grant.Operations, admission.Operation) || !workloadModeContains(grant.UsageModes, admission.UsageMode) || !inferenceActorPrincipalListContains(grant.ActorPrincipalIDs, admission.ActorPrincipalID) {
 		return false
 	}
-	if admission.OnBehalfOfPrincipalID == "" {
-		if len(grant.OnBehalfOfPrincipalIDs) > 0 {
-			return false
-		}
-	} else if !stringListContainsExact(grant.OnBehalfOfPrincipalIDs, admission.OnBehalfOfPrincipalID) {
+	if admission.OnBehalfOfPrincipalID != "" && !stringListContainsExact(grant.OnBehalfOfPrincipalIDs, admission.OnBehalfOfPrincipalID) {
 		return false
 	}
 	if len(grant.ProfileVersionIDs) > 0 && !stringListContainsExact(grant.ProfileVersionIDs, attempt.ProfileVersionID) {
@@ -893,7 +925,7 @@ func inferenceAuthorizationPolicyMatches(policy inference.InferenceAuthorization
 func inferencePolicyRunRequestCount(state inferenceControlState, policyID string, workload inference.InferenceWorkloadScope) int64 {
 	requests := map[string]bool{}
 	for _, item := range state.InferenceAttempts {
-		if item.State != inference.InferenceAttemptDenied && item.WorkloadScope == workload && stringSliceContains(item.AuthorizationPolicyIDs, policyID) {
+		if item.State != inference.InferenceAttemptDenied && inferenceWorkloadScopesEqual(item.WorkloadScope, workload) && stringSliceContains(item.AuthorizationPolicyIDs, policyID) {
 			requests[item.RequestID] = true
 		}
 	}
@@ -904,7 +936,27 @@ func inferenceWorkloadScopeMatches(selector, actual inference.InferenceWorkloadS
 	if !inferenceScopeContains(selector.ResourceScope, actual.ResourceScope) {
 		return false
 	}
-	return optionalStringMatches(selector.PrincipalID, actual.PrincipalID) && optionalStringMatches(selector.DefinitionVersionID, actual.DefinitionVersionID) && optionalStringMatches(selector.ProcedureID, actual.ProcedureID) && optionalStringMatches(selector.AutomationID, actual.AutomationID) && optionalStringMatches(selector.InvocationID, actual.InvocationID) && optionalStringMatches(selector.RunID, actual.RunID)
+	return optionalPrincipalIDMatches(selector.PrincipalID, actual.PrincipalID) && optionalStringMatches(selector.DefinitionVersionID, actual.DefinitionVersionID) && optionalStringMatches(selector.ProcedureID, actual.ProcedureID) && optionalStringMatches(selector.AutomationID, actual.AutomationID) && optionalStringMatches(selector.InvocationID, actual.InvocationID) && optionalStringMatches(selector.RunID, actual.RunID)
+}
+
+func optionalPrincipalIDMatches(selector, actual string) bool {
+	return selector == "" || canonicalizeManagedInferencePrincipal(selector) == canonicalizeManagedInferencePrincipal(actual)
+}
+
+func inferenceActorPrincipalListContains(values []string, target string) bool {
+	canonicalTarget := canonicalizeManagedInferencePrincipal(target)
+	for _, value := range values {
+		if canonicalizeManagedInferencePrincipal(value) == canonicalTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func inferenceWorkloadScopesEqual(left, right inference.InferenceWorkloadScope) bool {
+	left.PrincipalID = canonicalizeManagedInferencePrincipal(left.PrincipalID)
+	right.PrincipalID = canonicalizeManagedInferencePrincipal(right.PrincipalID)
+	return left == right
 }
 
 func optionalStringMatches(selector, actual string) bool { return selector == "" || selector == actual }

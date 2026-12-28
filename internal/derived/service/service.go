@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -105,6 +106,7 @@ func (m *Module) ListWork(ctx context.Context, spaceID, domainID string, revisio
 	}
 	highestGenerations := highestSetGenerationsByIdentity(sets)
 	versions := activeDefinitionVersions(schema, filter.DefinitionVersionID)
+	slog.Warn("diagnostic derived list work", "space_id", spaceID, "domain_id", domainID, "revision", revision, "nodes", len(nodes), "edges", len(edges), "sets", len(sets), "versions", len(versions), "definition_version_id", filter.DefinitionVersionID)
 	work := make([]WorkEvidence, 0)
 	for _, version := range versions {
 		if len(filter.GenerationModes) != 0 && !filter.GenerationModes[version.GenerationMode] {

@@ -273,6 +273,16 @@ func (m *SchemaManager) CreateEmbeddingDefinitionVersion(ctx context.Context, in
 		item.ETag = definitionVersionETag(item)
 		catalog.EmbeddingDefinitionVersions[item.ID] = item
 		catalog.ClaimTombstones[item.EmbeddingTypeUsageClaimID] = catalogmodel.LocalClaimTombstone{UsageClaimID: item.EmbeddingTypeUsageClaimID, EmbeddingTypeID: item.EmbeddingTypeID, EmbeddingTypeFingerprint: item.EmbeddingTypeFingerprint, Root: catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: string(item.DefinitionID), VersionID: string(item.ID), SpaceID: item.SpaceID, DomainID: item.DomainID}, State: catalogmodel.LocalClaimBound, CreateTime: now, UpdateTime: now}
+		if catalog.BackfillActions == nil {
+			catalog.BackfillActions = make(map[string]schema.SchemaBackfillAction)
+		}
+		actionID := uuid.NewSHA1(schemaBackfillNamespace, []byte(strings.Join([]string{commandID, string(item.DefinitionID), string(item.ID), "embedding"}, "\x00"))).String()
+		catalog.BackfillActions[actionID] = schema.SchemaBackfillAction{
+			ID: actionID, PlanID: commandID, Kind: schema.SchemaBackfillEmbedding,
+			Target:              catalogmodel.ResourceIdentity{ResourceType: "embedding_definition_version", ResourceID: string(item.DefinitionID), VersionID: string(item.ID), SpaceID: item.SpaceID, DomainID: item.DomainID},
+			DefinitionVersionID: string(item.ID), State: schema.SchemaBackfillPending,
+			CreateRevision: revision, UpdateRevision: revision, CreateTime: now, UpdateTime: now,
+		}
 		return nil
 	})
 	if err != nil {

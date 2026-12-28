@@ -14,6 +14,7 @@ import (
 	graphchange "github.com/myceldb/mycel/internal/graph/change"
 	domaingraph "github.com/myceldb/mycel/internal/graph/model"
 	graphquery "github.com/myceldb/mycel/internal/graph/query"
+	graphstorage "github.com/myceldb/mycel/internal/graph/storage"
 	schemamodel "github.com/myceldb/mycel/internal/schema/model"
 	sessionmodel "github.com/myceldb/mycel/internal/session/model"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
@@ -63,6 +64,7 @@ type raftGraphReadRequest struct {
 	IdempotencyKey          string                             `json:"idempotency_key,omitempty"`
 	PageSize                int                                `json:"page_size,omitempty"`
 	PageToken               string                             `json:"page_token,omitempty"`
+	Revision                uint64                             `json:"revision,omitempty"`
 	NodeScan                graphquery.NodeScan                `json:"node_scan,omitempty"`
 	SchemaHash              string                             `json:"schema_hash,omitempty"`
 	Indexes                 []schemamodel.IndexDefinition      `json:"indexes,omitempty"`
@@ -116,6 +118,13 @@ type raftGraphEdgesResponse struct {
 type raftGraphRevisionResponse struct {
 	Revision int64              `json:"revision"`
 	Read     *StrongReadContext `json:"read,omitempty"`
+}
+
+type raftGraphSchemaResponse struct {
+	Schema         schemamodel.DomainSchema `json:"schema"`
+	Revision       uint64                   `json:"revision"`
+	SchemaRevision uint64                   `json:"schema_revision"`
+	Read           *StrongReadContext       `json:"read,omitempty"`
 }
 
 type raftGraphCountResponse struct {
@@ -429,6 +438,8 @@ func recordForwardedRaftGraphRead(ctx context.Context, out any) {
 		RecordStrongReadContext(ctx, res.Read)
 	case *raftGraphRevisionResponse:
 		RecordStrongReadContext(ctx, res.Read)
+	case *raftGraphSchemaResponse:
+		RecordStrongReadContext(ctx, res.Read)
 	case *raftGraphCountResponse:
 		RecordStrongReadContext(ctx, res.Read)
 	case *raftGraphIndexedNodesResponse:
@@ -626,6 +637,33 @@ func (m *Module) ExecuteLocalRaftGraphRead(ctx context.Context, spaceID string, 
 			return nil, err
 		}
 		return json.Marshal(raftGraphIdempotencyResponse{Commit: commit, Found: found, Read: read})
+	case "ensure_linearizable_domain_schema_read":
+		return json.Marshal(raftGraphOKResponse{OK: true, Read: read})
+	case "get_domain_schema":
+		store, err := m.store(ctx, req.SpaceID, req.DomainID)
+		if err != nil {
+			if errors.Is(err, graphstorage.ErrNotFound) {
+				return nil, status.Error(codes.NotFound, "schema not found")
+			}
+			return nil, err
+		}
+		var value schemamodel.DomainSchema
+		var schemaRevision uint64
+		if req.Revision == 0 {
+			value, schemaRevision, err = store.GetDomainSchema(ctx)
+		} else {
+			value, schemaRevision, err = store.GetDomainSchemaAt(ctx, req.Revision)
+		}
+		if err != nil {
+			if errors.Is(err, graphstorage.ErrNotFound) {
+				return nil, status.Error(codes.NotFound, "schema not found")
+			}
+			return nil, err
+		}
+		if read != nil {
+			read.ObservedRevision = int64(store.Revision())
+		}
+		return json.Marshal(raftGraphSchemaResponse{Schema: value, Revision: store.Revision(), SchemaRevision: schemaRevision, Read: read})
 	case "current_revision":
 		var revision int64
 		if strings.TrimSpace(req.DomainID) != "" {

@@ -6,6 +6,22 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [v0.27.5] - 2026-12-25
+
+### Fixed
+
+- Schema reads now preserve missing-schema semantics across Raft forwarding by returning gRPC `NotFound` with the stable `schema not found` message instead of leaking a storage sentinel as `Internal`.
+- Index control-plane mutations and unary retrieval-maintenance operations now use authenticated one-hop forwarding to the current source-partition leader, preserving authorization, deadlines, preconditions, idempotency, and strong consistency. Follower ingress no longer requires callers to discover the physical owner node.
+
+### Compatibility
+
+- This patch release uses the existing `mycel-api` contract pinned to commit `d11381b2524e63979a0dacb6bce637327b55d2d9`; no public protobuf contract change is included.
+- This staging release does not yet forward graph automation reconciliation from followers. Automation/page-summary provisioning may still fail when the request reaches a non-leader; this is tracked separately. Cumulative resource growth observed during repeated provisioning remains under investigation.
+
+### Validation
+
+- Hermetic unit, integration, race, clustering, and full daemon tests passed on the release source. Staging qualification and release-gate evidence are required before publication.
+
 ## [v0.27.0] - 2026-12-15
 
 ### Added
