@@ -649,6 +649,14 @@ func TestPinnedEmbeddingTokenizerEnforcesPerRequestCeiling(t *testing.T) {
 	}
 }
 
+func TestFakeEmbeddingReservesAuthoritativeTokensWithoutAggregateCeiling(t *testing.T) {
+	resolved := inferenceruntime.ResolveResult{Endpoint: domaininference.Endpoint{ConnectorType: domaininference.ConnectorFake}}
+	tokens, err := invocationInputTokenReservation(inferenceruntime.InvokeRequest{Resolve: inferenceruntime.ResolveRequest{Operation: domaininference.OperationEmbeddings}, Input: "hello"}, resolved, domaininference.BudgetLimits{})
+	if err != nil || tokens != 1 {
+		t.Fatalf("token reservation=%d error=%v, want deterministic fake reservation of one token", tokens, err)
+	}
+}
+
 func TestBudgetedInvokeRejectsUnsupportedBatchBeforeCredentialsAndProvider(t *testing.T) {
 	ctx := context.Background()
 	module, fixture := newResolverFixture(t, ctx)

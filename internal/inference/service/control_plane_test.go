@@ -98,6 +98,17 @@ func TestInferenceControlPlaneCatalogLifecycleAndPersistence(t *testing.T) {
 	if got, err := restarted.GetInferenceCatalogVersion(ctx, scope, second.ID); err != nil || got.StructuralFingerprint != second.StructuralFingerprint {
 		t.Fatalf("restarted endpoint version = %+v, %v", got, err)
 	}
+	orphan, orphanVersion, err := restarted.CreateInferenceCatalogResource(ctx, endpointCatalogInput(scope, "retire-active"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.RetireInferenceCatalogVersion(ctx, scope, orphanVersion.ID, orphanVersion.ETag, "retire-active-version"); err != nil {
+		t.Fatalf("retire active catalog version = %v", err)
+	}
+	retiredOrphan, err := restarted.GetInferenceCatalogResource(ctx, scope, inference.CatalogResourceEndpoint, orphan.ID)
+	if err != nil || retiredOrphan.ActiveVersionID != "" {
+		t.Fatalf("retired active catalog resource = %+v, %v", retiredOrphan, err)
+	}
 	_ = model
 }
 

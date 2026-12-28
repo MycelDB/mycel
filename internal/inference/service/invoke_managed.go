@@ -36,6 +36,26 @@ func (m *Module) ensureLinearizableControlPlaneReplicaRead(ctx context.Context) 
 	return nil
 }
 
+// Legacy graph automation records use the reserved "automation" alias. The
+// v0.27 managed inference control plane stores principal references as UUIDs,
+// so canonicalize that alias at the managed-inference boundary while retaining
+// the legacy automation identity in graph/automation records.
+const managedGenerationPrincipalID = "6ba449d3-61a1-57e8-97a8-b053466f14ae"
+
+func canonicalizeManagedInferencePrincipal(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "automation") {
+		return managedGenerationPrincipalID
+	}
+	return value
+}
+
+func canonicalizeManagedInferenceResolve(req inferenceruntime.ResolveRequest) inferenceruntime.ResolveRequest {
+	req.ActorPrincipalID = canonicalizeManagedInferencePrincipal(req.ActorPrincipalID)
+	req.OnBehalfOfPrincipalID = canonicalizeManagedInferencePrincipal(req.OnBehalfOfPrincipalID)
+	return req
+}
+
 func (m *Module) IsManagedProfileVersion(ctx context.Context, ref string) (bool, error) {
 	if _, ok := m.localManagedProfileVersionRef(ref); !ok {
 		return false, nil
@@ -119,6 +139,7 @@ func (m *Module) managedActiveProfileVersionForRoot(ctx context.Context, profile
 }
 
 func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntime.InvokeRequest, profileVersionID string, started time.Time) (inferenceruntime.InvokeResponse, error) {
+	req.Resolve = canonicalizeManagedInferenceResolve(req.Resolve)
 	plan, err := m.planManagedInferenceInvocation(ctx, req, profileVersionID)
 	if err != nil {
 		return inferenceruntime.InvokeResponse{}, err
@@ -366,6 +387,7 @@ func managedAttemptUsageStatus(state domaininference.InferenceAttemptState) doma
 }
 
 func (m *Module) resolveManagedInference(ctx context.Context, req inferenceruntime.ResolveRequest, profileVersionID string) (inferenceruntime.ResolveResult, error) {
+	req = canonicalizeManagedInferenceResolve(req)
 	if err := m.ensureLinearizableControlPlaneReplicaRead(ctx); err != nil {
 		return inferenceruntime.ResolveResult{}, err
 	}

@@ -425,6 +425,37 @@ func (m *Module) authoritativeGraphChangeEntries(ctx context.Context, partitionI
 	return entries, nil
 }
 
+// GraphChangeJournalCurrentRevision returns the latest authoritative graph
+// change revision for one scope. This is deliberately different from
+// CurrentDomainRevision: embedding and other non-graph transactions can
+// advance the domain storage revision without producing a graph journal
+// entry, so graph-derived consumers must not use the storage frontier as
+// their replay frontier.
+func (m *Module) GraphChangeJournalCurrentRevision(ctx context.Context, spaceID string, domainID string) (int64, error) {
+	parsedSpaceID, err := uuid.Parse(strings.TrimSpace(spaceID))
+	if err != nil || parsedSpaceID == uuid.Nil {
+		return 0, fmt.Errorf("parse graph-change journal space ID: %w", err)
+	}
+	m.mu.Lock()
+	partitionCount := m.raftPartitionCount
+	m.mu.Unlock()
+	partitionID, err := partitioning.PartitionForSpaceID(domainspace.SpaceID(parsedSpaceID), partitionCount)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := m.graphChangeJournalEntriesWithCount(ctx, uint32(partitionID), partitionCount)
+	if err != nil {
+		return 0, err
+	}
+	var latest uint64
+	for _, entry := range entries {
+		if entry.SpaceID == spaceID && entry.DomainID == domainID && entry.Revision > latest {
+			latest = entry.Revision
+		}
+	}
+	return int64(latest), nil
+}
+
 // GraphChangeJournalEntriesAfter returns authoritative graph-change entries for
 // a source partition. Consumers must treat the returned entries as durable
 // handoff metadata and read graph truth separately before materialization.

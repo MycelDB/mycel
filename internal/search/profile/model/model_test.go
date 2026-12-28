@@ -27,6 +27,16 @@ func RetrievalPolicyForTest() retrievalmodel.RetrievalPolicy {
 	return retrievalmodel.RetrievalPolicy{Freshness: retrievalmodel.FreshnessCurrentOnly, Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyExact, PartialResults: retrievalmodel.PartialResultsDisallow}
 }
 
+func TestVersionAcceptsCatalogHexEmbeddingFingerprint(t *testing.T) {
+	value := validVersion()
+	fingerprint := repeat("a", 64)
+	value.Parameters[1].EmbeddingTypeFingerprint = fingerprint
+	value.RetrievalPaths[1].Vector.EmbeddingTypeFingerprint = fingerprint
+	if err := value.Validate(); err != nil {
+		t.Fatalf("Validate() rejected catalog embedding fingerprint: %v", err)
+	}
+}
+
 func TestVersionValidationAndFingerprintAreDeterministic(t *testing.T) {
 	value := validVersion().Normalized()
 	if err := value.Validate(); err != nil {

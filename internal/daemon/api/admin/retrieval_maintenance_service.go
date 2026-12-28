@@ -6,13 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	structured "github.com/myceldb/mycel/internal/daemon/api/structured"
+	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	principalservice "github.com/myceldb/mycel/internal/identity/service/principal"
@@ -51,6 +54,10 @@ type retrievalMaintenanceVectorValidator interface {
 	ValidateEmbeddingVectors(context.Context, string, string) error
 }
 
+type retrievalMaintenanceActivationReadiness interface {
+	ReadyForActivation(context.Context, indexservice.Scope, indexmodel.IndexVersionID) (bool, error)
+}
+
 type retrievalMaintenanceIndexWorker interface {
 	RunScope(context.Context, indexservice.Scope) error
 }
@@ -72,6 +79,7 @@ type localRetrievalMaintenanceOperation struct {
 	run       func(context.Context) error
 	cancel    context.CancelFunc
 	sequence  uint64
+	principal daemonauth.Principal
 }
 
 type RetrievalMaintenanceServiceOption func(*retrievalMaintenanceServiceOptions)
@@ -97,18 +105,19 @@ func WithRetrievalMaintenanceObserver(observer retrievalMaintenanceObserver) Ret
 
 type AdminRetrievalMaintenanceService struct {
 	adminv1.UnimplementedAdminRetrievalMaintenanceServiceServer
-	indexes      retrievalMaintenanceIndexManager
-	store        retrievalMaintenanceStorage
-	revisions    retrievalMaintenanceRevisionSource
-	indexWorker  retrievalMaintenanceIndexWorker
-	schemaWorker retrievalMaintenanceSchemaWorker
-	admission    *maintenancescheduler.Scheduler
-	spaces       indexDomainAuthorizer
-	tokens       *structured.TokenCodec
-	stateStore   retrievalMaintenanceStateStore
-	retention    int
-	now          func() time.Time
-	observer     retrievalMaintenanceObserver
+	indexes          retrievalMaintenanceIndexManager
+	store            retrievalMaintenanceStorage
+	revisions        retrievalMaintenanceRevisionSource
+	indexWorker      retrievalMaintenanceIndexWorker
+	schemaWorker     retrievalMaintenanceSchemaWorker
+	admission        *maintenancescheduler.Scheduler
+	spaces           indexDomainAuthorizer
+	tokens           *structured.TokenCodec
+	stateStore       retrievalMaintenanceStateStore
+	retention        int
+	now              func() time.Time
+	observer         retrievalMaintenanceObserver
+	leaderForwarding *indexControlPlaneRaft
 
 	mu         sync.Mutex
 	operations map[string]*localRetrievalMaintenanceOperation
@@ -171,6 +180,13 @@ func (s *AdminRetrievalMaintenanceService) InspectRetrievalMaintenance(ctx conte
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.InspectRetrievalMaintenanceResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_InspectRetrievalMaintenance_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	generations, err := s.filteredGenerations(ctx, scope, req.GetTarget())
 	if err != nil {
 		return nil, err
@@ -185,9 +201,30 @@ func (s *AdminRetrievalMaintenanceService) InspectRetrievalMaintenance(ctx conte
 	}
 	out := make([]*adminv1.IndexGeneration, 0, len(generations))
 	outstanding := uint64(len(operations))
+	if target := req.GetTarget(); target != nil && strings.TrimSpace(target.GetIndexId()) != "" && strings.TrimSpace(target.GetIndexVersionId()) != "" {
+		versions, _, versionErr := s.indexes.ListVersions(ctx, scope, indexmodel.IndexID(strings.TrimSpace(target.GetIndexId())), nil, 0)
+		if versionErr != nil {
+			return nil, structured.Index(versionErr)
+		}
+		for _, version := range versions {
+			if version.ID != indexmodel.IndexVersionID(strings.TrimSpace(target.GetIndexVersionId())) {
+				continue
+			}
+			if version.Lifecycle == indexmodel.VersionLifecyclePreparing && version.Readiness != catalogmodel.ReadinessReady {
+				outstanding++
+			}
+			if readiness, ok := s.indexes.(retrievalMaintenanceActivationReadiness); ok {
+				ready, readinessErr := readiness.ReadyForActivation(ctx, scope, version.ID)
+				if readinessErr != nil || !ready {
+					outstanding++
+				}
+			}
+			break
+		}
+	}
 	for _, generation := range generations {
 		out = append(out, indexGenerationToProto(scope, generation))
-		if generation.State == indexmodel.GenerationStateBuilding || generation.State == indexmodel.GenerationStateCatchingUp || generation.State == indexmodel.GenerationStateFailed {
+		if generation.State == indexmodel.GenerationStateBuilding || generation.State == indexmodel.GenerationStateCatchingUp || generation.State == indexmodel.GenerationStateFailed || generation.AppliedRevision < revision || generation.DurableRevision < revision {
 			outstanding++
 		}
 	}
@@ -198,6 +235,13 @@ func (s *AdminRetrievalMaintenanceService) ValidateRetrievalMaintenance(ctx cont
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.read")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.ValidateRetrievalMaintenanceResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_ValidateRetrievalMaintenance_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	generations, err := s.filteredGenerations(ctx, scope, req.GetTarget())
 	if err != nil {
@@ -235,6 +279,13 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalRebuild(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.StartRetrievalRebuildResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartRetrievalRebuild_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	target := cloneMaintenanceTarget(req.GetTarget())
 	if target.GetEmbeddingDefinitionVersionId() != "" {
 		return nil, status.Error(codes.InvalidArgument, "index rebuild does not accept an embedding definition target")
@@ -253,6 +304,13 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalCompaction(ctx context.
 	scope, principalID, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.StartRetrievalCompactionResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartRetrievalCompaction_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	target := cloneMaintenanceTarget(req.GetTarget())
 	if target.GetEmbeddingDefinitionVersionId() != "" && maintenanceTargetSpecifiesIndex(target) {
@@ -275,6 +333,17 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalCompaction(ctx context.
 }
 
 func (s *AdminRetrievalMaintenanceService) StartManagedEmbeddingGeneration(ctx context.Context, req *adminv1.StartManagedEmbeddingGenerationRequest) (*adminv1.StartManagedEmbeddingGenerationResponse, error) {
+	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
+	if err != nil {
+		return nil, err
+	}
+	forwarded := new(adminv1.StartManagedEmbeddingGenerationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartManagedEmbeddingGeneration_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.startSchemaWork(ctx, req.GetScope(), req.GetEmbeddingDefinitionVersionId(), req.GetIdempotencyKey(), adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION)
 	if err != nil {
 		return nil, err
@@ -283,6 +352,17 @@ func (s *AdminRetrievalMaintenanceService) StartManagedEmbeddingGeneration(ctx c
 }
 
 func (s *AdminRetrievalMaintenanceService) StartEmbeddingBackfill(ctx context.Context, req *adminv1.StartEmbeddingBackfillRequest) (*adminv1.StartEmbeddingBackfillResponse, error) {
+	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
+	if err != nil {
+		return nil, err
+	}
+	forwarded := new(adminv1.StartEmbeddingBackfillResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartEmbeddingBackfill_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.startSchemaWork(ctx, req.GetScope(), req.GetEmbeddingDefinitionVersionId(), req.GetIdempotencyKey(), adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_EMBEDDING_BACKFILL)
 	if err != nil {
 		return nil, err
@@ -308,6 +388,13 @@ func (s *AdminRetrievalMaintenanceService) StartRetrievalReconciliation(ctx cont
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.StartRetrievalReconciliationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_StartRetrievalReconciliation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	operation, err := s.start(ctx, scope, principalID, adminv1.RetrievalMaintenanceKind_RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION, cloneMaintenanceTarget(req.GetTarget()), req.GetIdempotencyKey())
 	if err != nil {
 		return nil, err
@@ -319,6 +406,13 @@ func (s *AdminRetrievalMaintenanceService) RetryRetrievalMaintenanceOperation(ct
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.manage")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.RetryRetrievalMaintenanceOperationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_RetryRetrievalMaintenanceOperation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	s.mu.Lock()
 	item := s.operations[strings.TrimSpace(req.GetOperationId())]
@@ -339,6 +433,9 @@ func (s *AdminRetrievalMaintenanceService) RetryRetrievalMaintenanceOperation(ct
 		return nil, structured.Error(codes.FailedPrecondition, "OPERATION_NOT_RETRYABLE", "maintenance operation owner is unavailable", commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, nil)
 	}
 	item.run = run
+	if principal, ok := daemonauth.PrincipalFromContext(ctx); ok {
+		item.principal = principal
+	}
 	item.operation.State = commonv1.OperationState_OPERATION_STATE_PENDING
 	item.operation.Cancellable = true
 	item.operation.TerminalError = nil
@@ -349,7 +446,7 @@ func (s *AdminRetrievalMaintenanceService) RetryRetrievalMaintenanceOperation(ct
 		return nil, structured.Index(err)
 	}
 	s.mu.Unlock()
-	s.launch(item, run)
+	s.launch(ctx, item, run)
 	s.mu.Lock()
 	operation := cloneLongRunningOperation(item.operation)
 	s.mu.Unlock()
@@ -360,6 +457,13 @@ func (s *AdminRetrievalMaintenanceService) GetRetrievalMaintenanceOperation(ctx 
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.read")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.GetRetrievalMaintenanceOperationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_GetRetrievalMaintenanceOperation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	operation, err := s.getOperation(ctx, scope, req.GetOperationId())
 	if err != nil {
@@ -372,6 +476,13 @@ func (s *AdminRetrievalMaintenanceService) ListRetrievalMaintenanceOperations(ct
 	scope, _, err := s.authorize(ctx, req.GetScope(), "retrieval.maintenance.read")
 	if err != nil {
 		return nil, err
+	}
+	forwarded := new(adminv1.ListRetrievalMaintenanceOperationsResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_ListRetrievalMaintenanceOperations_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
 	}
 	kindFilter := map[string]struct{}{}
 	for _, kind := range req.GetKind() {
@@ -492,6 +603,13 @@ func (s *AdminRetrievalMaintenanceService) CancelRetrievalMaintenanceOperation(c
 	if err != nil {
 		return nil, err
 	}
+	forwarded := new(adminv1.CancelRetrievalMaintenanceOperationResponse)
+	if handled, forwardErr := s.forwardMaintenanceIfNeeded(ctx, scope.SpaceID, adminv1.AdminRetrievalMaintenanceService_CancelRetrievalMaintenanceOperation_FullMethodName, req, forwarded); handled {
+		if forwardErr != nil {
+			return nil, forwardErr
+		}
+		return forwarded, nil
+	}
 	s.mu.Lock()
 	item := s.operations[strings.TrimSpace(req.GetOperationId())]
 	if item == nil || item.operation.GetScope().GetSpaceId() != scope.SpaceID || item.operation.GetScope().GetDomainId() != scope.DomainID {
@@ -609,7 +727,8 @@ func (s *AdminRetrievalMaintenanceService) start(ctx context.Context, scope inde
 	}
 	now := timestamppb.New(s.now().UTC())
 	operation := &commonv1.LongRunningOperation{OperationId: id, OperationType: kind.String(), Scope: &commonv1.OperationScope{SpaceId: scope.SpaceID, DomainId: scope.DomainID}, Target: maintenanceTargetToOperationTarget(target), State: commonv1.OperationState_OPERATION_STATE_PENDING, Cancellable: true, CreateTime: now, UpdateTime: now}
-	item := &localRetrievalMaintenanceOperation{operation: operation, digest: digest, kind: kind, target: target, run: run, sequence: 1}
+	principal, _ := daemonauth.PrincipalFromContext(ctx)
+	item := &localRetrievalMaintenanceOperation{operation: operation, digest: digest, kind: kind, target: target, run: run, sequence: 1, principal: principal}
 	s.operations[id] = item
 	s.pruneLocked()
 	if err := s.saveLocked(); err != nil {
@@ -618,15 +737,24 @@ func (s *AdminRetrievalMaintenanceService) start(ctx context.Context, scope inde
 		return nil, structured.Index(err)
 	}
 	s.mu.Unlock()
-	s.launch(item, run)
+	s.launch(ctx, item, run)
 	s.mu.Lock()
 	started := cloneLongRunningOperation(item.operation)
 	s.mu.Unlock()
 	return started, nil
 }
 
-func (s *AdminRetrievalMaintenanceService) launch(item *localRetrievalMaintenanceOperation, run func(context.Context) error) {
-	runCtx, cancel := context.WithCancel(context.Background())
+func (s *AdminRetrievalMaintenanceService) launch(parent context.Context, item *localRetrievalMaintenanceOperation, run func(context.Context) error) {
+	if principal, ok := daemonauth.PrincipalFromContext(parent); ok {
+		slog.Warn("diagnostic maintenance launch auth", "principal", principal.PrincipalID != "", "session", principal.AuthSessionID != "")
+	} else {
+		slog.Warn("diagnostic maintenance launch auth", "principal", false, "session", false)
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	runPrincipal, runHasPrincipal := daemonauth.PrincipalFromContext(runCtx)
+	if (!runHasPrincipal || strings.TrimSpace(runPrincipal.AuthSessionID) == "") && strings.TrimSpace(item.principal.PrincipalID) != "" {
+		runCtx = daemonauth.ContextWithPrincipal(runCtx, item.principal)
+	}
 	s.mu.Lock()
 	item.cancel = cancel
 	item.operation.State = commonv1.OperationState_OPERATION_STATE_RUNNING

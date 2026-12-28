@@ -97,6 +97,50 @@ func TestGroupCommandRejectionAdvancesAppliedIndex(t *testing.T) {
 	}
 }
 
+func TestGroupCommandRejectionDoesNotFailPendingReadIndex(t *testing.T) {
+	stateMachine := &switchApplyStateMachine{err: NewCommandRejection(errors.New("conditional command rejected"))}
+	readWaiter := make(chan readIndexOutcome, 1)
+	group := &Group{
+		ctx:             context.Background(),
+		sm:              stateMachine,
+		waiters:         map[string]chan proposalOutcome{},
+		readWaiters:     map[string]chan readIndexOutcome{"read-1": readWaiter},
+		proposalTimings: map[string]*ProposalTiming{},
+	}
+	command := NewCommand(CommandScopeSystem, wal.RecordType("test.mutation.v1"), []byte(`{"ok":true}`), "rejected-read-barrier-1")
+	encoded, err := EncodeCommand(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := raftpb.Entry{Type: raftpb.EntryNormal, Index: 9, Term: 3, Data: encoded}
+	if err := group.applyEntry(entry); err != nil {
+		t.Fatalf("applyEntry() error=%v", err)
+	}
+	if group.appliedIndex != entry.Index {
+		t.Fatalf("appliedIndex=%d, want %d", group.appliedIndex, entry.Index)
+	}
+	select {
+	case out := <-readWaiter:
+		t.Fatalf("command rejection failed pending ReadIndex: %+v", out)
+	default:
+	}
+
+	// Model the ReadState completion at the end of the Ready batch. The waiter
+	// must survive the rejected command and receive the successful barrier.
+	group.completeReadWaiter("read-1", readIndexOutcome{result: ReadBarrierResult{Index: entry.Index, Term: entry.Term}})
+	select {
+	case out := <-readWaiter:
+		if out.err != nil {
+			t.Fatalf("completed ReadIndex error=%v", out.err)
+		}
+		if out.result.Index != entry.Index || out.result.Term != entry.Term {
+			t.Fatalf("completed ReadIndex=%+v, want index=%d term=%d", out.result, entry.Index, entry.Term)
+		}
+	default:
+		t.Fatal("pending ReadIndex was not completed")
+	}
+}
+
 func TestCommittedReplayDoesNotSkipEntriesAfterFailedApply(t *testing.T) {
 	first := NewCommand(CommandScopeSystem, wal.RecordType("test.mutation.v1"), []byte(`{"entry":1}`), "replay-apply-failed")
 	firstEncoded, err := EncodeCommand(first)
