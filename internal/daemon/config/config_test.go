@@ -65,7 +65,7 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	if cfg.Cluster.RaftEmptyStorageRejoinRecovery {
 		t.Fatalf("unexpected empty-storage rejoin recovery default: %+v", cfg.Cluster)
 	}
-	if cfg.Cluster.RaftCompactionMode != DefaultClusterRaftCompactionMode || cfg.Cluster.RaftSnapshotEntries != 0 || cfg.Cluster.RaftSnapshotInterval != 0 || cfg.Cluster.RaftSnapshotMaxLogBytes != 0 || cfg.Cluster.RaftSnapshotMinRetainEntries != 0 {
+	if cfg.Cluster.RaftCompactionMode != DefaultClusterRaftCompactionMode || cfg.Cluster.RaftSnapshotEntries != DefaultClusterRaftSnapshotEntries || cfg.Cluster.RaftSnapshotInterval != DefaultClusterRaftSnapshotInterval || cfg.Cluster.RaftSnapshotMaxLogBytes != DefaultClusterRaftSnapshotMaxLogBytes || cfg.Cluster.RaftSnapshotMinRetainEntries != DefaultClusterRaftSnapshotMinRetainEntries {
 		t.Fatalf("unexpected cluster raft compaction defaults: %+v", cfg.Cluster)
 	}
 	if cfg.GraphCheckpoint.AutoEnabled || cfg.GraphCheckpoint.AutoInterval != DefaultGraphCheckpointAutoInterval || cfg.GraphCheckpoint.AutoRevisions != DefaultGraphCheckpointAutoRevisions || cfg.GraphCheckpoint.AutoTimeout != DefaultGraphCheckpointAutoTimeout {
@@ -255,6 +255,26 @@ func TestLoadFromEnvRaftCompactionModeValidation(t *testing.T) {
 	t.Setenv("MYCELD_CLUSTER_RAFT_COMPACTION_MODE", "auto")
 	if _, err := LoadFromEnv(); err == nil {
 		t.Fatal("expected invalid raft compaction mode to fail")
+	}
+}
+
+func TestLoadFromEnvRaftConservativePolicyRequiresTrigger(t *testing.T) {
+	t.Setenv("MYCELD_DATA_DIR", t.TempDir())
+	t.Setenv("MYCELD_CLUSTER_RAFT_COMPACTION_MODE", "conservative")
+	t.Setenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES", "0")
+	t.Setenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL", "0s")
+	t.Setenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES", "0")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("expected conservative raft snapshot policy without a trigger to fail")
+	}
+}
+
+func TestLoadFromEnvRaftSnapshotMinRetainMustBeBelowEntryThreshold(t *testing.T) {
+	t.Setenv("MYCELD_DATA_DIR", t.TempDir())
+	t.Setenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES", "128")
+	t.Setenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES", "128")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("expected snapshot minimum retained entries to be below entry threshold")
 	}
 }
 

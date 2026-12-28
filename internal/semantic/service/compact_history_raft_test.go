@@ -125,6 +125,18 @@ func TestHistoryCompactionRaftReplicatesRealWorkAndStopsWhenIdle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	emptyClaimInput := storesemantic.ClaimReadyWorkInput{Limit: 1, Now: time.Now().UTC(), LeaseDuration: time.Minute, ClaimedBy: "profile-test"}
+	for attempt := 0; attempt < 2; attempt++ {
+		claimed, err := maintenance.ClaimReadyWork(ctx, emptyClaimInput)
+		if err != nil || len(claimed) != 0 {
+			t.Fatalf("empty work claim attempt %d: claimed=%+v err=%v", attempt+1, claimed, err)
+		}
+	}
+	for _, nodeID := range peers {
+		if got := workClaimCommandCount(t, modules[nodeID]); got != 0 {
+			t.Fatalf("node %d recorded %d empty work.claim commands, want none", nodeID, got)
+		}
+	}
 	for revision := uint64(1); revision <= 2; revision++ {
 		if _, err := maintenance.AppendGraphDirtyEvent(ctx, domainsemantic.GraphDirtyEvent{TxnID: uuid.New(), SpaceID: spaceID, DomainIDs: []graphmodel.DomainID{domainID}, GraphRevision: revision, CommittedAt: time.Now().UTC()}); err != nil {
 			t.Fatalf("append event %d through Raft: %v", revision, err)
@@ -137,6 +149,11 @@ func TestHistoryCompactionRaftReplicatesRealWorkAndStopsWhenIdle(t *testing.T) {
 	claimed, err := maintenance.ClaimReadyWork(ctx, storesemantic.ClaimReadyWorkInput{Limit: 1, Now: time.Now().UTC(), LeaseDuration: time.Minute, ClaimedBy: "profile-test"})
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim work through Raft: claimed=%+v err=%v", claimed, err)
+	}
+	for _, nodeID := range peers {
+		if got := workClaimCommandCount(t, modules[nodeID]); got != 1 {
+			t.Fatalf("node %d recorded %d work.claim commands for ready work, want one", nodeID, got)
+		}
 	}
 	if err := maintenance.CompleteWork(ctx, item.ID, storesemantic.WorkResult{CompletedAt: time.Now().UTC(), Generation: claimed[0].Generation}); err != nil {
 		t.Fatalf("complete work through Raft: %v", err)
@@ -242,6 +259,14 @@ func TestHistoryCompactionRaftReplicatesRealWorkAndStopsWhenIdle(t *testing.T) {
 }
 
 func historyCompactCount(t *testing.T, module *Module) int {
+	return appliedCommandKindCount(t, module, "-history.compact-")
+}
+
+func workClaimCommandCount(t *testing.T, module *Module) int {
+	return appliedCommandKindCount(t, module, "-work.claim-")
+}
+
+func appliedCommandKindCount(t *testing.T, module *Module, marker string) int {
 	t.Helper()
 	f, err := os.Open(module.raftAppliedCommandsLogPath())
 	if os.IsNotExist(err) {
@@ -260,7 +285,7 @@ func historyCompactCount(t *testing.T, module *Module) int {
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
 			t.Fatalf("decode applied-command journal record: %v", err)
 		}
-		if strings.Contains(record.CommandID, "-history.compact-") {
+		if strings.Contains(record.CommandID, marker) {
 			count++
 		}
 	}

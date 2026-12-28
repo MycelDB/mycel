@@ -244,7 +244,11 @@ func TestCompositeStateMachineSnapshotRoundTrip(t *testing.T) {
 }
 
 func TestCompositeStateMachineSnapshotFailsClosedForUnsupportedChild(t *testing.T) {
-	_, err := (compositePartitionStateMachine{&testSnapshotRaftHandler{name: "graph", payload: []byte(`{}`)}, testRaftHandler{name: "blob"}}).Snapshot()
+	stateMachine := compositePartitionStateMachine{&testSnapshotRaftHandler{name: "graph", payload: []byte(`{}`)}, testRaftHandler{name: "blob"}}
+	if err := stateMachine.ValidateSnapshotContract(); err == nil || !strings.Contains(err.Error(), "cannot create snapshots") || !strings.Contains(err.Error(), "blob") {
+		t.Fatalf("ValidateSnapshotContract() error = %v, want unsupported child", err)
+	}
+	_, err := stateMachine.Snapshot()
 	if err == nil || !strings.Contains(err.Error(), "cannot create snapshots") || !strings.Contains(err.Error(), "blob") {
 		t.Fatalf("Snapshot() error = %v, want unsupported child", err)
 	}

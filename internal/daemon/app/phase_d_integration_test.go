@@ -18,6 +18,7 @@ import (
 	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	"github.com/myceldb/mycel/internal/clustering/partitioning"
 	graphmodel "github.com/myceldb/mycel/internal/graph/model"
 	graphservice "github.com/myceldb/mycel/internal/graph/service"
 	"github.com/myceldb/mycel/internal/identity/model"
@@ -39,9 +40,11 @@ import (
 
 type phaseDIntegrationCluster struct {
 	partitionCount uint32
+	electionTick   int
 	peers          []consensus.NodeID
 	dataDirs       map[consensus.NodeID]string
 	semanticConfig semanticservice.Config
+	snapshotPolicy consensus.SnapshotPolicy
 	nodes          map[consensus.NodeID]*phaseDIntegrationNode
 	routers        map[consensus.NodeID]*consensus.LocalMessageRouter
 	transport      consensus.RoutedTransport
@@ -83,9 +86,10 @@ type phaseDIntegrationNode struct {
 }
 
 func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cluster := newPhaseDIntegrationCluster(t, 4)
+	cluster.snapshotPolicy = consensus.SnapshotPolicy{SnapshotEntries: 5, SnapshotInterval: time.Hour, MinRetainEntries: 1}
 	cluster.start(ctx, t)
 	defer cluster.close()
 	cluster.waitForLeaders(ctx, t)
@@ -134,6 +138,29 @@ func TestPhaseDMultiSubsystemRaftConvergesAndRestarts(t *testing.T) {
 		t.Fatalf("DeleteVectorStore() error = %v", err)
 	}
 	cluster.waitForNoVectorStore(ctx, t, "phase-d-store")
+	partitionID, err := partitioning.PartitionForSpaceID(created.Space.SpaceID, cluster.partitionCount)
+	if err != nil {
+		t.Fatalf("PartitionForSpaceID() error = %v", err)
+	}
+	if err := consensus.WaitUntil(ctx, 20*time.Millisecond, func() bool {
+		for _, node := range cluster.nodes {
+			var systemSnapshot, partitionSnapshot bool
+			for _, group := range node.groups.Status() {
+				if group.GroupID == consensus.SystemGroupID && group.SnapshotIndex > 0 {
+					systemSnapshot = true
+				}
+				if group.GroupID == consensus.PartitionGroupID(partitionID.Uint32()) && group.SnapshotIndex > 0 {
+					partitionSnapshot = true
+				}
+			}
+			if !systemSnapshot || !partitionSnapshot {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("automatic snapshots did not reach system and active partition groups on every replica: %v", err)
+	}
 
 	cluster.restart(ctx, t)
 	cluster.waitForLeaders(ctx, t)
@@ -523,7 +550,7 @@ func newPhaseDIntegrationCluster(t *testing.T, partitionCount uint32) *phaseDInt
 	for _, id := range peers {
 		dataDirs[id] = filepath.Join(t.TempDir(), fmt.Sprintf("node-%d", id))
 	}
-	return &phaseDIntegrationCluster{partitionCount: partitionCount, peers: peers, dataDirs: dataDirs, captureLogs: os.Getenv("MYCELD_RUN_ISSUE313_BASELINE") == "1", logs: map[consensus.NodeID]*phaseDLogBuffer{}}
+	return &phaseDIntegrationCluster{partitionCount: partitionCount, electionTick: 20, peers: peers, dataDirs: dataDirs, captureLogs: os.Getenv("MYCELD_RUN_ISSUE313_BASELINE") == "1", logs: map[consensus.NodeID]*phaseDLogBuffer{}}
 }
 
 func (c *phaseDIntegrationCluster) start(ctx context.Context, t *testing.T) {
@@ -567,11 +594,15 @@ func (c *phaseDIntegrationCluster) enableRaftForNode(id consensus.NodeID, node *
 
 func (c *phaseDIntegrationCluster) startGroupsForNode(ctx context.Context, t *testing.T, node *phaseDIntegrationNode, recoverEmptyStorageRejoin bool) {
 	t.Helper()
+	electionTick := c.electionTick
+	if electionTick <= 0 {
+		electionTick = 20
+	}
 	mg, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: node.id, PeerNodeIDs: c.peers, PartitionCount: c.partitionCount, Transport: c.transport, StorageDir: filepath.Join(node.dataDir, "meta", "raft"), StateMachines: consensus.StateMachineFactoryFunc{System: func() consensus.StateMachine {
 		return compositeSystemStateMachine{consensus.NewSystemStateMachine(), catalogservice.RaftStateMachine{Module: node.catalog}, inferenceservice.AuthorizationRaftStateMachine{Module: node.inference}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionCount: c.partitionCount}}
 	}, Partition: func(partitionID uint32) consensus.StateMachine {
 		return compositePartitionStateMachine{spaceservice.RaftStateMachine{Module: node.space, PartitionID: partitionID, PartitionCount: c.partitionCount}, schemaservice.RaftStateMachine{Manager: node.schema.SchemaManager, PartitionID: partitionID, PartitionCount: c.partitionCount}, graphservice.RaftStateMachine{Module: node.graph, PartitionID: partitionID, PartitionCount: c.partitionCount}, blobservice.RaftStateMachine{Module: node.blob, PartitionID: partitionID, PartitionCount: c.partitionCount}, semanticservice.RaftStateMachine{Module: node.semantic, PartitionID: partitionID, PartitionCount: c.partitionCount}, node.projections.NewRaftStateMachine(partitionID)}
-	}}, ElectionTick: 20, HeartbeatTick: 1, RecoverEmptyStorageRejoin: recoverEmptyStorageRejoin})
+	}}, ElectionTick: electionTick, HeartbeatTick: 1, RecoverEmptyStorageRejoin: recoverEmptyStorageRejoin, SnapshotPolicy: c.snapshotPolicy})
 	if err != nil {
 		t.Fatalf("StartMultiGroup(%d) error = %v", node.id, err)
 	}

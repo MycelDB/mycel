@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 
 	"github.com/myceldb/mycel/internal/encryption"
@@ -98,6 +99,27 @@ func (s *PersistentStorage) LastIndex() (uint64, error) {
 	defer s.mu.Unlock()
 	return s.memory.LastIndex()
 }
+
+func (s *PersistentStorage) RetainedLogBytes() (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := filepath.Join(s.dir, "entries.log")
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		info, err = os.Stat(filepath.Join(s.dir, "entries.pb"))
+	}
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if info.IsDir() {
+		return 0, fmt.Errorf("raft entries path %s is a directory", path)
+	}
+	return info.Size(), nil
+}
+
 func (s *PersistentStorage) FirstIndex() (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,13 +202,45 @@ func (s *PersistentStorage) CreateSnapshot(i uint64, cs *raftpb.ConfState, data 
 func (s *PersistentStorage) Compact(compactIndex uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	first, err := s.memory.FirstIndex()
+	if err != nil {
+		return err
+	}
+	last, err := s.memory.LastIndex()
+	if err != nil {
+		return err
+	}
+	if compactIndex > last {
+		return fmt.Errorf("compact index %d exceeds raft last index %d", compactIndex, last)
+	}
+	if compactIndex < first {
+		cut := sort.Search(len(s.entries), func(i int) bool { return s.entries[i].Index > compactIndex })
+		if cut == 0 {
+			return raft.ErrCompacted
+		}
+		entries := append([]raftpb.Entry(nil), s.entries[cut:]...)
+		if err := s.writeEntriesLogAtomic("entries.log", entries); err != nil {
+			return err
+		}
+		s.entries = entries
+		return nil
+	}
+	var entries []raftpb.Entry
+	if compactIndex < last {
+		entries, err = s.memory.Entries(compactIndex+1, last+1, ^uint64(0))
+		if err != nil {
+			return err
+		}
+		entries = append([]raftpb.Entry(nil), entries...)
+	}
+	if err := s.writeEntriesLogAtomic("entries.log", entries); err != nil {
+		return err
+	}
 	if err := s.memory.Compact(compactIndex); err != nil {
 		return err
 	}
-	if err := s.reloadEntriesFromMemory(); err != nil {
-		return err
-	}
-	return s.writeEntries("entries.pb", "entries.log", s.entries)
+	s.entries = entries
+	return nil
 }
 
 func (s *PersistentStorage) SetConfState(cs raftpb.ConfState) error {

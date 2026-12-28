@@ -270,7 +270,7 @@ Initial implementation complete for current composite children. Identity user/ad
 
 ### Status
 
-Initial configuration boundary complete. `MYCELD_CLUSTER_RAFT_COMPACTION_MODE` defaults to `off`; threshold knobs are parsed/validated but no automatic production compaction loop is enabled. This preserves the conservative boundary until lagging-follower install tests, atomic restore hardening, and soak gates pass.
+Historical initial configuration boundary superseded by the conservative automatic snapshot/compaction cadence documented in the current Raft operations procedure. Snapshot/replay/rejoin, multi-subsystem restart tests, and the default-policy in-process soak pass; Compose/K3s snapshot-only follower catch-up and production release qualification remain required. See the [Mycel #483 automatic snapshot soak evidence](mycel-483-automatic-snapshot-soak-evidence.md).
 
 Only after subsystem coverage is complete.
 
@@ -305,7 +305,7 @@ Only after subsystem coverage is complete.
 
 ### Status
 
-Initial soak flag plumbing complete. `testClusterSoak.sh` accepts `MYCEL_CLUSTER_SOAK_WRITES`, `MYCEL_CLUSTER_SOAK_FORCE_SNAPSHOTS`, and `MYCEL_CLUSTER_SOAK_REPLACE_PVC`; forced snapshots and PVC replacement currently fail explicitly instead of silently doing nothing or mutating volumes without a safe harness.
+The default automatic snapshot policy passed a local in-process soak with active writes, idle windows, restart, and failover; the [sanitized evidence report](mycel-483-automatic-snapshot-soak-evidence.md) records scope and results. `testClusterSoak.sh` still accepts `MYCEL_CLUSTER_SOAK_WRITES`, `MYCEL_CLUSTER_SOAK_FORCE_SNAPSHOTS`, and `MYCEL_CLUSTER_SOAK_REPLACE_PVC`; forced snapshots and PVC replacement fail explicitly. Compose/K3s snapshot-only follower catch-up remains outstanding.
 
 ### Tasks
 
@@ -335,7 +335,7 @@ Workload:
 
 ### Acceptance
 
-- Optional soak proves snapshot-only catch-up in Compose/K3s before enabling production compaction by default.
+- Optional Compose/K3s soak proves snapshot-only catch-up before release qualification of the default automatic compaction policy.
 
 ## Phase B2.8 — Documentation and operator guidance
 

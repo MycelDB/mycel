@@ -215,6 +215,16 @@ func (w *walMaintenanceManager) ClaimReadyWork(ctx context.Context, in storesema
 	if in.ClaimedBy == "" {
 		in.ClaimedBy = "semantic-worker"
 	}
+	// This leader-local preflight avoids a durable empty claim. It does not claim
+	// or mutate work; any item arriving after the read is picked up on the next
+	// worker poll, while actual lease transitions remain Raft-owned below.
+	readyItems, err := w.inner.ListDirtyWorkItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !storesemantic.HasReadyWorkToClaim(readyItems, in.Now) {
+		return []domainsemantic.SemanticDirtyWorkItem{}, nil
+	}
 	if err := w.module.commitMaintenanceMutation(ctx, maintenanceMutationRecord{Kind: "work.claim", SpaceID: w.spaceID, Payload: raw(in)}); err != nil {
 		return nil, err
 	}
