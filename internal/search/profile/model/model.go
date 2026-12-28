@@ -723,10 +723,14 @@ func digestJSON(value any) (string, error) {
 }
 
 func isDigest(value string) bool {
-	if !strings.HasPrefix(value, "sha256:") || len(value) != len("sha256:")+64 {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "sha256:") {
+		value = strings.TrimPrefix(value, "sha256:")
+	}
+	if len(value) != 64 {
 		return false
 	}
-	_, err := hex.DecodeString(strings.TrimPrefix(value, "sha256:"))
+	_, err := hex.DecodeString(value)
 	return err == nil
 }
 func finite(value float64) bool         { return !math.IsNaN(value) && !math.IsInf(value, 0) }

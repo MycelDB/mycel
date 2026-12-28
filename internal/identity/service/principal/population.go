@@ -33,6 +33,9 @@ func (m *Module) ClassifyDomainAccessPopulation(ctx context.Context, spaceID, do
 	if spaceID == "" || domainID == "" {
 		return DomainAccessPopulation{}, fmt.Errorf("space_id and domain_id are required")
 	}
+	if forwarder := m.populationReadForwarderForReplica(); forwarder != nil {
+		return forwarder.ForwardDomainAccessPopulationRead(ctx, spaceID, domainID)
+	}
 	if err := m.EnsureLinearizableRead(ctx); err != nil {
 		return DomainAccessPopulation{}, err
 	}

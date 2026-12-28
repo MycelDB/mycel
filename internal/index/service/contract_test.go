@@ -41,7 +41,7 @@ func TestCatalogContractResolverPinsDefinitionsAndType(t *testing.T) {
 	}
 	authority.history[1] = cloneSchema(authority.current)
 	resolver, err := NewCatalogContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{
-		ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "space-a", Dimensions: 4,
+		ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "openai/text-embedding-3-small/v1", Dimensions: 4,
 		NumericalContract:     catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricInnerProduct, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true},
 		StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleDeprecated,
 	}})
@@ -54,6 +54,29 @@ func TestCatalogContractResolverPinsDefinitionsAndType(t *testing.T) {
 	}
 	if contract.EmbeddingTypeID != typeID || contract.EmbeddingTypeFingerprint != fingerprint || contract.Dimensions != 4 || contract.Metric != "INNER_PRODUCT" || len(contract.Dependencies) != 2 {
 		t.Fatalf("ResolveVectorContract() = %#v", contract)
+	}
+}
+
+func TestCatalogContractResolverRejectsDefinitionOutsideWorkspace(t *testing.T) {
+	domainID := uuid.New()
+	authority := newFakeAuthority(domainID)
+	typeID := uuid.NewString()
+	versionID := definitionmodel.VersionID(uuid.NewString())
+	fingerprint, _ := populationDigestForTest("type")
+	authority.current.Catalog.EmbeddingDefinitionVersions[versionID] = definitionmodel.Version{
+		ID: versionID, DefinitionID: definitionmodel.ID(uuid.NewString()), Version: 1, SpaceID: "another-workspace", DomainID: domainID.String(),
+		EmbeddingTypeID: typeID, EmbeddingTypeFingerprint: fingerprint, ClaimBindingState: catalogmodel.LocalClaimBound,
+		StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady,
+	}
+	authority.history[1] = cloneSchema(authority.current)
+	resolver, err := NewCatalogContractResolver(authority, fakeEmbeddingTypes{value: catalogmodel.EmbeddingType{
+		ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "openai/text-embedding-3-small/v1", StructuralFingerprint: fingerprint, Lifecycle: catalogmodel.LifecycleActive,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.ResolveVectorContract(context.Background(), Scope{SpaceID: "workspace-a", DomainID: domainID.String()}, []string{string(versionID)}, typeID); err == nil {
+		t.Fatal("ResolveVectorContract() accepted a definition version from another workspace")
 	}
 }
 

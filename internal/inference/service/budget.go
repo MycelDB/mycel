@@ -837,7 +837,11 @@ func (m *Module) completeInvocationBudget(req inferenceruntime.InvokeRequest, co
 
 func invocationInputTokenReservation(req inferenceruntime.InvokeRequest, resolved inferenceruntime.ResolveResult, limits domaininference.BudgetLimits) (int64, error) {
 	required := limits.MaxInputTokensPerRequest > 0 || limits.MaxInputTokens > 0 || limits.MaxEstimatedCostMicros > 0
-	if !required {
+	// The in-process fake embedding connector has an authoritative deterministic
+	// tokenizer. Reserve that exact usage even when the budget leaves aggregate
+	// input-token ceilings unset; otherwise completion accounting turns every
+	// valid fake embedding into reservation_exceeded.
+	if !required && !(req.Resolve.Operation == domaininference.OperationEmbeddings && resolved.Endpoint.ConnectorType == domaininference.ConnectorFake) {
 		return 0, nil
 	}
 	var tokens int64

@@ -31,6 +31,21 @@ func TestCanonicalCapabilityPreservesSemanticManage(t *testing.T) {
 	}
 }
 
+func TestSpaceRolesIncludeEmbeddingTypeReadForSemanticRetrieval(t *testing.T) {
+	for _, role := range []string{RoleSpaceEditor, RoleSpaceViewer} {
+		if !hasPolicyString(RoleCapabilities(role), "embedding.type.read") {
+			t.Fatalf("%s capabilities do not include embedding.type.read", role)
+		}
+	}
+}
+
+func TestManagedGenerationRoleCanReadSpaceSecurityRevisions(t *testing.T) {
+	caps := RoleCapabilities(RoleManagedGeneration)
+	if !hasPolicyString(caps, "space.read") || !hasPolicyString(caps, "derived.data.read") || !hasPolicyString(caps, "embedding.set.write") {
+		t.Fatalf("managed generation capabilities = %v", caps)
+	}
+}
+
 func TestRoleCapabilitiesIncludeSemanticManage(t *testing.T) {
 	caps := RoleCapabilities(RoleSemanticAdmin)
 	if !hasPolicyString(caps, "semantic.search") || !hasPolicyString(caps, "semantic.manage") || !hasPolicyString(caps, "index.manage") || !hasPolicyString(caps, "retrieval.execute") || !hasPolicyString(caps, "retrieval.explain") {
