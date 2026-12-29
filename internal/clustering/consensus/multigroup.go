@@ -66,6 +66,8 @@ type MultiGroupOptions struct {
 	// leader progress beyond its local log. This is intended for orchestrated PVC
 	// replacement recovery, not ordinary unit-test fresh bootstraps.
 	RecoverEmptyStorageRejoin bool
+
+	SnapshotPolicy SnapshotPolicy
 }
 
 type StateMachineFactory interface {
@@ -97,6 +99,7 @@ type MultiGroup struct {
 	storageDir                string
 	encryption                *encryption.Service
 	recoverEmptyStorageRejoin bool
+	snapshotPolicy            SnapshotPolicy
 	readBarrierShutdown       chan struct{}
 	stopReadBarriersOnce      sync.Once
 }
@@ -105,13 +108,13 @@ func StartMultiGroup(ctx context.Context, opts MultiGroupOptions) (*MultiGroup, 
 	if opts.NodeID == 0 || len(opts.PeerNodeIDs) == 0 || opts.PartitionCount == 0 || opts.Transport == nil || opts.StateMachines == nil {
 		return nil, fmt.Errorf("node id, peers, partition count, transport, and state machines are required")
 	}
-	mg := &MultiGroup{nodeID: opts.NodeID, peerNodeIDs: append([]NodeID(nil), opts.PeerNodeIDs...), partitionCount: opts.PartitionCount, transport: opts.Transport, stateMachines: opts.StateMachines, electionTick: opts.ElectionTick, heartbeatTick: opts.HeartbeatTick, groups: map[GroupID]*Group{}, preferred: map[GroupID]NodeID{}, storageDir: opts.StorageDir, encryption: opts.Encryption, recoverEmptyStorageRejoin: opts.RecoverEmptyStorageRejoin, readBarrierShutdown: make(chan struct{})}
+	mg := &MultiGroup{nodeID: opts.NodeID, peerNodeIDs: append([]NodeID(nil), opts.PeerNodeIDs...), partitionCount: opts.PartitionCount, transport: opts.Transport, stateMachines: opts.StateMachines, electionTick: opts.ElectionTick, heartbeatTick: opts.HeartbeatTick, groups: map[GroupID]*Group{}, preferred: map[GroupID]NodeID{}, storageDir: opts.StorageDir, encryption: opts.Encryption, recoverEmptyStorageRejoin: opts.RecoverEmptyStorageRejoin, snapshotPolicy: opts.SnapshotPolicy, readBarrierShutdown: make(chan struct{})}
 	systemStorage, err := systemGroupStorage(opts.StorageDir, opts.Encryption)
 	if err != nil {
 		return nil, err
 	}
 	systemJoinExisting := opts.RecoverEmptyStorageRejoin && systemStorage != nil && !hasPersistentRaftState(systemStorage)
-	system, err := StartGroup(ctx, GroupOptions{ID: SystemGroupID, NodeID: opts.NodeID, Peers: opts.PeerNodeIDs, PartitionCount: opts.PartitionCount, StateMachine: opts.StateMachines.SystemStateMachine(), Transport: opts.Transport, ElectionTick: opts.ElectionTick, HeartbeatTick: opts.HeartbeatTick, Storage: systemStorage, ReplayCommittedEntries: true, JoinExisting: systemJoinExisting, readBarrierShutdown: mg.readBarrierShutdown})
+	system, err := StartGroup(ctx, GroupOptions{ID: SystemGroupID, NodeID: opts.NodeID, Peers: opts.PeerNodeIDs, PartitionCount: opts.PartitionCount, StateMachine: opts.StateMachines.SystemStateMachine(), Transport: opts.Transport, ElectionTick: opts.ElectionTick, HeartbeatTick: opts.HeartbeatTick, Storage: systemStorage, ReplayCommittedEntries: true, JoinExisting: systemJoinExisting, SnapshotPolicy: opts.SnapshotPolicy, readBarrierShutdown: mg.readBarrierShutdown})
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +147,7 @@ func (m *MultiGroup) StartPartitionGroups(ctx context.Context, meta SystemMetada
 	electionTick := m.electionTick
 	heartbeatTick := m.heartbeatTick
 	recoverEmptyStorageRejoin := m.recoverEmptyStorageRejoin
+	snapshotPolicy := m.snapshotPolicy
 	m.mu.RUnlock()
 	if len(peers) == 0 {
 		peers = fallbackPeers
@@ -216,7 +220,7 @@ func (m *MultiGroup) StartPartitionGroups(ctx context.Context, meta SystemMetada
 			return err
 		}
 		joinExisting := recoverEmptyStorageRejoin && storage != nil && !hasPersistentRaftState(storage)
-		g, err := StartGroup(ctx, GroupOptions{ID: item.groupID, NodeID: nodeID, Peers: item.replicas, PartitionCount: partitionCount, StateMachine: stateMachines.PartitionStateMachine(item.partitionID), Transport: transport, ElectionTick: electionTick, HeartbeatTick: heartbeatTick, Storage: storage, ReplayCommittedEntries: storage != nil, JoinExisting: joinExisting, readBarrierShutdown: m.readBarrierShutdown})
+		g, err := StartGroup(ctx, GroupOptions{ID: item.groupID, NodeID: nodeID, Peers: item.replicas, PartitionCount: partitionCount, StateMachine: stateMachines.PartitionStateMachine(item.partitionID), Transport: transport, ElectionTick: electionTick, HeartbeatTick: heartbeatTick, Storage: storage, ReplayCommittedEntries: storage != nil, JoinExisting: joinExisting, SnapshotPolicy: snapshotPolicy, readBarrierShutdown: m.readBarrierShutdown})
 		if err != nil {
 			cleanupStarted()
 			return err

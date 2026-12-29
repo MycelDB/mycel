@@ -15,55 +15,59 @@ import (
 )
 
 const (
-	DefaultMode                             = "standalone"
-	DefaultLogLevel                         = "info"
-	DefaultLogFormat                        = "text"
-	DefaultLogMaxBytes                      = daemonlogging.DefaultMaxBytes
-	DefaultLogMaxFiles                      = daemonlogging.DefaultMaxFiles
-	DefaultGRPCAddr                         = "127.0.0.1:9091"
-	DefaultBootstrapAdminUsername           = "admin"
-	DefaultSemanticDirtyCooldown            = 120 * time.Second
-	DefaultSemanticAnalyzerInterval         = 5 * time.Second
-	DefaultSemanticWorkerInterval           = 5 * time.Second
-	DefaultSemanticWorkerCount              = 2
-	DefaultSemanticMaxBatchSize             = 100
-	DefaultSemanticMaxConcurrentProvider    = 4
-	DefaultSemanticMaxRequestsPerMinute     = 60
-	DefaultSemanticMaxTokensPerMinute       = 100000
-	DefaultSemanticProviderConcurrent       = 2
-	DefaultSemanticCredentialConcurrent     = 1
-	DefaultSemanticCredentialRequestsPerMin = 30
-	DefaultSemanticCredentialTokensPerMin   = 50000
-	DefaultSearchHybridRRFK                 = 60.0
-	DefaultBackupInterval                   = 24 * time.Hour
-	DefaultBackupRetentionCount             = 7
-	DefaultBackupCompression                = "zip"
-	DefaultBackupQuiesceDrainTimeout        = 2 * time.Minute
-	DefaultBackupTimeout                    = 30 * time.Minute
-	DefaultBackupRetryAfter                 = 5 * time.Second
-	DefaultBackupStatusHistoryLimit         = 20
-	DefaultAccessTokenTTL                   = 15 * time.Minute
-	DefaultAccessTokenSigningSecretFileName = "access-token-signing-secret.b64"
-	DefaultWALSegmentBytes                  = int64(64 * 1024 * 1024)
-	DefaultWALSyncPolicy                    = "always"
-	DefaultGraphCheckpointAutoInterval      = time.Minute
-	DefaultGraphCheckpointAutoRevisions     = 10000
-	DefaultGraphCheckpointAutoTimeout       = 30 * time.Second
-	DefaultGraphTransactionMaxOperations    = 4096
-	DefaultGraphTransactionMaxCommandBytes  = 8 * 1024 * 1024
-	DefaultGraphTransactionMaxStagedBytes   = 16 * 1024 * 1024
-	DefaultGraphTransactionMaxAge           = 10 * time.Minute
-	DefaultEncryptionAtRest                 = encryption.ModeDisabled
-	DefaultBlobBackend                      = "local"
-	DefaultClusterDiscoveryInterval         = 5 * time.Second
-	DefaultClusterRaftNodeCount             = 3
-	DefaultClusterRaftPartitionCount        = 64
-	DefaultClusterRaftReplicaFactor         = 3
-	DefaultClusterRaftLocalNodeID           = 1
-	DefaultClusterRaftElectionTick          = 25
-	DefaultClusterRaftHeartbeatTick         = 1
-	DefaultClusterRaftSendTimeout           = 500 * time.Millisecond
-	DefaultClusterRaftCompactionMode        = "off"
+	DefaultMode                                = "standalone"
+	DefaultLogLevel                            = "info"
+	DefaultLogFormat                           = "text"
+	DefaultLogMaxBytes                         = daemonlogging.DefaultMaxBytes
+	DefaultLogMaxFiles                         = daemonlogging.DefaultMaxFiles
+	DefaultGRPCAddr                            = "127.0.0.1:9091"
+	DefaultBootstrapAdminUsername              = "admin"
+	DefaultSemanticDirtyCooldown               = 120 * time.Second
+	DefaultSemanticAnalyzerInterval            = 5 * time.Second
+	DefaultSemanticWorkerInterval              = 5 * time.Second
+	DefaultSemanticWorkerCount                 = 2
+	DefaultSemanticMaxBatchSize                = 100
+	DefaultSemanticMaxConcurrentProvider       = 4
+	DefaultSemanticMaxRequestsPerMinute        = 60
+	DefaultSemanticMaxTokensPerMinute          = 100000
+	DefaultSemanticProviderConcurrent          = 2
+	DefaultSemanticCredentialConcurrent        = 1
+	DefaultSemanticCredentialRequestsPerMin    = 30
+	DefaultSemanticCredentialTokensPerMin      = 50000
+	DefaultSearchHybridRRFK                    = 60.0
+	DefaultBackupInterval                      = 24 * time.Hour
+	DefaultBackupRetentionCount                = 7
+	DefaultBackupCompression                   = "zip"
+	DefaultBackupQuiesceDrainTimeout           = 2 * time.Minute
+	DefaultBackupTimeout                       = 30 * time.Minute
+	DefaultBackupRetryAfter                    = 5 * time.Second
+	DefaultBackupStatusHistoryLimit            = 20
+	DefaultAccessTokenTTL                      = 15 * time.Minute
+	DefaultAccessTokenSigningSecretFileName    = "access-token-signing-secret.b64"
+	DefaultWALSegmentBytes                     = int64(64 * 1024 * 1024)
+	DefaultWALSyncPolicy                       = "always"
+	DefaultGraphCheckpointAutoInterval         = time.Minute
+	DefaultGraphCheckpointAutoRevisions        = 10000
+	DefaultGraphCheckpointAutoTimeout          = 30 * time.Second
+	DefaultGraphTransactionMaxOperations       = 4096
+	DefaultGraphTransactionMaxCommandBytes     = 8 * 1024 * 1024
+	DefaultGraphTransactionMaxStagedBytes      = 16 * 1024 * 1024
+	DefaultGraphTransactionMaxAge              = 10 * time.Minute
+	DefaultEncryptionAtRest                    = encryption.ModeDisabled
+	DefaultBlobBackend                         = "local"
+	DefaultClusterDiscoveryInterval            = 5 * time.Second
+	DefaultClusterRaftNodeCount                = 3
+	DefaultClusterRaftPartitionCount           = 64
+	DefaultClusterRaftReplicaFactor            = 3
+	DefaultClusterRaftLocalNodeID              = 1
+	DefaultClusterRaftElectionTick             = 25
+	DefaultClusterRaftHeartbeatTick            = 1
+	DefaultClusterRaftSendTimeout              = 500 * time.Millisecond
+	DefaultClusterRaftCompactionMode           = "conservative"
+	DefaultClusterRaftSnapshotEntries          = 1000
+	DefaultClusterRaftSnapshotInterval         = 10 * time.Minute
+	DefaultClusterRaftSnapshotMaxLogBytes      = 1 << 20
+	DefaultClusterRaftSnapshotMinRetainEntries = 128
 )
 
 type SemanticThrottleConfig struct {
@@ -311,10 +315,10 @@ func LoadFromEnv() (Config, error) {
 			RaftSendTimeout:                parseDurationEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SEND_TIMEOUT"), DefaultClusterRaftSendTimeout),
 			RaftEmptyStorageRejoinRecovery: parseBoolEnv(os.Getenv("MYCELD_CLUSTER_RAFT_EMPTY_STORAGE_REJOIN_RECOVERY")),
 			RaftCompactionMode:             valueOrDefault(os.Getenv("MYCELD_CLUSTER_RAFT_COMPACTION_MODE"), DefaultClusterRaftCompactionMode),
-			RaftSnapshotEntries:            parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES"), 0),
-			RaftSnapshotInterval:           parseDurationEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL"), 0),
-			RaftSnapshotMaxLogBytes:        int64(parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES"), 0)),
-			RaftSnapshotMinRetainEntries:   parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES"), 0),
+			RaftSnapshotEntries:            parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES"), DefaultClusterRaftSnapshotEntries),
+			RaftSnapshotInterval:           parseDurationEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL"), DefaultClusterRaftSnapshotInterval),
+			RaftSnapshotMaxLogBytes:        int64(parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES"), DefaultClusterRaftSnapshotMaxLogBytes)),
+			RaftSnapshotMinRetainEntries:   parseIntEnv(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES"), DefaultClusterRaftSnapshotMinRetainEntries),
 		},
 		Automation: AutomationConfig{
 			WorkerEnabled:     parseBoolEnvDefault(os.Getenv("MYCELD_AUTOMATION_WORKER_ENABLED"), true),
@@ -382,6 +386,13 @@ func LoadFromEnv() (Config, error) {
 	if strings.TrimSpace(os.Getenv("MYCELD_LOG_MAX_FILES")) != "" && cfg.LogMaxFiles <= 0 {
 		return Config{}, fmt.Errorf("MYCELD_LOG_MAX_FILES must be positive")
 	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Cluster.RaftCompactionMode), "conservative") &&
+		cfg.Cluster.RaftSnapshotEntries == 0 && cfg.Cluster.RaftSnapshotInterval == 0 && cfg.Cluster.RaftSnapshotMaxLogBytes == 0 &&
+		strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES")) != "" &&
+		strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL")) != "" &&
+		strings.TrimSpace(os.Getenv("MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES")) != "" {
+		return Config{}, fmt.Errorf("conservative Raft snapshot policy requires an entry, interval, or log-byte trigger")
+	}
 	return cfg, cfg.Validate()
 }
 
@@ -422,6 +433,18 @@ func (c Config) Normalize() Config {
 	}
 	if c.GraphTransaction.MaxAge == 0 {
 		c.GraphTransaction.MaxAge = DefaultGraphTransactionMaxAge
+	}
+	compactionMode := strings.ToLower(strings.TrimSpace(c.Cluster.RaftCompactionMode))
+	if compactionMode == "" {
+		compactionMode = DefaultClusterRaftCompactionMode
+	}
+	if compactionMode == "conservative" && c.Cluster.RaftSnapshotEntries == 0 && c.Cluster.RaftSnapshotInterval == 0 && c.Cluster.RaftSnapshotMaxLogBytes == 0 {
+		c.Cluster.RaftSnapshotEntries = DefaultClusterRaftSnapshotEntries
+		c.Cluster.RaftSnapshotInterval = DefaultClusterRaftSnapshotInterval
+		c.Cluster.RaftSnapshotMaxLogBytes = DefaultClusterRaftSnapshotMaxLogBytes
+		if c.Cluster.RaftSnapshotMinRetainEntries == 0 {
+			c.Cluster.RaftSnapshotMinRetainEntries = DefaultClusterRaftSnapshotMinRetainEntries
+		}
 	}
 	return c
 }
@@ -649,6 +672,12 @@ func (c ClusterConfig) Validate() error {
 	}
 	if c.RaftSnapshotMinRetainEntries < 0 {
 		return fmt.Errorf("MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES must be positive")
+	}
+	if mode == "conservative" && c.RaftSnapshotEntries == 0 && c.RaftSnapshotInterval == 0 && c.RaftSnapshotMaxLogBytes == 0 {
+		return fmt.Errorf("conservative Raft snapshot policy requires an entry, interval, or log-byte trigger")
+	}
+	if mode == "conservative" && c.RaftSnapshotEntries > 0 && c.RaftSnapshotMinRetainEntries >= c.RaftSnapshotEntries {
+		return fmt.Errorf("MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES must be lower than MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES")
 	}
 	if len(c.RaftNodeAddrs) > 0 {
 		if len(c.RaftNodeAddrs) != nodeCount {

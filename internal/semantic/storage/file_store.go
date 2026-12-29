@@ -2285,6 +2285,21 @@ func workItemTerminal(status domainsemantic.SemanticDirtyWorkStatus) bool {
 	return status == domainsemantic.SemanticDirtyWorkStatusComplete || status == domainsemantic.SemanticDirtyWorkStatusFailed || status == domainsemantic.SemanticDirtyWorkStatusCancelled
 }
 
+// HasReadyWorkToClaim reports whether a claim at now could change durable work state.
+// It shares the exact eligibility predicate used by ClaimReadyWork so callers can
+// avoid proposing an empty Raft claim without duplicating lease/retry semantics.
+func HasReadyWorkToClaim(items []domainsemantic.SemanticDirtyWorkItem, now time.Time) bool {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	for _, item := range items {
+		if workItemReady(item, now) {
+			return true
+		}
+	}
+	return false
+}
+
 func workItemReady(item domainsemantic.SemanticDirtyWorkItem, now time.Time) bool {
 	if item.Status == domainsemantic.SemanticDirtyWorkStatusPending {
 		return item.EarliestRunAt == nil || !item.EarliestRunAt.After(now)

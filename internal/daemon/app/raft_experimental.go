@@ -71,12 +71,20 @@ func (s compositeSystemStateMachine) RestoreSnapshot(data []byte) error {
 	return restoreCompositeRaftStateMachine("system", data, []consensus.StateMachine(s))
 }
 
+func (s compositeSystemStateMachine) ValidateSnapshotContract() error {
+	return validateCompositeRaftSnapshotContract("system", []consensus.StateMachine(s))
+}
+
 func (s compositePartitionStateMachine) Snapshot() ([]byte, error) {
 	return snapshotCompositeRaftStateMachine("partition", nil, []consensus.StateMachine(s))
 }
 
 func (s compositePartitionStateMachine) RestoreSnapshot(data []byte) error {
 	return restoreCompositeRaftStateMachine("partition", data, []consensus.StateMachine(s))
+}
+
+func (s compositePartitionStateMachine) ValidateSnapshotContract() error {
+	return validateCompositeRaftSnapshotContract("partition", []consensus.StateMachine(s))
 }
 
 func applyCompositeRaftCommand(ctx context.Context, apply consensus.ApplyContext, cmd consensus.RaftCommand, kind string, sms []consensus.StateMachine) error {
@@ -157,6 +165,30 @@ func raftHandlerNames(matches []raftStateMachineMatch) []string {
 		out = append(out, match.Name)
 	}
 	return out
+}
+
+func validateCompositeRaftSnapshotContract(groupKind string, sms []consensus.StateMachine) error {
+	seen := map[string]struct{}{}
+	for idx, sm := range sms {
+		if sm == nil {
+			continue
+		}
+		name := raftStateMachineName(idx, sm)
+		if _, exists := seen[name]; exists {
+			return fmt.Errorf("duplicate %s raft snapshot child %q", groupKind, name)
+		}
+		seen[name] = struct{}{}
+		if neutral, ok := sm.(raftSnapshotNeutral); ok && neutral.RaftSnapshotNeutral() {
+			continue
+		}
+		if _, ok := sm.(consensus.StateMachineSnapshotter); !ok {
+			return fmt.Errorf("%s raft snapshot child %q cannot create snapshots", groupKind, name)
+		}
+		if _, ok := sm.(consensus.StateMachineSnapshotRestorer); !ok {
+			return fmt.Errorf("%s raft snapshot child %q cannot restore snapshots", groupKind, name)
+		}
+	}
+	return nil
 }
 
 func snapshotCompositeRaftStateMachine(groupKind string, partitionID *uint32, sms []consensus.StateMachine) ([]byte, error) {
@@ -312,7 +344,11 @@ func initializeExperimentalRaft(ctx context.Context, rt *daemonruntime.Runtime, 
 	if strings.TrimSpace(rt.Config.DataDir) != "" {
 		storageDir = filepath.Join(rt.Config.DataDir, "meta", "raft")
 	}
-	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: consensus.NodeID(cfg.RaftLocalNodeID), PeerNodeIDs: peers, PartitionCount: uint32(cfg.RaftPartitionCount), Transport: transport, StateMachines: factory, ElectionTick: cfg.RaftElectionTick, HeartbeatTick: cfg.RaftHeartbeatTick, StorageDir: storageDir, Encryption: rt.Encryption, DeferPartitionGroups: true, RecoverEmptyStorageRejoin: cfg.RaftEmptyStorageRejoinRecovery})
+	snapshotPolicy := consensus.SnapshotPolicy{}
+	if strings.EqualFold(strings.TrimSpace(cfg.RaftCompactionMode), "conservative") {
+		snapshotPolicy = consensus.SnapshotPolicy{SnapshotEntries: uint64(cfg.RaftSnapshotEntries), SnapshotInterval: cfg.RaftSnapshotInterval, MaxLogBytes: cfg.RaftSnapshotMaxLogBytes, MinRetainEntries: uint64(cfg.RaftSnapshotMinRetainEntries)}
+	}
+	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{NodeID: consensus.NodeID(cfg.RaftLocalNodeID), PeerNodeIDs: peers, PartitionCount: uint32(cfg.RaftPartitionCount), Transport: transport, StateMachines: factory, ElectionTick: cfg.RaftElectionTick, HeartbeatTick: cfg.RaftHeartbeatTick, StorageDir: storageDir, Encryption: rt.Encryption, DeferPartitionGroups: true, RecoverEmptyStorageRejoin: cfg.RaftEmptyStorageRejoinRecovery, SnapshotPolicy: snapshotPolicy})
 	if err != nil {
 		return fmt.Errorf("start experimental raft groups: %w", err)
 	}
@@ -338,7 +374,7 @@ func initializeExperimentalRaft(ctx context.Context, rt *daemonruntime.Runtime, 
 		}
 	}()
 	if rt.Logger != nil {
-		rt.Logger.Info("experimental raft groups started", "local_node_id", cfg.RaftLocalNodeID, "node_count", cfg.RaftNodeCount, "partition_count", cfg.RaftPartitionCount, "group_count", groups.GroupCount(), "election_tick", cfg.RaftElectionTick, "heartbeat_tick", cfg.RaftHeartbeatTick, "send_timeout", cfg.RaftSendTimeout)
+		rt.Logger.Info("experimental raft groups started", "local_node_id", cfg.RaftLocalNodeID, "node_count", cfg.RaftNodeCount, "partition_count", cfg.RaftPartitionCount, "group_count", groups.GroupCount(), "election_tick", cfg.RaftElectionTick, "heartbeat_tick", cfg.RaftHeartbeatTick, "send_timeout", cfg.RaftSendTimeout, "compaction_mode", cfg.RaftCompactionMode, "snapshot_entries", cfg.RaftSnapshotEntries, "snapshot_interval", cfg.RaftSnapshotInterval, "snapshot_max_log_bytes", cfg.RaftSnapshotMaxLogBytes, "snapshot_min_retain_entries", cfg.RaftSnapshotMinRetainEntries)
 	}
 	return nil
 }

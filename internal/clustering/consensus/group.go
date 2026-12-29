@@ -122,25 +122,28 @@ type Group struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	done                chan struct{}
+	snapshotDone        chan struct{}
 	readBarrierShutdown <-chan struct{}
 
-	mu                   sync.Mutex
-	backupMu             sync.RWMutex
-	leader               NodeID
-	term                 uint64
-	commitIndex          uint64
-	appliedIndex         uint64
-	waiters              map[string]chan proposalOutcome
-	readSeq              uint64
-	readinessGeneration  uint64
-	restoringSnapshot    bool
-	readWaiters          map[string]chan readIndexOutcome
-	readDiagnostics      ReadDiagnostics
-	applyFailure         error
-	proposalTimings      map[string]*ProposalTiming
-	joinExisting         bool
-	catchupRecoveryOnce  sync.Once
-	idleJoinSnapshotOnce sync.Once
+	mu                             sync.Mutex
+	backupMu                       sync.RWMutex
+	leader                         NodeID
+	term                           uint64
+	commitIndex                    uint64
+	appliedIndex                   uint64
+	waiters                        map[string]chan proposalOutcome
+	readSeq                        uint64
+	readinessGeneration            uint64
+	restoringSnapshot              bool
+	readWaiters                    map[string]chan readIndexOutcome
+	readDiagnostics                ReadDiagnostics
+	applyFailure                   error
+	proposalTimings                map[string]*ProposalTiming
+	joinExisting                   bool
+	snapshotPolicy                 SnapshotPolicy
+	pendingSnapshotCompactionIndex uint64
+	catchupRecoveryOnce            sync.Once
+	idleJoinSnapshotOnce           sync.Once
 }
 
 type proposalOutcome struct {
@@ -183,18 +186,62 @@ type GroupOptions struct {
 	// bounded catch-up nudges when that condition is observed.
 	JoinExisting bool
 
+	// SnapshotPolicy enables bounded automatic snapshot and log compaction for
+	// state machines with complete snapshot/restore support. A zero policy is off.
+	SnapshotPolicy SnapshotPolicy
+
 	// Shared by groups in a MultiGroup. Nil leaves read barriers open for
 	// the lifetime of this group.
 	readBarrierShutdown <-chan struct{}
+}
+
+type SnapshotPolicy struct {
+	SnapshotEntries  uint64
+	SnapshotInterval time.Duration
+	MaxLogBytes      int64
+	MinRetainEntries uint64
+}
+
+func (p SnapshotPolicy) enabled() bool {
+	return p.SnapshotEntries > 0 || p.SnapshotInterval > 0 || p.MaxLogBytes > 0
 }
 
 func StartGroup(ctx context.Context, opts GroupOptions) (*Group, error) {
 	if opts.ID == "" || opts.NodeID == 0 || len(opts.Peers) == 0 || opts.StateMachine == nil || opts.Transport == nil {
 		return nil, fmt.Errorf("group id, node id, peers, state machine, and transport are required")
 	}
+	if opts.SnapshotPolicy.enabled() {
+		if opts.SnapshotPolicy.MinRetainEntries > 0 && opts.SnapshotPolicy.SnapshotEntries > 0 && opts.SnapshotPolicy.MinRetainEntries >= opts.SnapshotPolicy.SnapshotEntries {
+			return nil, fmt.Errorf("raft snapshot minimum retained entries must be lower than the snapshot entry threshold")
+		}
+		if _, ok := opts.StateMachine.(StateMachineSnapshotter); !ok {
+			return nil, fmt.Errorf("raft group %s automatic snapshots require a snapshot-capable state machine", opts.ID)
+		}
+		if _, ok := opts.StateMachine.(StateMachineSnapshotRestorer); !ok {
+			return nil, fmt.Errorf("raft group %s automatic snapshots require a snapshot-restorable state machine", opts.ID)
+		}
+		if validator, ok := opts.StateMachine.(StateMachineSnapshotValidator); ok {
+			if err := validator.ValidateSnapshotContract(); err != nil {
+				return nil, fmt.Errorf("raft group %s automatic snapshot contract is incomplete: %w", opts.ID, err)
+			}
+		}
+	}
 	storage := opts.Storage
 	if storage == nil {
 		storage = raft.NewMemoryStorage()
+	}
+	if opts.SnapshotPolicy.MaxLogBytes > 0 && opts.SnapshotPolicy.SnapshotEntries == 0 && opts.SnapshotPolicy.SnapshotInterval == 0 {
+		if _, ok := storage.(interface{ RetainedLogBytes() (int64, error) }); !ok {
+			return nil, fmt.Errorf("raft group %s snapshot max-log-bytes trigger requires persistent storage or another snapshot trigger", opts.ID)
+		}
+	}
+	initialSnapshotIndex := uint64(0)
+	if opts.SnapshotPolicy.enabled() {
+		snapshot, err := storage.Snapshot()
+		if err != nil && !errors.Is(err, raft.ErrSnapshotTemporarilyUnavailable) {
+			return nil, fmt.Errorf("read initial snapshot for automatic compaction: %w", err)
+		}
+		initialSnapshotIndex = snapshot.Metadata.Index
 	}
 	initialAppliedIndex := uint64(0)
 	if opts.ReplayCommittedEntries {
@@ -232,8 +279,15 @@ func StartGroup(ctx context.Context, opts GroupOptions) (*Group, error) {
 	} else {
 		node = raft.StartNode(cfg, peers)
 	}
-	g := &Group{id: opts.ID, nodeID: opts.NodeID, partitionCount: opts.PartitionCount, peers: append([]NodeID(nil), opts.Peers...), node: node, storage: storage, transport: opts.Transport, sm: opts.StateMachine, ctx: ctx, cancel: cancel, done: make(chan struct{}), readBarrierShutdown: opts.readBarrierShutdown, term: hs.Term, commitIndex: hs.Commit, appliedIndex: initialAppliedIndex, waiters: map[string]chan proposalOutcome{}, readWaiters: map[string]chan readIndexOutcome{}, proposalTimings: map[string]*ProposalTiming{}, joinExisting: opts.JoinExisting}
+	g := &Group{id: opts.ID, nodeID: opts.NodeID, partitionCount: opts.PartitionCount, peers: append([]NodeID(nil), opts.Peers...), node: node, storage: storage, transport: opts.Transport, sm: opts.StateMachine, ctx: ctx, cancel: cancel, done: make(chan struct{}), readBarrierShutdown: opts.readBarrierShutdown, term: hs.Term, commitIndex: hs.Commit, appliedIndex: initialAppliedIndex, waiters: map[string]chan proposalOutcome{}, readWaiters: map[string]chan readIndexOutcome{}, proposalTimings: map[string]*ProposalTiming{}, joinExisting: opts.JoinExisting, snapshotPolicy: opts.SnapshotPolicy, pendingSnapshotCompactionIndex: initialSnapshotIndex}
 	go g.run()
+	if opts.SnapshotPolicy.enabled() {
+		g.snapshotDone = make(chan struct{})
+		go func() {
+			defer close(g.snapshotDone)
+			g.runAutomaticSnapshots()
+		}()
+	}
 	return g, nil
 }
 
@@ -329,6 +383,9 @@ func emptyConfState(cs raftpb.ConfState) bool {
 func (g *Group) Stop() {
 	g.cancel()
 	<-g.done
+	if g.snapshotDone != nil {
+		<-g.snapshotDone
+	}
 }
 
 func (g *Group) Tick() { g.node.Tick() }
@@ -557,6 +614,10 @@ func (g *Group) StorageProgress() (lastIndex uint64, snapshotIndex uint64) {
 }
 
 func (g *Group) CreateSnapshot(index uint64, compact bool) (uint64, error) {
+	return g.createSnapshot(index, compact, 0)
+}
+
+func (g *Group) createSnapshot(index uint64, compact bool, minRetainEntries uint64) (uint64, error) {
 	if g == nil || g.storage == nil || g.sm == nil {
 		return 0, fmt.Errorf("raft group, storage, and state machine are required")
 	}
@@ -600,11 +661,133 @@ func (g *Group) CreateSnapshot(index uint64, compact bool) (uint64, error) {
 		return 0, err
 	}
 	if compact {
-		if err := g.storage.Compact(index); err != nil {
-			return 0, err
+		compactIndex := index
+		if minRetainEntries > 0 {
+			if index <= minRetainEntries {
+				compactIndex = 0
+			} else {
+				compactIndex = index - minRetainEntries
+			}
+		}
+		if compactIndex > 0 {
+			firstIndex, err := g.storage.FirstIndex()
+			if err != nil {
+				return 0, err
+			}
+			if compactIndex >= firstIndex {
+				if err := g.storage.Compact(compactIndex); err != nil {
+					return snap.Metadata.Index, fmt.Errorf("compact raft log through index %d after durable snapshot: %w", compactIndex, err)
+				}
+			}
 		}
 	}
 	return snap.Metadata.Index, nil
+}
+
+func (g *Group) compactThroughSnapshot(snapshotTarget, minRetainEntries uint64) error {
+	if g == nil || g.storage == nil {
+		return fmt.Errorf("raft group and storage are required")
+	}
+	g.backupMu.Lock()
+	defer g.backupMu.Unlock()
+	snapshot, err := g.storage.Snapshot()
+	if err != nil {
+		return err
+	}
+	index := snapshot.Metadata.Index
+	if index < snapshotTarget {
+		return fmt.Errorf("durable snapshot index %d is below pending compaction index %d", index, snapshotTarget)
+	}
+	if index == 0 || index <= minRetainEntries {
+		return nil
+	}
+	compactIndex := index - minRetainEntries
+	firstIndex, err := g.storage.FirstIndex()
+	if err != nil {
+		return err
+	}
+	if compactIndex < firstIndex {
+		if err := g.storage.Compact(compactIndex); errors.Is(err, raft.ErrCompacted) {
+			return nil
+		} else {
+			return err
+		}
+	}
+	lastIndex, err := g.storage.LastIndex()
+	if err != nil {
+		return err
+	}
+	if compactIndex > lastIndex {
+		return fmt.Errorf("snapshot compaction index %d exceeds last raft index %d", compactIndex, lastIndex)
+	}
+	return g.storage.Compact(compactIndex)
+}
+
+func (g *Group) runAutomaticSnapshots() {
+	const checkInterval = time.Second
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+	lastSnapshotAt := time.Now()
+	retryAfter := time.Time{}
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if time.Now().Before(retryAfter) {
+			continue
+		}
+		lastIndex, snapshotIndex := g.StorageProgress()
+		policy := g.snapshotPolicy
+		if g.pendingSnapshotCompactionIndex > 0 {
+			if err := g.compactThroughSnapshot(g.pendingSnapshotCompactionIndex, policy.MinRetainEntries); err != nil {
+				slog.Default().Warn("raft automatic snapshot compaction failed; will retry", "group_id", string(g.id), "node_id", uint64(g.nodeID), "snapshot_index", g.pendingSnapshotCompactionIndex, "error", err)
+				retryAfter = time.Now().Add(30 * time.Second)
+				continue
+			}
+			g.pendingSnapshotCompactionIndex = 0
+			lastSnapshotAt = time.Now()
+		}
+		_, commitIndex, appliedIndex := g.Progress()
+		if appliedIndex == 0 || appliedIndex <= snapshotIndex || appliedIndex > commitIndex || lastIndex < appliedIndex {
+			continue
+		}
+		entriesSinceSnapshot := appliedIndex - snapshotIndex
+		due := policy.SnapshotEntries > 0 && entriesSinceSnapshot >= policy.SnapshotEntries
+		if policy.MaxLogBytes > 0 {
+			if retainedLogSize, ok := g.storage.(interface{ RetainedLogBytes() (int64, error) }); ok {
+				logBytes, err := retainedLogSize.RetainedLogBytes()
+				if err != nil {
+					slog.Default().Warn("raft automatic snapshot log-size check failed", "group_id", string(g.id), "node_id", uint64(g.nodeID), "error", err)
+					retryAfter = time.Now().Add(30 * time.Second)
+					continue
+				}
+				due = due || logBytes >= policy.MaxLogBytes
+			}
+		}
+		if policy.SnapshotInterval > 0 && time.Since(lastSnapshotAt) >= policy.SnapshotInterval {
+			due = true
+		}
+		if !due {
+			continue
+		}
+		index := appliedIndex
+		// Select the latest applied index after createSnapshot has acquired the
+		// apply freeze; the sampled index can become stale while waiting for it.
+		snapshotIndex, err := g.createSnapshot(0, true, policy.MinRetainEntries)
+		if err != nil {
+			if snapshotIndex > 0 {
+				g.pendingSnapshotCompactionIndex = snapshotIndex
+			}
+			slog.Default().Warn("raft automatic snapshot failed; will retry", "group_id", string(g.id), "node_id", uint64(g.nodeID), "index", index, "error", err)
+			retryAfter = time.Now().Add(30 * time.Second)
+			continue
+		}
+		lastSnapshotAt = time.Now()
+		retryAfter = time.Time{}
+		slog.Default().Info("raft automatic snapshot completed", "group_id", string(g.id), "node_id", uint64(g.nodeID), "snapshot_index", snapshotIndex, "entries_since_snapshot", entriesSinceSnapshot)
+	}
 }
 
 func (g *Group) ReadDiagnostics() ReadDiagnostics {

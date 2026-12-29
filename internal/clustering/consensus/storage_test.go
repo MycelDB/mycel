@@ -113,6 +113,53 @@ func TestPersistentStorageRecoversSnapshot(t *testing.T) {
 	}
 }
 
+func TestPersistentStorageCompactsSnapshotCoveredLogAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewPersistentStorage(dir)
+	if err != nil {
+		t.Fatalf("NewPersistentStorage() error = %v", err)
+	}
+	payload := bytes.Repeat([]byte("entry"), 256)
+	entries := []raftpb.Entry{
+		{Term: 1, Index: 1, Type: raftpb.EntryNormal, Data: payload},
+		{Term: 1, Index: 2, Type: raftpb.EntryNormal, Data: payload},
+		{Term: 1, Index: 3, Type: raftpb.EntryNormal, Data: payload},
+		{Term: 1, Index: 4, Type: raftpb.EntryNormal, Data: payload},
+	}
+	if err := store.Append(entries); err != nil {
+		t.Fatalf("Append() error = %v", err)
+	}
+	if _, err := store.CreateSnapshot(3, &raftpb.ConfState{Voters: []uint64{1}}, []byte("snapshot-state")); err != nil {
+		t.Fatalf("CreateSnapshot() error = %v", err)
+	}
+	if err := store.Compact(1); err != nil {
+		t.Fatalf("Compact(1) error = %v", err)
+	}
+
+	reopened, err := NewPersistentStorage(dir)
+	if err != nil {
+		t.Fatalf("reopen NewPersistentStorage() error = %v", err)
+	}
+	before, err := reopened.RetainedLogBytes()
+	if err != nil {
+		t.Fatalf("RetainedLogBytes() before cleanup error = %v", err)
+	}
+	if err := reopened.Compact(2); err != nil {
+		t.Fatalf("Compact() over snapshot-covered prefix error = %v", err)
+	}
+	after, err := reopened.RetainedLogBytes()
+	if err != nil {
+		t.Fatalf("RetainedLogBytes() after cleanup error = %v", err)
+	}
+	if after >= before {
+		t.Fatalf("retained log bytes after snapshot-covered compaction=%d, want less than %d", after, before)
+	}
+	last, err := reopened.LastIndex()
+	if err != nil || last != 4 {
+		t.Fatalf("LastIndex()=%d err=%v want 4", last, err)
+	}
+}
+
 func TestPersistentStorageApplySnapshotPersists(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewPersistentStorage(dir)

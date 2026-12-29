@@ -36,6 +36,13 @@ type StateMachineSnapshotRestorer interface {
 	RestoreSnapshot(data []byte) error
 }
 
+// StateMachineSnapshotValidator lets composite state machines reject automatic
+// snapshot scheduling before runtime when any authoritative child cannot be
+// restored from the snapshot it produces.
+type StateMachineSnapshotValidator interface {
+	ValidateSnapshotContract() error
+}
+
 type StateMachineFunc func(context.Context, ApplyContext, RaftCommand) error
 
 func (f StateMachineFunc) ApplyCommand(ctx context.Context, apply ApplyContext, cmd RaftCommand) error {

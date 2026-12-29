@@ -150,18 +150,19 @@ Semantic vector indexes are derived node-local state, while clustered semantic s
 
 ## Snapshot and compaction policy
 
-B2 snapshot recovery is implemented for current composite children at an initial contract level, but automatic production compaction remains disabled by default.
+B2 snapshot recovery is implemented for current composite children at an initial contract level. Automatic conservative snapshotting is enabled by default for durable Raft groups. Each local group checks its applied-log progress and retained log size; it creates a state-machine snapshot before compacting, and keeps a bounded tail of log entries. Snapshotting is skipped when no new entries have been applied since the existing snapshot. A failed snapshot is not compacted and is retried after a bounded delay. Automatic mode requires state machines to implement both snapshot and restore; startup fails closed if a configured group cannot satisfy that contract.
 
-Configuration knobs are intentionally conservative:
+Defaults are:
 
 ```sh
-MYCELD_CLUSTER_RAFT_COMPACTION_MODE=off          # default; no automatic compaction loop
-MYCELD_CLUSTER_RAFT_COMPACTION_MODE=conservative # accepted for future gated rollout, currently no auto loop
-MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES=0
-MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL=0s
-MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES=0
-MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES=0
+MYCELD_CLUSTER_RAFT_COMPACTION_MODE=conservative # default; automatic snapshots enabled
+MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES=1000         # snapshot after this many applied entries
+MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL=10m         # snapshot after this much time with new applied entries
+MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES=1048576 # snapshot when retained log reaches this size
+MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES=128 # retain this many entries before snapshot index
 ```
+
+Any configured entry, interval, or log-byte trigger can initiate a snapshot. Set `MYCELD_CLUSTER_RAFT_COMPACTION_MODE=off` only as an explicit operational override; doing so disables automatic snapshot/compaction and allows retained Raft logs to grow until an operator creates snapshots. Review automatic snapshot success/failure logs and local `snapshot_index`/`last_index` diagnostics when investigating retention.
 
 ## Raft timing and backend transport
 

@@ -95,14 +95,4 @@ MYCELD_CLUSTER_BACKEND_AUTH_TOKEN=<shared-generated-secret>
 
 The Raft sizing values and node address map are bootstrap-time cluster settings and should be treated as immutable after cluster bootstrap. Multi-node Raft clusters also require a non-empty shared backend auth token for internode RPCs.
 
-Raft compaction remains off by default while subsystem snapshot recovery hardening continues:
-
-```bash
-MYCELD_CLUSTER_RAFT_COMPACTION_MODE=off
-MYCELD_CLUSTER_RAFT_SNAPSHOT_ENTRIES=0
-MYCELD_CLUSTER_RAFT_SNAPSHOT_INTERVAL=0s
-MYCELD_CLUSTER_RAFT_SNAPSHOT_MAX_LOG_BYTES=0
-MYCELD_CLUSTER_RAFT_SNAPSHOT_MIN_RETAIN_ENTRIES=0
-```
-
-The daemon parses and validates these knobs, but no automatic production compaction loop is enabled yet.
+Automatic Raft snapshots and log compaction use conservative defaults. For explicit overrides, see the [snapshot and compaction policy](raft-cluster-operations.md#snapshot-and-compaction-policy). Setting `MYCELD_CLUSTER_RAFT_COMPACTION_MODE=off` disables automatic snapshotting and should be used only as an operational override.

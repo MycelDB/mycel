@@ -67,6 +67,24 @@ func TestStartMultiGroupStartsSystemAndPartitions(t *testing.T) {
 	}
 }
 
+func TestStartMultiGroupPropagatesAutomaticSnapshotPolicy(t *testing.T) {
+	policy := SnapshotPolicy{SnapshotEntries: 1000, SnapshotInterval: 10 * time.Minute, MaxLogBytes: 1 << 20, MinRetainEntries: 128}
+	factory := StateMachineFactoryFunc{System: func() StateMachine { return &countingSnapshotStateMachine{} }, Partition: func(uint32) StateMachine { return &countingSnapshotStateMachine{} }}
+	mg, err := StartMultiGroup(context.Background(), MultiGroupOptions{NodeID: 1, PeerNodeIDs: []NodeID{1}, PartitionCount: 2, Transport: newMemoryTransport(), StateMachines: factory, StorageDir: t.TempDir(), SnapshotPolicy: policy})
+	if err != nil {
+		t.Fatalf("StartMultiGroup() error = %v", err)
+	}
+	defer mg.Stop()
+	if mg.GroupCount() != 3 {
+		t.Fatalf("GroupCount()=%d want system plus two partitions", mg.GroupCount())
+	}
+	for _, group := range mg.Groups() {
+		if group.snapshotPolicy != policy {
+			t.Fatalf("group %s snapshot policy=%+v want %+v", group.id, group.snapshotPolicy, policy)
+		}
+	}
+}
+
 func TestStartMultiGroupDefersPartitionsUntilSystemMetadata(t *testing.T) {
 	transport := newMemoryTransport()
 	factory := StateMachineFactoryFunc{System: func() StateMachine { return NewSystemStateMachine() }, Partition: func(partitionID uint32) StateMachine { return &MemoryStateMachine{} }}
