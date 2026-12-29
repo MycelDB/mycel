@@ -150,10 +150,15 @@ func TestHistoryCompactionRaftReplicatesRealWorkAndStopsWhenIdle(t *testing.T) {
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim work through Raft: claimed=%+v err=%v", claimed, err)
 	}
-	for _, nodeID := range peers {
-		if got := workClaimCommandCount(t, modules[nodeID]); got != 1 {
-			t.Fatalf("node %d recorded %d work.claim commands for ready work, want one", nodeID, got)
+	if err := consensus.WaitUntil(ctx, 10*time.Millisecond, func() bool {
+		for _, nodeID := range peers {
+			if workClaimCommandCount(t, modules[nodeID]) != 1 {
+				return false
+			}
 		}
+		return true
+	}); err != nil {
+		t.Fatalf("ready work.claim command did not apply on all replicas: %v", err)
 	}
 	if err := maintenance.CompleteWork(ctx, item.ID, storesemantic.WorkResult{CompletedAt: time.Now().UTC(), Generation: claimed[0].Generation}); err != nil {
 		t.Fatalf("complete work through Raft: %v", err)
