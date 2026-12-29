@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,6 +119,7 @@ func TestRaftCreateSpaceCommitAndLeaderFailoverHarness(t *testing.T) {
 	peers := []consensus.NodeID{1, 2, 3}
 	groups := map[consensus.NodeID]*consensus.MultiGroup{}
 	modules := map[consensus.NodeID]*Module{}
+	var groupsMu sync.RWMutex
 	defer func() {
 		for _, mg := range groups {
 			mg.Stop()
@@ -142,8 +144,9 @@ func TestRaftCreateSpaceCommitAndLeaderFailoverHarness(t *testing.T) {
 		}
 	}
 	stopTick := make(chan struct{})
-	defer close(stopTick)
+	tickDone := make(chan struct{})
 	go func() {
+		defer close(tickDone)
 		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -151,11 +154,17 @@ func TestRaftCreateSpaceCommitAndLeaderFailoverHarness(t *testing.T) {
 			case <-stopTick:
 				return
 			case <-ticker.C:
+				groupsMu.RLock()
 				for _, mg := range groups {
 					mg.Tick()
 				}
+				groupsMu.RUnlock()
 			}
 		}
+	}()
+	defer func() {
+		close(stopTick)
+		<-tickDone
 	}()
 
 	ownerID := testPrincipalID(t)
@@ -196,8 +205,11 @@ func TestRaftCreateSpaceCommitAndLeaderFailoverHarness(t *testing.T) {
 	for _, router := range routers {
 		router.UnregisterNode(leader)
 	}
-	groups[leader].Stop()
+	groupsMu.Lock()
+	stoppedGroup := groups[leader]
 	delete(groups, leader)
+	groupsMu.Unlock()
+	stoppedGroup.Stop()
 	if err := consensus.WaitUntil(waitCtx, 20*time.Millisecond, func() bool {
 		for nodeID, mg := range groups {
 			if nodeID == leader {
