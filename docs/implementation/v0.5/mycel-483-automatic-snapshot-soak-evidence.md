@@ -15,7 +15,7 @@ The test ran a three-node in-process Raft cluster with one partition and 30 spac
 
 The workload included active semantic periods before and after restart, a partition-leader failover, semantic idle periods, and isolated automation-history scans. The test asserted snapshot progress, snapshot-index durability across restart, and bounded retained logs.
 
-## Results
+## Initial run results
 
 - The default-policy run passed in about 2 hours 23 minutes.
 - 287 samples were collected; the sample gap median was 30 seconds and the maximum was 81 seconds.
@@ -27,6 +27,18 @@ The workload included active semantic periods before and after restart, a partit
 - Provider calls: zero.
 
 An initial full attempt stopped on a test-only race while sampling a file that was being atomically replaced. The sampler was hardened to tolerate a disappearing file, and the full default-policy rerun passed.
+
+## Post-backmerge confirmation
+
+After merging the updated `develop` into the #483 branch, the default-policy soak was repeated on commit `36d3691` and passed:
+
+- 287 samples, with a 30-second median and 81-second maximum sample gap;
+- 24 successful cycles and 2,880 operations, with zero retries or failures;
+- snapshots durable across restart for all six active node/group replicas;
+- maximum retained log size 0.331 MiB and maximum applied-to-snapshot gap 247 entries;
+- zero `work.claim` commands and 773 `history.compact` records per replica;
+- post-GC process heap 3.53 MiB initially, 9.63 MiB peak, and 8.36 MiB final; final idle and synthetic automation windows remained flat;
+- zero provider calls.
 
 ## Limitations
 
