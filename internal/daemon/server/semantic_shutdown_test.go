@@ -15,6 +15,8 @@ import (
 	daemonconfig "github.com/myceldb/mycel/internal/daemon/config"
 	daemonruntime "github.com/myceldb/mycel/internal/daemon/runtime"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
+	graphmodel "github.com/myceldb/mycel/internal/graph/model"
+	domainsemantic "github.com/myceldb/mycel/internal/semantic/model"
 	daemonsemantic "github.com/myceldb/mycel/internal/semantic/service"
 	domainspace "github.com/myceldb/mycel/internal/space/model"
 	"google.golang.org/grpc"
@@ -58,6 +60,17 @@ func TestGracefulShutdownReleasesSemanticDirtyWorkProposalWait(t *testing.T) {
 		t.Fatal(result.Error)
 	}
 	cfg.SemanticManager = semantic
+	spaceID := domainspace.SpaceID(uuid.New())
+	maintenance, err := semantic.MaintenanceManager(ctx, spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.UpsertDirtyWorkItem(ctx, domainsemantic.SemanticDirtyWorkItem{
+		SpaceID: spaceID, SemanticRuleID: domainsemantic.SemanticRuleID(uuid.New()),
+		EmbeddingBindingKey: "shutdown-test", TargetNodeID: graphmodel.NodeID(uuid.New()),
+	}); err != nil {
+		t.Fatalf("seed ready semantic dirty work: %v", err)
+	}
 	entered := make(chan uint64, 1)
 	resume := make(chan struct{})
 	groups, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
@@ -100,7 +113,6 @@ func TestGracefulShutdownReleasesSemanticDirtyWorkProposalWait(t *testing.T) {
 	}
 	defer conn.Close()
 
-	spaceID := domainspace.SpaceID(uuid.New())
 	caller, cancelCaller := context.WithCancel(context.Background())
 	defer cancelCaller()
 	peerCtx := metadata.AppendToOutgoingContext(caller, clusterBackendTokenHeader, token)
