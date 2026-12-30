@@ -58,6 +58,23 @@ func (m *Module) EnsureLinearizableRead(ctx context.Context) error {
 	return nil
 }
 
+// EnsureAuthSessionLinearizableRead waits for a fresh system-group ReadIndex
+// and local application before auth-session state is inspected. Unlike
+// EnsureLinearizableRead, this is safe to call on a follower.
+func (m *Module) EnsureAuthSessionLinearizableRead(ctx context.Context) error {
+	if m.raftGroups == nil {
+		return nil
+	}
+	group, ok := m.raftGroups.Group(consensus.SystemGroupID)
+	if !ok || group == nil {
+		return fmt.Errorf("principal auth-session system group is unavailable")
+	}
+	if _, err := group.LinearizableReplicaRead(ctx); err != nil {
+		return fmt.Errorf("principal auth-session linearizable read is unavailable: %w", err)
+	}
+	return nil
+}
+
 func (m *Module) commitPrincipalPutRaft(ctx context.Context, principal Principal, prefix string) (Principal, error) {
 	cmd, err := m.buildPrincipalPutRaftCommand(principal, prefix+"-"+uuid.NewString())
 	if err != nil {

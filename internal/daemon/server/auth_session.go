@@ -8,9 +8,21 @@ import (
 	adminapi "github.com/myceldb/mycel/internal/daemon/api/admin"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	domainauth "github.com/myceldb/mycel/internal/identity/auth"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+)
+
+// These bounded diagnostic causes refine auth_session_invalid without changing
+// the stable ErrorInfo reason clients already consume.
+const (
+	authSessionCauseClaimMissing           = "claim_missing"
+	authSessionCauseManagerUnavailable     = "manager_unavailable"
+	authSessionCauseLookupFailed           = "lookup_failed"
+	authSessionCauseNotFound               = "not_found"
+	authSessionCauseRecordInvalid          = "record_invalid"
+	authSessionValidationUnavailableReason = "auth_session_validation_unavailable"
 )
 
 func authSessionUnaryInterceptor(manager adminapi.PrincipalManager, publicMethods map[string]bool) grpc.UnaryServerInterceptor {
@@ -50,25 +62,43 @@ func validateAuthSession(ctx context.Context, manager adminapi.PrincipalManager,
 	sessionID := strings.TrimSpace(principal.AuthSessionID)
 	metadata := authSessionErrorMetadata(principalID, sessionID)
 	if principalID == "" || sessionID == "" {
-		return authSessionInvalidError(metadata)
+		return authSessionInvalidError(metadata, authSessionCauseClaimMissing)
 	}
 	if manager == nil {
-		return authSessionInvalidError(metadata)
+		return authSessionInvalidError(metadata, authSessionCauseManagerUnavailable)
+	}
+	if err := manager.EnsureAuthSessionLinearizableRead(ctx); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return status.FromContextError(ctxErr).Err()
+		}
+		st, detailErr := status.New(codes.Unavailable, "auth session validation is temporarily unavailable").WithDetails(&errdetails.ErrorInfo{
+			Reason: authSessionValidationUnavailableReason,
+			Domain: daemonauth.ErrorInfoDomain,
+		})
+		if detailErr != nil {
+			return status.Error(codes.Unavailable, "auth session validation is temporarily unavailable")
+		}
+		return st.Err()
 	}
 	sessions, err := manager.ListPrincipalSessions(ctx, principalID)
 	if err != nil {
-		return authSessionInvalidError(metadata)
+		return authSessionInvalidError(metadata, authSessionCauseLookupFailed)
 	}
 	for _, session := range sessions {
 		if session.ID.String() == sessionID {
 			return validateAuthSessionRecord(session, time.Now().UTC(), metadata)
 		}
 	}
-	return authSessionInvalidError(metadata)
+	return authSessionInvalidError(metadata, authSessionCauseNotFound)
 }
 
-func authSessionInvalidError(metadata map[string]string) error {
-	return daemonauth.UnauthenticatedError(daemonauth.ReasonAuthSessionInvalid, "auth session is invalid", metadata)
+func authSessionInvalidError(metadata map[string]string, cause string) error {
+	details := make(map[string]string, len(metadata)+1)
+	for key, value := range metadata {
+		details[key] = value
+	}
+	details["auth_session_cause"] = cause
+	return daemonauth.UnauthenticatedError(daemonauth.ReasonAuthSessionInvalid, "auth session is invalid", details)
 }
 
 func validateAuthSessionRecord(session domainauth.RefreshSession, now time.Time, metadata map[string]string) error {
@@ -79,7 +109,7 @@ func validateAuthSessionRecord(session domainauth.RefreshSession, now time.Time,
 		return daemonauth.UnauthenticatedError(daemonauth.ReasonAuthSessionExpired, "auth session is expired", metadata)
 	}
 	if session.Status != domainauth.RefreshSessionStatusActive {
-		return authSessionInvalidError(metadata)
+		return authSessionInvalidError(metadata, authSessionCauseRecordInvalid)
 	}
 	return nil
 }
