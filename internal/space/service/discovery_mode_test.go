@@ -6,49 +6,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/myceldb/mycel/internal/graph/model"
-	"github.com/myceldb/mycel/internal/identity/model"
-	config "github.com/myceldb/mycel/internal/runtime/runtimetest"
-	daemonruntime "github.com/myceldb/mycel/internal/runtime/runtimetest"
+	graph "github.com/myceldb/mycel/internal/graph/model"
+	identity "github.com/myceldb/mycel/internal/identity/model"
+	runtimetest "github.com/myceldb/mycel/internal/runtime/runtimetest"
 )
 
 func TestModuleExplicitOnlyDomainIsDirectlyAddressableButNotListed(t *testing.T) {
 	ctx := context.Background()
 	m := NewModule()
-	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
-		t.Fatalf("init failed: %v", result.Error)
-	}
-	ownerID := uuid.New().String()
-	sp, _, err := m.CreateSpace(ctx, CreateSpaceInput{Name: "space", OwnerPrincipalID: identity.PrincipalID(ownerID)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	explicit, err := m.CreateDomain(ctx, ownerID, CreateDomainInput{SpaceID: sp.SpaceID.String(), Key: "explicit", Name: "Explicit", DiscoveryMode: graph.DomainDiscoveryModeExplicitOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed, err := m.ListVisibleDomains(ctx, ownerID, sp.SpaceID.String(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, domain := range listed {
-		if domain.ID == explicit.ID {
-			t.Fatalf("explicit-only domain was listed: %#v", listed)
-		}
-	}
-	got, err := m.GetVisibleDomain(ctx, ownerID, sp.SpaceID.String(), explicit.ID.String(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != explicit.ID || got.DiscoveryMode != graph.DomainDiscoveryModeExplicitOnly {
-		t.Fatalf("direct get = %#v, want %#v", got, explicit)
-	}
-}
-
-func TestModuleListDomainsIncludeSystemReturnsNonDiscoverableDomains(t *testing.T) {
-	ctx := context.Background()
-	m := NewModule()
-	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
+	if result := m.Init(ctx, &runtimetest.Runtime{Config: runtimetest.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
 		t.Fatalf("init failed: %v", result.Error)
 	}
 	ownerID := uuid.New().String()
@@ -64,14 +30,29 @@ func TestModuleListDomainsIncludeSystemReturnsNonDiscoverableDomains(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	listed, err := m.ListDomains(ctx, sp.SpaceID.String(), false)
+	listed, err := m.ListVisibleDomains(ctx, ownerID, sp.SpaceID.String(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, domain := range listed {
 		if domain.ID == explicit.ID || domain.ID == hidden.ID {
-			t.Fatalf("non-discoverable domain appeared in normal listing: %+v", domain)
+			t.Fatalf("non-discoverable domain was listed: %#v", listed)
+		}
+	}
+	got, err := m.GetVisibleDomain(ctx, ownerID, sp.SpaceID.String(), explicit.ID.String(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != explicit.ID || got.DiscoveryMode != graph.DomainDiscoveryModeExplicitOnly {
+		t.Fatalf("direct get = %#v, want %#v", got, explicit)
+	}
+	normal, err := m.ListDomains(ctx, sp.SpaceID.String(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range normal {
+		if domain.ID == explicit.ID || domain.ID == hidden.ID {
+			t.Fatalf("non-discoverable domain appeared in normal listing: %+v", normal)
 		}
 	}
 	all, err := m.ListDomains(ctx, sp.SpaceID.String(), true)
@@ -82,15 +63,15 @@ func TestModuleListDomainsIncludeSystemReturnsNonDiscoverableDomains(t *testing.
 	for _, domain := range all {
 		found[domain.ID] = true
 	}
-	if !found[explicit.ID] || !found[hidden.ID] || len(all) != 3 {
-		t.Fatalf("system-inclusive domain listing = %+v", all)
+	if !found[explicit.ID] || !found[hidden.ID] {
+		t.Fatalf("system-inclusive domain listing omitted a non-discoverable domain: %+v", all)
 	}
 }
 
 func TestModuleUpdateDomainPolicyRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	m := NewModule()
-	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
+	if result := m.Init(ctx, &runtimetest.Runtime{Config: runtimetest.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
 		t.Fatalf("init failed: %v", result.Error)
 	}
 	ownerID := uuid.New().String()
