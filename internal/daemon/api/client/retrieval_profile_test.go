@@ -295,7 +295,7 @@ func TestVectorProfileComposedAndGQLShareExecutionAndPlanSemantics(t *testing.T)
 	typeID := uuid.NewString()
 	typeFingerprint := "type-fingerprint"
 	indexID, indexVersionID := indexmodel.IndexID(uuid.NewString()), indexmodel.IndexVersionID(uuid.NewString())
-	typeItem := catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: tx.SpaceID, Dimensions: 2, StructuralFingerprint: typeFingerprint, Lifecycle: catalogmodel.LifecycleActive, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true}}
+	typeItem := catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "openai/text-embedding-3-small/v1", Dimensions: 2, StructuralFingerprint: typeFingerprint, Lifecycle: catalogmodel.LifecycleActive, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true}}
 	queries, err := retrievalservice.NewQueryEmbeddingResolver(retrievalProfileDefinitions{}, retrievalProfileEmbeddingTypes{value: typeItem}, retrievalProfileInference{})
 	if err != nil {
 		t.Fatal(err)

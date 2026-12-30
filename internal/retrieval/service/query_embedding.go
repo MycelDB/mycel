@@ -213,8 +213,8 @@ func (r *QueryEmbeddingResolver) resolveTypedQueryVector(ctx context.Context, in
 	if err != nil {
 		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve typed query vector", "embedding type is unavailable", err)
 	}
-	if typeItem.SpaceID != input.Scope.SpaceID || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) || strings.TrimSpace(typeItem.StructuralFingerprint) == "" {
-		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve typed query vector", "embedding type is unavailable in the selected scope", nil)
+	if (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) || strings.TrimSpace(typeItem.StructuralFingerprint) == "" {
+		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve typed query vector", "embedding type is unavailable or has an invalid contract", nil)
 	}
 	if _, err := numerical.DecodeAndValidate(typeItem, input.TypedVectorFloat32LE); err != nil {
 		return QueryEmbeddingResult{}, retrievalmodel.NewError(retrievalmodel.ReasonInvalidArgument, "resolve typed query vector", "typed query vector violates the immutable numerical contract", err)
@@ -277,7 +277,7 @@ func (r *QueryEmbeddingResolver) ResolveManagedQueryContract(ctx context.Context
 	if err != nil {
 		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type is unavailable", err)
 	}
-	if typeItem.ID != catalogmodel.EmbeddingTypeID(definition.EmbeddingTypeID) || typeItem.SpaceID != scope.SpaceID || typeItem.StructuralFingerprint != definition.EmbeddingTypeFingerprint || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
+	if typeItem.ID != catalogmodel.EmbeddingTypeID(definition.EmbeddingTypeID) || typeItem.StructuralFingerprint != definition.EmbeddingTypeFingerprint || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
 		return ManagedQueryEmbeddingContract{}, retrievalmodel.NewError(retrievalmodel.ReasonEmbeddingTypeIncompatible, "resolve query embedding type", "embedding type does not match the pinned definition", nil)
 	}
 	if err := numerical.ValidateContract(typeItem); err != nil {

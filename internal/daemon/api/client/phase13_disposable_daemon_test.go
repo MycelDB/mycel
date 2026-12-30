@@ -223,7 +223,7 @@ func TestPhase13DisposableDaemonExecutesReferenceWorkloadsAcrossProtocols(t *tes
 
 	typeID := uuid.NewString()
 	typeFingerprint := "phase13-type-fingerprint"
-	queries, err := retrievalservice.NewQueryEmbeddingResolver(phase13Definitions{}, phase13EmbeddingTypes{value: catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: readTx.SpaceID, Dimensions: 3, StructuralFingerprint: typeFingerprint, Lifecycle: catalogmodel.LifecycleActive, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricInnerProduct, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true}}}, phase13Inference{})
+	queries, err := retrievalservice.NewQueryEmbeddingResolver(phase13Definitions{}, phase13EmbeddingTypes{value: catalogmodel.EmbeddingType{ID: catalogmodel.EmbeddingTypeID(typeID), SpaceID: "openai/text-embedding-3-small/v1", Dimensions: 3, StructuralFingerprint: typeFingerprint, Lifecycle: catalogmodel.LifecycleActive, NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricInnerProduct, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true}}}, phase13Inference{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -188,6 +188,20 @@ func TestSnapshotExpiryIsPreservedAsStructuredRetrievalFailure(t *testing.T) {
 	assertReason(t, normalizeSnapshotError("resolve read view", graphservice.ErrSnapshotExpired), retrievalmodel.ReasonSnapshotExpired)
 }
 
+func TestVectorRetrievalAcceptsGlobalEmbeddingTypeForTenantScopedIndex(t *testing.T) {
+	fixture := newIndexedFixture(t)
+	if fixture.typeItem.SpaceID == fixture.version.SpaceID {
+		t.Fatal("test embedding type must use a global provider/model vector space")
+	}
+	result, err := fixture.module.ExecuteExact(context.Background(), fixture.request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 2 {
+		t.Fatalf("retrieval results = %d, want 2", len(result.Results))
+	}
+}
+
 func TestIndexOnlyWithoutIndexFailsBeforePopulationOrVectorWork(t *testing.T) {
 	typeItem := testEmbeddingType()
 	population := &fakePopulationSource{current: 1, securityRevision: 1}
@@ -1416,7 +1430,7 @@ func buildHNSWGeneration(t *testing.T, version indexmodel.Version, revision uint
 
 func testEmbeddingType() catalogmodel.EmbeddingType {
 	return catalogmodel.EmbeddingType{
-		ID: catalogmodel.EmbeddingTypeID(uuid.NewString()), SpaceID: "space", Dimensions: 2, StructuralFingerprint: strings.Repeat("a", 64), Lifecycle: catalogmodel.LifecycleActive,
+		ID: catalogmodel.EmbeddingTypeID(uuid.NewString()), SpaceID: "openai/text-embedding-3-small/v1", Dimensions: 2, StructuralFingerprint: strings.Repeat("a", 64), Lifecycle: catalogmodel.LifecycleActive,
 		NumericalContract: catalogmodel.NumericalContract{
 			ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricInnerProduct, Normalization: catalogmodel.NormalizationNone,
 			PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true,
