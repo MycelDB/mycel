@@ -148,6 +148,8 @@ type Manager interface {
 	AuthenticatePrincipal(ctx context.Context, username string, password string) (PrincipalSummary, error)
 	CreateAuthSession(ctx context.Context, principal PrincipalSummary, metadata domainauth.RefreshSessionMetadata, tokenBytes int, idleTTL time.Duration, absoluteTTL time.Duration) (domainauth.RefreshToken, domainauth.RefreshSession, error)
 	RefreshAuthSession(ctx context.Context, refreshToken domainauth.RefreshToken, metadata domainauth.RefreshSessionMetadata, tokenBytes int, idleTTL time.Duration) (PrincipalSummary, domainauth.RefreshToken, domainauth.RefreshSession, error)
+	// EnsureAuthSessionLinearizableRead waits until the local session store has applied a fresh system-group ReadIndex.
+	EnsureAuthSessionLinearizableRead(ctx context.Context) error
 	ListPrincipalSessions(ctx context.Context, principalID string) ([]domainauth.RefreshSession, error)
 	RevokePrincipalSession(ctx context.Context, principalID string, sessionID string) error
 	RevokePrincipalSessions(ctx context.Context, principalID string) (int, error)

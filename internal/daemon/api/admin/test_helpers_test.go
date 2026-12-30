@@ -79,6 +79,9 @@ func (f *fakePrincipalAuthManager) RefreshAuthSession(context.Context, domainaut
 	f.refreshToken = "refresh-2"
 	return f.principal, f.refreshToken, domainauth.RefreshSession{ID: uuid.New(), PrincipalID: identity.PrincipalID(f.principal.ID), CreatedAt: time.Now().UTC()}, nil
 }
+func (f *fakePrincipalAuthManager) EnsureAuthSessionLinearizableRead(context.Context) error {
+	return nil
+}
 func (f *fakePrincipalAuthManager) ListPrincipalSessions(context.Context, string) ([]domainauth.RefreshSession, error) {
 	return nil, f.err
 }

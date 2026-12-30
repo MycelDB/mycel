@@ -80,7 +80,13 @@ Protected daemon RPCs validate both layers before reaching service handlers:
    session for the authenticated principal.
 
 Therefore an explicitly revoked or expired auth session fails protected RPCs even
-if the access token's short TTL has not elapsed yet.
+if the access token's short TTL has not elapsed yet. In clustered mode, the daemon
+first obtains a system-group linearizable replica read and waits for that index
+to apply locally before checking the session. If that barrier cannot be completed,
+the RPC fails closed with `Unavailable` and a metadata-free, allowlisted
+`google.rpc.ErrorInfo` reason `auth_session_validation_unavailable` in the
+`mycel.auth` domain. The daemon does not infer that the session is invalid from
+stale local state.
 
 ## Stable stale-session error semantics
 
@@ -92,6 +98,13 @@ domain = "mycel.auth"
 reason = "auth_session_revoked" | "auth_session_expired" | "auth_session_invalid" | "refresh_session_invalid" | ...
 ```
 
+For `auth_session_invalid`, the daemon may include a bounded
+`auth_session_cause` metadata value (`claim_missing`, `manager_unavailable`,
+`lookup_failed`, `not_found`, or `record_invalid`) to distinguish local
+validation paths. This diagnostic metadata does not change the stable reason:
+clients should continue treating `auth_session_invalid` as a stale-session
+signal. Raw lookup errors are not returned.
+
 Relevant reasons for long-running delegated clients:
 
 | Reason | Meaning | Recommended service-client response |
@@ -99,6 +112,7 @@ Relevant reasons for long-running delegated clients:
 | `auth_session_revoked` | The durable auth session was explicitly revoked or its token family was revoked. | Discard the cached delegated client/session and create a new delegated session if policy still allows. |
 | `auth_session_expired` | The durable auth session exceeded idle or absolute expiry. | Discard the cached delegated client/session and create a new delegated session if policy still allows. |
 | `auth_session_invalid` | The access token refers to no usable durable auth session. | Discard the cached delegated client/session; re-mint after confirming the target principal is still valid. |
+| `auth_session_validation_unavailable` | The quorum-backed session-state read could not complete on this replica. | Treat as transient availability/readiness, retry within the request budget, and keep the existing session; do not evict or re-mint it. |
 | `refresh_session_invalid` | The presented refresh token is unknown, malformed, already consumed, or otherwise unusable. | Discard the cached delegated client/session; do not retry the same refresh token. |
 
 Other authentication reasons include `authorization_token_expired` and

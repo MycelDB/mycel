@@ -449,6 +449,48 @@ func TestGroupLinearizableReadSucceedsOnLeader(t *testing.T) {
 	}
 }
 
+func TestGroupLinearizableReplicaReadSucceedsOnFollower(t *testing.T) {
+	cluster := newMemoryCluster(t)
+	defer cluster.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := WaitUntil(ctx, 20*time.Millisecond, func() bool { return cluster.leader() != nil }); err != nil {
+		t.Fatalf("leader election timed out: %v", err)
+	}
+	leader := cluster.leader()
+	var follower *Group
+	for id, group := range cluster.groups {
+		if id != leader.nodeID {
+			follower = group
+			break
+		}
+	}
+	if follower == nil {
+		t.Fatal("expected follower")
+	}
+	if err := WaitUntil(ctx, 20*time.Millisecond, func() bool { return follower.Leader() == leader.nodeID }); err != nil {
+		t.Fatalf("follower did not learn leader: %v", err)
+	}
+	proposal, err := leader.Propose(ctx, NewCommand(CommandScopeSystem, wal.RecordType("system.test"), []byte(`{"ok":true}`), "cmd-before-replica-read"))
+	if err != nil {
+		t.Fatalf("Propose() error = %v", err)
+	}
+	read, err := follower.LinearizableReplicaRead(ctx)
+	if err != nil {
+		t.Fatalf("LinearizableReplicaRead() error = %v", err)
+	}
+	if read.Index < proposal.Index || read.Term == 0 {
+		t.Fatalf("LinearizableReplicaRead()=%#v proposal=%#v", read, proposal)
+	}
+	_, _, applied := follower.Progress()
+	if applied < read.Index {
+		t.Fatalf("follower applied=%d readIndex=%d; read returned before apply", applied, read.Index)
+	}
+	if diag := follower.ReadDiagnostics(); diag.ReadIndexAttempts != 1 || diag.ReadIndexSuccesses != 1 || diag.ReadIndexFailures != 0 {
+		t.Fatalf("follower ReadDiagnostics()=%#v", diag)
+	}
+}
+
 func TestGroupLinearizableReadRejectsFollowerAndNoLeader(t *testing.T) {
 	transport := newMemoryTransport()
 	noLeader, err := StartGroup(context.Background(), GroupOptions{ID: "test", NodeID: 1, Peers: []NodeID{1, 2, 3}, PartitionCount: 64, StateMachine: &MemoryStateMachine{}, Transport: transport, ElectionTick: 50, HeartbeatTick: 1})
