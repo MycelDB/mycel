@@ -61,6 +61,7 @@ type fakeEmbeddingBackfillSets struct {
 	puts      int
 	finals    int
 	publishes int
+	putErr    error
 }
 
 func (f *fakeEmbeddingBackfillSets) CreateEmbeddingSet(_ context.Context, input embeddingservice.CreateSetInput) (embeddingservice.SetView, error) {
@@ -77,6 +78,9 @@ func (f *fakeEmbeddingBackfillSets) PutEmbeddingBatch(_ context.Context, input e
 		return embeddingservice.SetView{}, embeddingmodel.BatchProgress{}, errors.New("unexpected managed vector")
 	}
 	f.puts++
+	if f.putErr != nil {
+		return embeddingservice.SetView{}, embeddingmodel.BatchProgress{}, f.putErr
+	}
 	f.view.Set.EmbeddingCount = 1
 	f.view.RevisionToken = []byte("batch-revision")
 	return f.view, embeddingmodel.BatchProgress{}, nil
@@ -131,9 +135,10 @@ func (f *fakeEmbeddingBackfillInference) Invoke(ctx context.Context, input infer
 		return inferenceruntime.InvokeResponse{}, errors.New("managed completion fence missing")
 	}
 	if err := input.BeforeManagedEmbeddingCompletion(ctx, []float64{1, 0}); err != nil {
-		return inferenceruntime.InvokeResponse{}, err
+		f.attempt = inference.InferenceAttempt{ID: input.ManagedAttemptID, ResourceScope: inference.ResourceScope{SpaceID: input.Resolve.SpaceID, DomainID: input.Resolve.DomainID}, State: inference.InferenceAttemptFailed, ErrorReason: "result_persistence_failed", OutcomeKnown: true, ProviderStartFenced: true}
+		return inferenceruntime.InvokeResponse{Allowed: true, Status: inference.UsageStatusFailed}, err
 	}
-	f.attempt = inference.InferenceAttempt{ID: input.ManagedAttemptID, ResourceScope: inference.ResourceScope{SpaceID: input.Resolve.SpaceID, DomainID: input.Resolve.DomainID}, State: inference.InferenceAttemptSucceeded}
+	f.attempt = inference.InferenceAttempt{ID: input.ManagedAttemptID, ResourceScope: inference.ResourceScope{SpaceID: input.Resolve.SpaceID, DomainID: input.Resolve.DomainID}, State: inference.InferenceAttemptSucceeded, ProviderStartFenced: true}
 	return inferenceruntime.InvokeResponse{Allowed: true, Embedding: []float64{1, 0}, Status: inference.UsageStatusSucceeded}, nil
 }
 
@@ -238,6 +243,26 @@ func TestSchemaEmbeddingBackfillStagesBeforeAttemptSuccessAndPublishes(t *testin
 	ownerID := executor.spaces.(fakeEmbeddingBackfillSpaces).owner
 	if inferenceManager.lastRequest.Resolve.ActorPrincipalID != principalservice.ServicePrincipalManagedGeneration || inferenceManager.lastRequest.Resolve.OnBehalfOfPrincipalID != ownerID {
 		t.Fatalf("managed inference identity actor=%q on_behalf_of=%q, want actor=%q on_behalf_of=%q", inferenceManager.lastRequest.Resolve.ActorPrincipalID, inferenceManager.lastRequest.Resolve.OnBehalfOfPrincipalID, principalservice.ServicePrincipalManagedGeneration, ownerID)
+	}
+}
+
+func TestSchemaEmbeddingBackfillRetriesAfterManagedCompletionFailure(t *testing.T) {
+	executor, input, _, sets, inferenceManager, _ := embeddingBackfillFixture(t)
+	sets.putErr = status.Error(codes.Aborted, "embedding batch precondition changed")
+	first, err := executor.ExecuteSchemaBackfill(context.Background(), input)
+	if status.Code(err) != codes.Aborted || first.FailedDelta != 1 || sets.view.Set.State != embeddingmodel.SetStateBuilding || sets.view.Set.EmbeddingCount != 0 || sets.publishes != 0 || inferenceManager.attempt.State != inference.InferenceAttemptFailed {
+		t.Fatalf("first failed completion result=%+v set=%+v attempt=%+v err=%v", first, sets.view.Set, inferenceManager.attempt, err)
+	}
+	checkpoint, err := decodeSchemaEmbeddingBackfillCheckpoint(first.Checkpoint, definitionmodel.VersionID(input.Action.DefinitionVersionID))
+	if err != nil || checkpoint.AttemptIndex != 1 {
+		t.Fatalf("retry checkpoint=%+v err=%v", checkpoint, err)
+	}
+
+	sets.putErr = nil
+	input.Action.Checkpoint = first.Checkpoint
+	second, err := executor.ExecuteSchemaBackfill(context.Background(), input)
+	if err != nil || !second.Complete || second.ProcessedDelta != 1 || inferenceManager.invokes != 2 || sets.puts != 2 || sets.finals != 1 || sets.publishes != 1 {
+		t.Fatalf("retry result=%+v invokes=%d puts=%d finals=%d publishes=%d err=%v", second, inferenceManager.invokes, sets.puts, sets.finals, sets.publishes, err)
 	}
 }
 

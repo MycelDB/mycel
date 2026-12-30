@@ -138,6 +138,34 @@ type InvokeRequest struct {
 	// embedding completion fence without persisting callback error text. The
 	// default remains result_persistence_failed for stored-generation callers.
 	ManagedEmbeddingCompletionFailureReason string
+	// DeferManagedEmbeddingCompletion is an internal forwarding flag. It keeps
+	// the leader-owned attempt non-terminal until the originating node confirms
+	// that its durable embedding-set completion callback has finished.
+	DeferManagedEmbeddingCompletion bool
+}
+
+// ManagedEmbeddingCompletionReceipt contains the leader's durable attempt
+// inputs needed to finalize a provider-successful embedding after the caller
+// confirms local set persistence. It intentionally excludes provider output.
+type ManagedEmbeddingCompletionReceipt struct {
+	AttemptID         string                        `json:"attempt_id"`
+	ResourceScope     domaininference.ResourceScope `json:"resource_scope"`
+	RequestID         string                        `json:"request_id"`
+	UsageKnown        bool                          `json:"usage_known"`
+	InputTokens       int64                         `json:"input_tokens,omitempty"`
+	OutputTokens      int64                         `json:"output_tokens,omitempty"`
+	ProviderMillis    int64                         `json:"provider_millis"`
+	ProviderRequestID string                        `json:"provider_request_id,omitempty"`
+	TokenCountSource  string                        `json:"token_count_source,omitempty"`
+	UsageEvent        domaininference.UsageEvent    `json:"usage_event"`
+}
+
+// ManagedEmbeddingCompletionRequest acknowledges the caller's durable set
+// callback result for a deferred managed embedding attempt.
+type ManagedEmbeddingCompletionRequest struct {
+	Receipt       ManagedEmbeddingCompletionReceipt `json:"receipt"`
+	Succeeded     bool                              `json:"succeeded"`
+	FailureReason string                            `json:"failure_reason,omitempty"`
 }
 
 type SemanticBudgetScopeRequest struct {
@@ -154,13 +182,14 @@ type SemanticBudgetScopeRequest struct {
 }
 
 type InvokeResponse struct {
-	Allowed           bool
-	Decision          domaininference.PolicyDecision
-	ProviderRequestID string
-	Text              string
-	JSON              map[string]any
-	Embedding         []float64
-	Usage             domaininference.Usage
-	Status            domaininference.UsageStatus
-	UsageEventID      string
+	Allowed                    bool
+	Decision                   domaininference.PolicyDecision
+	ProviderRequestID          string
+	Text                       string
+	JSON                       map[string]any
+	Embedding                  []float64
+	Usage                      domaininference.Usage
+	Status                     domaininference.UsageStatus
+	UsageEventID               string
+	ManagedEmbeddingCompletion *ManagedEmbeddingCompletionReceipt `json:"managed_embedding_completion,omitempty"`
 }

@@ -10,6 +10,7 @@ import (
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	graph "github.com/myceldb/mycel/internal/graph/model"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	analyzercatalog "github.com/myceldb/mycel/internal/search/lexical/analyzer/catalog"
@@ -72,6 +73,10 @@ type InferenceAuthorizationAuthority interface {
 	GetInferenceAuthorizationPolicy(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceAuthorizationPolicy, error)
 	ListInferenceAuthorizationPolicies(context.Context, domaininference.ResourceScope) ([]domaininference.InferenceAuthorizationPolicy, error)
 	ExpireInferenceAuthorizationPolicy(context.Context, domaininference.ResourceScope, string, string, string, string) (domaininference.InferenceAuthorizationPolicy, error)
+}
+
+type ManagedEmbeddingCompletionAuthority interface {
+	CompleteManagedEmbeddingAttempt(context.Context, inferenceruntime.ManagedEmbeddingCompletionRequest) (domaininference.InferenceAttempt, domaininference.UsageEvent, error)
 }
 
 type InferenceAttemptAuthority interface {

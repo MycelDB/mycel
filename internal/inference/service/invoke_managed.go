@@ -201,9 +201,29 @@ func (m *Module) invokeManagedInference(ctx context.Context, req inferenceruntim
 			return failBeforeProvider(err, "provider_start_fence_failed")
 		}
 	}
-	executed, invokeErr := m.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: attempt.ResourceScope, AttemptID: attempt.ID, Input: req.Input, Prompt: req.Prompt, Messages: req.Messages, ImageInputs: req.ImageInputs, Parameters: req.Resolve.Parameters, BeforeEmbeddingCompletion: req.BeforeManagedEmbeddingCompletion, EmbeddingCompletionFailureReason: req.ManagedEmbeddingCompletionFailureReason})
+	executed, invokeErr := m.ExecuteInferenceAttempt(ctx, ExecuteInferenceAttemptInput{ResourceScope: attempt.ResourceScope, AttemptID: attempt.ID, Input: req.Input, Prompt: req.Prompt, Messages: req.Messages, ImageInputs: req.ImageInputs, Parameters: req.Resolve.Parameters, BeforeEmbeddingCompletion: req.BeforeManagedEmbeddingCompletion, EmbeddingCompletionFailureReason: req.ManagedEmbeddingCompletionFailureReason, DeferEmbeddingCompletion: req.DeferManagedEmbeddingCompletion})
 	if executed.Attempt.ID != "" {
 		attempt = executed.Attempt
+	}
+	if executed.DeferredCompletion != nil {
+		completion := executed.DeferredCompletion
+		usageRequest := req
+		usageRequest.Metadata = nil
+		usageRequest.Resolve.Metadata = nil
+		usageEvent := m.buildUsageEvent(usageRequest, resolved, executed.Usage, executed.ProviderRequestID, domaininference.UsageStatusSucceeded, "", "", started, time.Now().UTC())
+		usageEvent.ID = uuid.MustParse(attempt.ID)
+		receipt := &inferenceruntime.ManagedEmbeddingCompletionReceipt{
+			AttemptID: attempt.ID, ResourceScope: attempt.ResourceScope, RequestID: attempt.RequestID,
+			UsageKnown: completion.UsageKnown, InputTokens: completion.InputTokens,
+			OutputTokens: completion.OutputTokens, ProviderMillis: completion.ProviderMillis,
+			ProviderRequestID: completion.ProviderRequestID, TokenCountSource: completion.TokenCountSource,
+			UsageEvent: usageEvent,
+		}
+		return inferenceruntime.InvokeResponse{
+			Allowed: true, Decision: resolved.Decision, ProviderRequestID: executed.ProviderRequestID,
+			Embedding: executed.Embedding, Usage: executed.Usage, Status: domaininference.UsageStatusSucceeded,
+			UsageEventID: usageEvent.ID.String(), ManagedEmbeddingCompletion: receipt,
+		}, nil
 	}
 	statusValue := managedAttemptUsageStatus(attempt.State)
 	allowed := attempt.State != domaininference.InferenceAttemptDenied

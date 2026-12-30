@@ -278,7 +278,33 @@ func (s *AdminInferenceService) ReadForwardedEmbeddingCatalog(ctx context.Contex
 		}
 	case backend.EmbeddingCatalogInternalManagedQueryInvoke:
 		read := new(managedQueryInvokeRequest)
-		if err := json.Unmarshal(req.Payload, read); err != nil || strings.TrimSpace(read.Resolve.ActorPrincipalID) == "" {
+		if err := json.Unmarshal(req.Payload, read); err != nil {
+			return nil, status.Error(codes.InvalidArgument, "invalid managed query invoke request")
+		}
+		if read.DeferredInvoke != nil {
+			if strings.TrimSpace(read.Resolve.ActorPrincipalID) != "" || read.Completion != nil || !read.DeferredInvoke.DeferManagedEmbeddingCompletion {
+				return nil, status.Error(codes.InvalidArgument, "invalid deferred managed query invoke envelope")
+			}
+			read = read.DeferredInvoke
+		}
+		if read.Completion != nil {
+			authority, ok := s.inference.(ManagedEmbeddingCompletionAuthority)
+			if !ok {
+				return nil, status.Error(codes.Unavailable, "managed embedding completion authority is unavailable")
+			}
+			attempt, usage, completionErr := authority.CompleteManagedEmbeddingAttempt(ctx, *read.Completion)
+			if completionErr != nil {
+				err = completionErr
+			} else {
+				replyBytes, marshalErr := json.Marshal(managedQueryInvokeCompletionResponse{Attempt: attempt, Usage: usage})
+				if marshalErr != nil {
+					return nil, status.Error(codes.Internal, "encode managed embedding completion response")
+				}
+				reply = &wrapperspb.BytesValue{Value: replyBytes}
+			}
+			break
+		}
+		if strings.TrimSpace(read.Resolve.ActorPrincipalID) == "" {
 			return nil, status.Error(codes.InvalidArgument, "invalid managed query invoke request")
 		}
 		response, invokeErr := s.inference.Invoke(ctx, read.invokeRequest())
