@@ -11,6 +11,7 @@ import (
 	"github.com/myceldb/mycel/internal/projection"
 	runtime "github.com/myceldb/mycel/internal/runtime"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
+	storedomains "github.com/myceldb/mycel/internal/space/storage/domains"
 )
 
 const phase5IndexServicesModuleName = "phase5-index-catalog"
@@ -42,7 +43,7 @@ func (l indexBuildScopeLister) ListIndexBuildScopes(ctx context.Context) ([]inde
 	}
 	out := make([]indexservice.Scope, 0)
 	for _, space := range spaces {
-		domains, err := l.spaces.ListDomains(ctx, space.SpaceID.String(), false)
+		domains, err := l.spaces.ListDomains(ctx, space.SpaceID.String(), true)
 		if err != nil {
 			return nil, err
 		}
@@ -51,6 +52,26 @@ func (l indexBuildScopeLister) ListIndexBuildScopes(ctx context.Context) ([]inde
 		}
 	}
 	return out, nil
+}
+
+// IndexBuildScopeExists verifies an omitted scope against authoritative space
+// and domain records instead of treating one incomplete discovery pass as deletion.
+func (l indexBuildScopeLister) IndexBuildScopeExists(ctx context.Context, scope indexservice.Scope) (bool, error) {
+	space, err := l.spaces.GetSpace(ctx, scope.SpaceID)
+	if errors.Is(err, spaceservice.ErrSpaceNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	domain, err := l.spaces.GetDomain(ctx, scope.DomainID)
+	if errors.Is(err, storedomains.ErrDomainNotFound) || errors.Is(err, spaceservice.ErrSpaceNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return domain.SpaceID == space.SpaceID, nil
 }
 
 func newPhase5IndexServices(authority indexservice.Authority, embeddingTypes indexservice.EmbeddingTypeReader, populations indexservice.PrincipalPopulationSource, scopes indexservice.BuildScopeLister) (*phase5IndexServices, error) {

@@ -30,9 +30,13 @@ import (
 type nativeLexicalTestCatalog struct {
 	version   *indexmodel.Version
 	operation *indexmodel.OperationIntent
+	listErr   error
 }
 
 func (c *nativeLexicalTestCatalog) ListVersions(_ context.Context, scope indexservice.Scope, _ indexmodel.IndexID, _ []indexmodel.VersionLifecycle, _ uint64) ([]indexmodel.Version, uint64, error) {
+	if c.listErr != nil {
+		return nil, 0, c.listErr
+	}
 	if c.version == nil || scope.SpaceID != c.version.SpaceID || scope.DomainID != c.version.DomainID {
 		return nil, 0, nil
 	}
@@ -59,10 +63,31 @@ func (c *nativeLexicalTestCatalog) FinishOperation(_ context.Context, input inde
 	return indexservice.OperationResult{Operation: *c.operation, Revision: c.version.Revision}, nil
 }
 
-type nativeLexicalTestScopes struct{ scope indexservice.Scope }
+type nativeLexicalTestScopes struct {
+	scopes    []indexservice.Scope
+	existing  map[string]bool
+	listErr   error
+	existsErr error
+}
 
-func (s nativeLexicalTestScopes) ListIndexBuildScopes(context.Context) ([]indexservice.Scope, error) {
-	return []indexservice.Scope{s.scope}, nil
+func (s *nativeLexicalTestScopes) ListIndexBuildScopes(context.Context) ([]indexservice.Scope, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return append([]indexservice.Scope(nil), s.scopes...), nil
+}
+
+func (s *nativeLexicalTestScopes) IndexBuildScopeExists(_ context.Context, scope indexservice.Scope) (bool, error) {
+	if s.existsErr != nil {
+		return false, s.existsErr
+	}
+	for _, listed := range s.scopes {
+		if listed == scope {
+			return true, nil
+		}
+	}
+	exists, ok := s.existing[nativeLexicalScopeKey(scope.SpaceID, scope.DomainID)]
+	return exists && ok, nil
 }
 
 type nativeLexicalTestGraph struct {
@@ -129,7 +154,7 @@ func TestPublishNativeSegmentsSupportsEmptyPopulation(t *testing.T) {
 	}
 }
 
-func TestNativeLexicalRuntimeReconcilesActiveVersionAndExecutes(t *testing.T) {
+func TestNativeLexicalRuntimeReconcilesActiveVersionAcrossRestartAndDiscoveryGaps(t *testing.T) {
 	ctx := context.Background()
 	spaceID := uuid.NewString()
 	domainID := uuid.New()
@@ -177,7 +202,10 @@ func TestNativeLexicalRuntimeReconcilesActiveVersionAndExecutes(t *testing.T) {
 	registry := lexicalruntime.NewRegistry()
 	operation := indexmodel.OperationIntent{ID: indexmodel.OperationID(uuid.NewString()), Kind: indexmodel.OperationBuildVersion, State: indexmodel.OperationPending, TargetVersionID: version.ID}
 	catalog := &nativeLexicalTestCatalog{version: &version, operation: &operation}
-	service, err := newNativeLexicalRuntimeService(t.TempDir(), registry, catalog, nativeLexicalTestScopes{scope: indexservice.Scope{SpaceID: spaceID, DomainID: domainID.String()}}, graph, security, nil, maintenance, nil)
+	root := t.TempDir()
+	scope := indexservice.Scope{SpaceID: spaceID, DomainID: domainID.String()}
+	scopeLister := &nativeLexicalTestScopes{scopes: []indexservice.Scope{scope}}
+	service, err := newNativeLexicalRuntimeService(root, registry, catalog, scopeLister, graph, security, nil, maintenance, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,11 +269,88 @@ func TestNativeLexicalRuntimeReconcilesActiveVersionAndExecutes(t *testing.T) {
 	if graph.pins != 2 {
 		t.Fatalf("graph pins after advance=%d, want 2", graph.pins)
 	}
+
+	request := retrievalservice.LexicalExecuteRequest{
+		Scope: scope, PrincipalID: "principal", RequestedRevision: 2, IndexID: indexID,
+		Expression: lexicalexecution.Term("native"), Limit: 10,
+		Policy: retrievalmodel.RetrievalPolicy{Coverage: retrievalmodel.CoverageSnapshotComplete, Accuracy: retrievalmodel.AccuracyExact, PartialResults: retrievalmodel.PartialResultsDisallow},
+	}
+	scopeLister.existing = map[string]bool{nativeLexicalScopeKey(spaceID, domainID.String()): true}
+	scopeLister.scopes = nil
+	service.reconcile(ctx)
+	if _, err := runtime.ExecuteLexical(ctx, request); err != nil {
+		t.Fatalf("temporary scope omission made active lexical retrieval unavailable: %v", err)
+	}
+	if graph.pins != 2 {
+		t.Fatalf("graph pins after temporary scope omission=%d, want 2", graph.pins)
+	}
+	scopeLister.listErr = errors.New("temporary scope discovery failure")
+	service.reconcile(ctx)
+	scopeLister.listErr = nil
+	if _, err := runtime.ExecuteLexical(ctx, request); err != nil {
+		t.Fatalf("scope discovery failure made active lexical retrieval unavailable: %v", err)
+	}
+
+	scopeLister.scopes = []indexservice.Scope{scope}
+	catalog.listErr = errors.New("temporary catalog read failure")
+	service.reconcile(ctx)
+	catalog.listErr = nil
+	if _, err := runtime.ExecuteLexical(ctx, request); err != nil {
+		t.Fatalf("per-scope catalog failure made active lexical retrieval unavailable: %v", err)
+	}
+
 	if err := service.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if graph.pins != 0 {
 		t.Fatalf("graph pins after close=%d, want 0", graph.pins)
+	}
+
+	// A fresh process-local registry must rehydrate the durable active version
+	// from catalog state after restart, without a manual registration call.
+	restartedRegistry := lexicalruntime.NewRegistry()
+	restartedRuntime, err := lexicalruntime.New(restartedRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restartedRuntime.ExecuteLexical(ctx, request); err == nil {
+		t.Fatal("native lexical request unexpectedly succeeded before runtime rehydration")
+	} else {
+		var retrievalErr *retrievalmodel.Error
+		if !errors.As(err, &retrievalErr) || retrievalErr.Reason != retrievalmodel.ReasonIndexNotReady {
+			t.Fatalf("pre-rehydration error = %v, want INDEX_NOT_READY", err)
+		}
+	}
+	restarted, err := newNativeLexicalRuntimeService(root, restartedRegistry, catalog, scopeLister, graph, security, nil, maintenance, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.reconcile(ctx)
+	result, err = restartedRuntime.ExecuteLexical(ctx, request)
+	if err != nil || len(result.Result.Results) != 1 || result.Result.Evidence.ServedRevision != 2 {
+		t.Fatalf("restarted required lexical result=%+v err=%v", result.Result, err)
+	}
+	catalog.version.Readiness = catalogmodel.ReadinessBlocked
+	restarted.reconcile(ctx)
+	if _, err := restartedRuntime.ExecuteLexical(ctx, request); err == nil {
+		t.Fatal("non-ready catalog version remained registered for retrieval")
+	}
+	catalog.version.Readiness = catalogmodel.ReadinessReady
+	restarted.reconcile(ctx)
+	if _, err := restartedRuntime.ExecuteLexical(ctx, request); err != nil {
+		t.Fatalf("ready catalog version was not re-registered: %v", err)
+	}
+	scopeLister.scopes = nil
+	scopeLister.existing[nativeLexicalScopeKey(spaceID, domainID.String())] = false
+	restarted.reconcile(ctx)
+	if _, err := restartedRegistry.Describe(ctx, request); err == nil {
+		t.Fatal("scope remained registered after authoritative scope deletion")
+	}
+	if err := restarted.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if graph.pins != 0 {
+		t.Fatalf("graph pins after restarted service close=%d, want 0", graph.pins)
 	}
 }
 

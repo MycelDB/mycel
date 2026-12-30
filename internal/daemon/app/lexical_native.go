@@ -56,6 +56,10 @@ type nativeLexicalOperationCatalog interface {
 	FinishOperation(context.Context, indexservice.FinishOperationInput) (indexservice.OperationResult, error)
 }
 
+type nativeLexicalScopeVerifier interface {
+	IndexBuildScopeExists(context.Context, indexservice.Scope) (bool, error)
+}
+
 type nativeLexicalGraph interface {
 	IndexBuildCurrentRevision(context.Context, string, string) (uint64, error)
 	ReadDomainSchemaAtTransaction(context.Context, string, graphmodel.DomainID, uint64) (schemamodel.DomainSchema, uint64, error)
@@ -336,13 +340,18 @@ func (s *nativeLexicalRuntimeService) reconcile(ctx context.Context) {
 		return
 	}
 	seen := make(map[string]struct{})
+	listedScopes := make(map[string]struct{}, len(scopes))
+	preservedScopes := make(map[string]struct{})
 	for _, scope := range scopes {
 		if err := ctx.Err(); err != nil {
 			return
 		}
+		scopeKey := nativeLexicalScopeKey(scope.SpaceID, scope.DomainID)
+		listedScopes[scopeKey] = struct{}{}
 		versions, _, err := s.catalog.ListVersions(ctx, scope, "", []indexmodel.VersionLifecycle{indexmodel.VersionLifecyclePreparing, indexmodel.VersionLifecycleActive}, 0)
 		if err != nil {
-			s.logFailure(scope.SpaceID+"/"+scope.DomainID, err)
+			s.logFailure(scopeKey, err)
+			preservedScopes[scopeKey] = struct{}{}
 			continue
 		}
 		lexical := make([]indexmodel.Version, 0)
@@ -377,11 +386,51 @@ func (s *nativeLexicalRuntimeService) reconcile(ctx context.Context) {
 			}
 		}
 	}
-	s.removeMissing(seen)
+	if ctx.Err() != nil {
+		return
+	}
+	s.preserveUnlistedScopes(ctx, listedScopes, preservedScopes)
+	s.removeMissing(seen, preservedScopes)
+}
+
+func (s *nativeLexicalRuntimeService) preserveUnlistedScopes(ctx context.Context, listed, preserved map[string]struct{}) {
+	verifier, hasVerifier := s.scopes.(nativeLexicalScopeVerifier)
+	s.mu.Lock()
+	known := make(map[string]indexservice.Scope)
+	for _, state := range s.versions {
+		scope := indexservice.Scope{SpaceID: state.version.SpaceID, DomainID: state.version.DomainID}
+		key := nativeLexicalScopeKey(scope.SpaceID, scope.DomainID)
+		if _, ok := listed[key]; !ok {
+			known[key] = scope
+		}
+	}
+	s.mu.Unlock()
+	for key, scope := range known {
+		if _, ok := preserved[key]; ok {
+			continue
+		}
+		if !hasVerifier {
+			preserved[key] = struct{}{}
+			continue
+		}
+		exists, err := verifier.IndexBuildScopeExists(ctx, scope)
+		if err != nil {
+			s.logFailure(key+"/scope-presence", err)
+			preserved[key] = struct{}{}
+			continue
+		}
+		s.clearFailure(key + "/scope-presence")
+		if exists {
+			preserved[key] = struct{}{}
+		}
+	}
 }
 
 func (s *nativeLexicalRuntimeService) reconcileVersion(ctx context.Context, version indexmodel.Version) error {
 	ctx = graphservice.WithReplicaIndexBuildRead(ctx)
+	if version.Lifecycle != indexmodel.VersionLifecycleActive || version.Readiness != catalogmodel.ReadinessReady {
+		s.registry.Unregister(version.SpaceID, version.DomainID, version.ID)
+	}
 	revision, err := s.graph.IndexBuildCurrentRevision(ctx, version.SpaceID, version.DomainID)
 	if err != nil {
 		return err
@@ -809,11 +858,14 @@ func (s *nativeLexicalRuntimeService) captureGraph(ctx context.Context, spaceID,
 	return nodes, edges, sourceBytes, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func (s *nativeLexicalRuntimeService) removeMissing(seen map[string]struct{}) {
+func (s *nativeLexicalRuntimeService) removeMissing(seen, preservedScopes map[string]struct{}) {
 	s.mu.Lock()
 	var removed []*nativeLexicalVersion
 	for key, version := range s.versions {
 		if _, ok := seen[key]; ok {
+			continue
+		}
+		if _, preserve := preservedScopes[nativeLexicalScopeKey(version.version.SpaceID, version.version.DomainID)]; preserve {
 			continue
 		}
 		removed = append(removed, version)
@@ -1035,6 +1087,10 @@ func entityDataRef(entity retrievalmodel.EntityRef) derivedmodel.DataRef {
 func encodedSize(value any) uint64 {
 	payload, _ := json.Marshal(value)
 	return uint64(len(payload))
+}
+
+func nativeLexicalScopeKey(spaceID, domainID string) string {
+	return strings.Join([]string{strings.TrimSpace(spaceID), strings.TrimSpace(domainID)}, "/")
 }
 
 func nativeLexicalVersionKey(version indexmodel.Version) string {
