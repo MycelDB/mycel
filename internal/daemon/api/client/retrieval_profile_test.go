@@ -501,9 +501,11 @@ func TestSearchProfileOptionalDegradationRequiresBothProfileAndPolicyAuthorizati
 	version.Policy.PartialResults = retrievalmodel.PartialResultsAllow
 	version.RetrievalPaths[1].FailurePolicy = profilemodel.PathFailureRequired
 	resolver.version = version.Normalized()
-	if _, err := service.ExecuteSearchProfile(ctx, request); err == nil {
-		t.Fatal("required path failure did not fail the profile execution")
+	_, err = service.ExecuteSearchProfile(ctx, request)
+	if err == nil {
+		t.Fatal("required lexical path failure did not fail the profile execution")
 	}
+	assertErrorInfoReason(t, err, string(retrievalmodel.ReasonIndexNotReady))
 }
 
 func TestSearchProfileFinalSecurityChangeFailsBeforeContinuationRetention(t *testing.T) {

@@ -45,6 +45,48 @@ func TestModuleExplicitOnlyDomainIsDirectlyAddressableButNotListed(t *testing.T)
 	}
 }
 
+func TestModuleListDomainsIncludeSystemReturnsNonDiscoverableDomains(t *testing.T) {
+	ctx := context.Background()
+	m := NewModule()
+	if result := m.Init(ctx, &daemonruntime.Runtime{Config: config.Config{DataDir: t.TempDir()}, LoggerValue: slog.Default()}); !result.OK {
+		t.Fatalf("init failed: %v", result.Error)
+	}
+	ownerID := uuid.New().String()
+	sp, _, err := m.CreateSpace(ctx, CreateSpaceInput{Name: "space", OwnerPrincipalID: identity.PrincipalID(ownerID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit, err := m.CreateDomain(ctx, ownerID, CreateDomainInput{SpaceID: sp.SpaceID.String(), Key: "explicit", Name: "Explicit", DiscoveryMode: graph.DomainDiscoveryModeExplicitOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := m.CreateDomain(ctx, ownerID, CreateDomainInput{SpaceID: sp.SpaceID.String(), Key: "hidden", Name: "Hidden", DiscoveryMode: graph.DomainDiscoveryModeHidden})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := m.ListDomains(ctx, sp.SpaceID.String(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range listed {
+		if domain.ID == explicit.ID || domain.ID == hidden.ID {
+			t.Fatalf("non-discoverable domain appeared in normal listing: %+v", domain)
+		}
+	}
+	all, err := m.ListDomains(ctx, sp.SpaceID.String(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[uuid.UUID]bool{}
+	for _, domain := range all {
+		found[domain.ID] = true
+	}
+	if !found[explicit.ID] || !found[hidden.ID] || len(all) != 3 {
+		t.Fatalf("system-inclusive domain listing = %+v", all)
+	}
+}
+
 func TestModuleUpdateDomainPolicyRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	m := NewModule()

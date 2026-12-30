@@ -466,6 +466,7 @@ func (m *Module) ReadVisibilityRevisions(ctx context.Context, principalID string
 	return principalRevision, domainRevision, err
 }
 
+// ListDomains omits explicit-only and hidden domains unless includeSystem is true.
 func (m *Module) ListDomains(ctx context.Context, spaceID string, includeSystem bool) ([]graph.Domain, error) {
 	id, err := parseSpaceID(spaceID)
 	if err != nil {
@@ -480,6 +481,9 @@ func (m *Module) ListDomains(ctx context.Context, spaceID string, includeSystem 
 		if err != nil {
 			return nil, err
 		}
+		if includeSystem {
+			return domains, nil
+		}
 		return filterDiscoverableDomains(domains), nil
 	}
 	return routing.ForSpaceValue[[]graph.Domain](m.partitionExec, ctx, id.String(), func(ctx context.Context) ([]graph.Domain, error) {
@@ -490,6 +494,9 @@ func (m *Module) ListDomains(ctx context.Context, spaceID string, includeSystem 
 		domains, err := m.domains.ListBySpace(ctx, sp.SpaceID)
 		if err != nil {
 			return nil, err
+		}
+		if includeSystem {
+			return domains, nil
 		}
 		return filterDiscoverableDomains(domains), nil
 	})
