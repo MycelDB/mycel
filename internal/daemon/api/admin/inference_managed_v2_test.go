@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -18,6 +19,7 @@ import (
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	commonv1 "github.com/myceldb/mycel/internal/gen/mycel/common/v1"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
+	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
 	"github.com/myceldb/mycel/internal/runtime/runtimetest"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -58,6 +60,51 @@ func newEncryptedManagedInferenceAPI(t *testing.T) (*AdminInferenceService, stri
 		t.Fatalf("inference init: %#v", result)
 	}
 	return NewAdminInferenceService(nil, module, fakeAuthorizer{allowed: true}), dataDir
+}
+
+func TestManagedQueryInvokePayloadPreservesDeferredEmbeddingCompletion(t *testing.T) {
+	request := inferenceruntime.InvokeRequest{
+		Resolve:                                 inferenceruntime.ResolveRequest{ActorPrincipalID: "caller"},
+		DeferManagedEmbeddingCompletion:         true,
+		ManagedEmbeddingCompletionFailureReason: "invalid_provider_response",
+		AfterAuthorization:                      func(context.Context, inferenceruntime.ResolveResult) error { return nil },
+		BeforeProviderAttempt:                   func(context.Context, inferenceruntime.ResolveResult) error { return nil },
+		BeforeManagedEmbeddingCompletion:        func(context.Context, []float64) error { return nil },
+	}
+	encoded, err := json.Marshal(managedQueryInvokePayload(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "BeforeManagedEmbeddingCompletion") || strings.Contains(string(encoded), "AfterAuthorization") || strings.Contains(string(encoded), "BeforeProviderAttempt") {
+		t.Fatalf("process-local callbacks leaked into managed invoke payload: %s", encoded)
+	}
+	var payload managedQueryInvokeRequest
+	if err := json.Unmarshal(encoded, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Resolve.ActorPrincipalID != "" || payload.DeferredInvoke == nil {
+		t.Fatalf("deferred invocation is not protected from older leader handlers: %+v", payload)
+	}
+	forwarded := payload.DeferredInvoke.invokeRequest()
+	if !forwarded.DeferManagedEmbeddingCompletion || forwarded.ManagedEmbeddingCompletionFailureReason != "invalid_provider_response" || forwarded.BeforeManagedEmbeddingCompletion != nil {
+		t.Fatalf("forwarded invoke completion contract = %+v", forwarded)
+	}
+
+	completion := inferenceruntime.ManagedEmbeddingCompletionRequest{
+		Receipt:       inferenceruntime.ManagedEmbeddingCompletionReceipt{AttemptID: uuid.NewString(), RequestID: "request-1"},
+		FailureReason: "invalid_provider_response",
+	}
+	encoded, err = json.Marshal(managedQueryInvokeRequest{Completion: &completion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var completionPayload managedQueryInvokeRequest
+	if err := json.Unmarshal(encoded, &completionPayload); err != nil {
+		t.Fatal(err)
+	}
+	if completionPayload.Completion == nil || completionPayload.Completion.Receipt.AttemptID != completion.Receipt.AttemptID || completionPayload.Completion.FailureReason != completion.FailureReason {
+		t.Fatalf("forwarded completion payload = %+v", completionPayload.Completion)
+	}
 }
 
 func TestReplacementInferenceProfileAndBudgetAPILifecycle(t *testing.T) {

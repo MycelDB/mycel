@@ -28,33 +28,42 @@ type managedQueryResolveResponse struct {
 }
 
 type managedQueryInvokeRequest struct {
-	Resolve                      inferenceruntime.ResolveRequest `json:"resolve"`
-	Messages                     []domaininference.Message       `json:"messages,omitempty"`
-	ImageInputs                  []domaininference.ImageInput    `json:"image_inputs,omitempty"`
-	Prompt                       string                          `json:"prompt,omitempty"`
-	Input                        string                          `json:"input,omitempty"`
-	RequestID                    string                          `json:"request_id,omitempty"`
-	AutomationID                 string                          `json:"automation_id,omitempty"`
-	AutomationRunID              string                          `json:"automation_run_id,omitempty"`
-	SemanticRuleID               string                          `json:"semantic_rule_id,omitempty"`
-	EmbeddingBindingKey          string                          `json:"embedding_binding_key,omitempty"`
-	SemanticIndexID              string                          `json:"semantic_index_id,omitempty"`
-	BudgetScopeID                domaininference.BudgetScopeID   `json:"budget_scope_id,omitempty"`
-	BudgetAttemptID              domaininference.BudgetAttemptID `json:"budget_attempt_id,omitempty"`
-	BudgetRetry                  bool                            `json:"budget_retry,omitempty"`
-	BudgetRetryIndex             int64                           `json:"budget_retry_index,omitempty"`
-	BatchItems                   int64                           `json:"batch_items,omitempty"`
-	ManagedProfileVersionID      string                          `json:"managed_profile_version_id,omitempty"`
-	ManagedAttemptID             string                          `json:"managed_attempt_id,omitempty"`
-	ManagedRoutePriority         uint32                          `json:"managed_route_priority,omitempty"`
-	ManagedUsageMode             domaininference.WorkloadMode    `json:"managed_usage_mode,omitempty"`
-	ManagedDataClasses           []string                        `json:"managed_data_classes,omitempty"`
-	Metadata                     map[string]any                  `json:"metadata,omitempty"`
-	ReuseUnchangedPolicyDecision bool                            `json:"reuse_unchanged_policy_decision,omitempty"`
+	Resolve                          inferenceruntime.ResolveRequest                     `json:"resolve"`
+	Messages                         []domaininference.Message                           `json:"messages,omitempty"`
+	ImageInputs                      []domaininference.ImageInput                        `json:"image_inputs,omitempty"`
+	Prompt                           string                                              `json:"prompt,omitempty"`
+	Input                            string                                              `json:"input,omitempty"`
+	RequestID                        string                                              `json:"request_id,omitempty"`
+	AutomationID                     string                                              `json:"automation_id,omitempty"`
+	AutomationRunID                  string                                              `json:"automation_run_id,omitempty"`
+	SemanticRuleID                   string                                              `json:"semantic_rule_id,omitempty"`
+	EmbeddingBindingKey              string                                              `json:"embedding_binding_key,omitempty"`
+	SemanticIndexID                  string                                              `json:"semantic_index_id,omitempty"`
+	BudgetScopeID                    domaininference.BudgetScopeID                       `json:"budget_scope_id,omitempty"`
+	BudgetAttemptID                  domaininference.BudgetAttemptID                     `json:"budget_attempt_id,omitempty"`
+	BudgetRetry                      bool                                                `json:"budget_retry,omitempty"`
+	BudgetRetryIndex                 int64                                               `json:"budget_retry_index,omitempty"`
+	BatchItems                       int64                                               `json:"batch_items,omitempty"`
+	ManagedProfileVersionID          string                                              `json:"managed_profile_version_id,omitempty"`
+	ManagedAttemptID                 string                                              `json:"managed_attempt_id,omitempty"`
+	ManagedRoutePriority             uint32                                              `json:"managed_route_priority,omitempty"`
+	ManagedUsageMode                 domaininference.WorkloadMode                        `json:"managed_usage_mode,omitempty"`
+	ManagedDataClasses               []string                                            `json:"managed_data_classes,omitempty"`
+	Metadata                         map[string]any                                      `json:"metadata,omitempty"`
+	ReuseUnchangedPolicyDecision     bool                                                `json:"reuse_unchanged_policy_decision,omitempty"`
+	DeferManagedEmbeddingCompletion  bool                                                `json:"defer_managed_embedding_completion,omitempty"`
+	ManagedEmbeddingCompletionReason string                                              `json:"managed_embedding_completion_reason,omitempty"`
+	Completion                       *inferenceruntime.ManagedEmbeddingCompletionRequest `json:"completion,omitempty"`
+	DeferredInvoke                   *managedQueryInvokeRequest                          `json:"deferred_invoke,omitempty"`
+}
+
+type managedQueryInvokeCompletionResponse struct {
+	Attempt domaininference.InferenceAttempt `json:"attempt"`
+	Usage   domaininference.UsageEvent       `json:"usage"`
 }
 
 func managedQueryInvokePayload(req inferenceruntime.InvokeRequest) managedQueryInvokeRequest {
-	return managedQueryInvokeRequest{
+	payload := managedQueryInvokeRequest{
 		Resolve: req.Resolve, Messages: req.Messages, ImageInputs: req.ImageInputs, Prompt: req.Prompt, Input: req.Input,
 		RequestID: req.RequestID, AutomationID: req.AutomationID, AutomationRunID: req.AutomationRunID,
 		SemanticRuleID: req.SemanticRuleID, EmbeddingBindingKey: req.EmbeddingBindingKey, SemanticIndexID: req.SemanticIndexID,
@@ -62,7 +71,14 @@ func managedQueryInvokePayload(req inferenceruntime.InvokeRequest) managedQueryI
 		BudgetRetryIndex: req.BudgetRetryIndex, BatchItems: req.BatchItems, ManagedProfileVersionID: req.ManagedProfileVersionID,
 		ManagedAttemptID: req.ManagedAttemptID, ManagedRoutePriority: req.ManagedRoutePriority, ManagedUsageMode: req.ManagedUsageMode,
 		ManagedDataClasses: req.ManagedDataClasses, Metadata: req.Metadata, ReuseUnchangedPolicyDecision: req.ReuseUnchangedPolicyDecision,
+		DeferManagedEmbeddingCompletion: req.DeferManagedEmbeddingCompletion, ManagedEmbeddingCompletionReason: req.ManagedEmbeddingCompletionFailureReason,
 	}
+	if req.DeferManagedEmbeddingCompletion {
+		// Keep the top-level request invalid to older leaders: they ignore the
+		// envelope field and reject the empty actor before invoking the provider.
+		return managedQueryInvokeRequest{DeferredInvoke: &payload}
+	}
+	return payload
 }
 
 func (p managedQueryInvokeRequest) invokeRequest() inferenceruntime.InvokeRequest {
@@ -74,6 +90,7 @@ func (p managedQueryInvokeRequest) invokeRequest() inferenceruntime.InvokeReques
 		BudgetRetryIndex: p.BudgetRetryIndex, BatchItems: p.BatchItems, ManagedProfileVersionID: p.ManagedProfileVersionID,
 		ManagedAttemptID: p.ManagedAttemptID, ManagedRoutePriority: p.ManagedRoutePriority, ManagedUsageMode: p.ManagedUsageMode,
 		ManagedDataClasses: p.ManagedDataClasses, Metadata: p.Metadata, ReuseUnchangedPolicyDecision: p.ReuseUnchangedPolicyDecision,
+		DeferManagedEmbeddingCompletion: p.DeferManagedEmbeddingCompletion, ManagedEmbeddingCompletionFailureReason: p.ManagedEmbeddingCompletionReason,
 	}
 }
 
@@ -196,6 +213,26 @@ func (s *AdminInferenceService) ForwardManagedQueryInvoke(ctx context.Context, r
 		return inferenceruntime.InvokeResponse{}, status.Error(codes.Unavailable, "invalid managed query invoke response")
 	}
 	return response, nil
+}
+
+func (s *AdminInferenceService) ForwardManagedQueryEmbeddingCompletion(ctx context.Context, request inferenceruntime.ManagedEmbeddingCompletionRequest) (domaininference.InferenceAttempt, domaininference.UsageEvent, error) {
+	caller, err := managedQueryCaller(ctx)
+	if err != nil {
+		return domaininference.InferenceAttempt{}, domaininference.UsageEvent{}, err
+	}
+	payload, err := json.Marshal(managedQueryInvokeRequest{Completion: &request})
+	if err != nil {
+		return domaininference.InferenceAttempt{}, domaininference.UsageEvent{}, status.Error(codes.Internal, "encode managed embedding completion")
+	}
+	encoded, err := s.forwardManagedQuery(ctx, caller, backend.EmbeddingCatalogInternalManagedQueryInvoke, payload)
+	if err != nil {
+		return domaininference.InferenceAttempt{}, domaininference.UsageEvent{}, err
+	}
+	var response managedQueryInvokeCompletionResponse
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		return domaininference.InferenceAttempt{}, domaininference.UsageEvent{}, status.Error(codes.Unavailable, "invalid managed embedding completion response")
+	}
+	return response.Attempt, response.Usage, nil
 }
 
 func (s *AdminInferenceService) ForwardManagedQueryAttempt(ctx context.Context, scope domaininference.ResourceScope, id string) (domaininference.InferenceAttempt, error) {

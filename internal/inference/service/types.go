@@ -29,13 +29,15 @@ type ObservabilityObserver interface {
 	ObserveProviderRequest(operation, outcome string)
 }
 
-// ManagedQueryForwarder executes the managed-inference control-plane portion
-// of a semantic query on the System leader. It is deliberately narrower than
-// the general inference manager and is used only for marked query contexts.
+// ManagedQueryForwarder executes managed-inference control-plane operations on
+// the System leader. Embedding invocations with local durable-completion
+// callbacks use a deferred attempt receipt and finalize it only after the
+// originating node reports the callback outcome.
 type ManagedQueryForwarder interface {
 	ForwardManagedQueryProfile(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceProfileVersion, error)
 	ForwardManagedQueryResolve(context.Context, inferenceruntime.ResolveRequest) (inferenceruntime.ResolveResult, error)
 	ForwardManagedQueryInvoke(context.Context, inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error)
+	ForwardManagedQueryEmbeddingCompletion(context.Context, inferenceruntime.ManagedEmbeddingCompletionRequest) (domaininference.InferenceAttempt, domaininference.UsageEvent, error)
 	ForwardManagedQueryAttempt(context.Context, domaininference.ResourceScope, string) (domaininference.InferenceAttempt, error)
 }
 

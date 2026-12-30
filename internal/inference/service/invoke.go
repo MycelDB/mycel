@@ -12,9 +12,33 @@ import (
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceruntime "github.com/myceldb/mycel/internal/inference/runtime"
 	"github.com/myceldb/mycel/internal/runtime/faultinject"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
+func forwardManagedEmbeddingCompletion(ctx context.Context, forwarder ManagedQueryForwarder, request inferenceruntime.ManagedEmbeddingCompletionRequest) (domaininference.InferenceAttempt, domaininference.UsageEvent, error) {
+	var attempt domaininference.InferenceAttempt
+	var usage domaininference.UsageEvent
+	var err error
+	for retry := 0; retry < 2; retry++ {
+		attempt, usage, err = forwarder.ForwardManagedQueryEmbeddingCompletion(ctx, request)
+		if err == nil {
+			return attempt, usage, nil
+		}
+		switch status.Code(err) {
+		case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.Unknown:
+			continue
+		default:
+			return attempt, usage, err
+		}
+	}
+	return attempt, usage, err
+}
+
 func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
+	if req.DeferManagedEmbeddingCompletion && (!inferenceruntime.IsManagedQueryContext(ctx) || req.BeforeManagedEmbeddingCompletion != nil || req.Resolve.Operation != domaininference.OperationEmbeddings) {
+		return inferenceruntime.InvokeResponse{}, status.Error(codes.InvalidArgument, "deferred managed embedding completion is only valid on internal forwarding")
+	}
 	started := time.Now().UTC()
 	managedRequest := strings.TrimSpace(req.ManagedProfileVersionID) != "" || strings.TrimSpace(req.Resolve.ProfileRef) != ""
 	if forwarder := m.managedQueryForwarderForRequest(ctx, managedRequest); forwarder != nil {
@@ -24,13 +48,38 @@ func (m *Module) Invoke(ctx context.Context, req inferenceruntime.InvokeRequest)
 		}
 		if profileVersionID != "" {
 			if err := m.EnsureLinearizableControlPlaneRead(ctx); err != nil {
+				if req.BeforeManagedEmbeddingCompletion != nil {
+					req.DeferManagedEmbeddingCompletion = true
+				}
 				response, forwardErr := forwarder.ForwardManagedQueryInvoke(ctx, req)
 				if forwardErr != nil {
 					return response, forwardErr
 				}
 				if response.Status == domaininference.UsageStatusSucceeded && req.BeforeManagedEmbeddingCompletion != nil {
-					if callbackErr := req.BeforeManagedEmbeddingCompletion(ctx, response.Embedding); callbackErr != nil {
+					receipt := response.ManagedEmbeddingCompletion
+					if receipt == nil {
+						return response, status.Error(codes.Unavailable, "managed embedding completion was not deferred by the inference leader")
+					}
+					callbackErr := req.BeforeManagedEmbeddingCompletion(ctx, response.Embedding)
+					completion := inferenceruntime.ManagedEmbeddingCompletionRequest{
+						Receipt: *receipt, Succeeded: callbackErr == nil,
+						FailureReason: req.ManagedEmbeddingCompletionFailureReason,
+					}
+					attempt, usageEvent, completionErr := forwardManagedEmbeddingCompletion(context.WithoutCancel(ctx), forwarder, completion)
+					if completionErr != nil {
+						return response, errors.Join(callbackErr, completionErr)
+					}
+					response.ManagedEmbeddingCompletion = nil
+					response.UsageEventID = usageEvent.ID.String()
+					if callbackErr != nil {
+						response.Status = domaininference.UsageStatusFailed
+						response.Embedding = nil
 						return response, callbackErr
+					}
+					if attempt.State != domaininference.InferenceAttemptSucceeded {
+						response.Status = domaininference.UsageStatusFailed
+						response.Embedding = nil
+						return response, status.Error(codes.FailedPrecondition, "managed embedding attempt did not complete successfully")
 					}
 				}
 				return response, nil
@@ -399,7 +448,10 @@ func cloneMessageParts(parts []domaininference.MessagePart) []domaininference.Me
 }
 
 func (m *Module) appendUsage(ctx context.Context, req inferenceruntime.InvokeRequest, resolved inferenceruntime.ResolveResult, usage domaininference.Usage, providerRequestID string, status domaininference.UsageStatus, errorCode string, errorMessage string, started time.Time) (domaininference.UsageEvent, error) {
-	completed := time.Now().UTC()
+	return m.UsageLedger().AppendUsageEvent(ctx, m.buildUsageEvent(req, resolved, usage, providerRequestID, status, errorCode, errorMessage, started, time.Now().UTC()))
+}
+
+func (m *Module) buildUsageEvent(req inferenceruntime.InvokeRequest, resolved inferenceruntime.ResolveResult, usage domaininference.Usage, providerRequestID string, status domaininference.UsageStatus, errorCode string, errorMessage string, started, completed time.Time) domaininference.UsageEvent {
 	metadata := map[string]any(nil)
 	if req.BudgetScopeID == "" {
 		metadata = copyMap(req.Metadata)
@@ -416,8 +468,7 @@ func (m *Module) appendUsage(ctx context.Context, req inferenceruntime.InvokeReq
 	rawErrorMessage := errorMessage
 	errorCode = safeUsageCategory(errorCode)
 	errorMessage = safeUsageErrorMessage(errorCode, rawErrorMessage)
-	event := domaininference.UsageEvent{RequestID: req.RequestID, BudgetScopeID: req.BudgetScopeID, BudgetAttemptID: req.BudgetAttemptID, Operation: req.Resolve.Operation, UsageMode: req.Resolve.UsageMode, Status: status, SpaceID: req.Resolve.SpaceID, DomainID: req.Resolve.DomainID, NodeID: req.Resolve.NodeID, AutomationID: req.AutomationID, AutomationRunID: req.AutomationRunID, SemanticRuleID: firstNonEmpty(req.Resolve.SemanticRuleID, req.SemanticRuleID), EmbeddingBindingKey: firstNonEmpty(req.Resolve.EmbeddingBindingKey, req.EmbeddingBindingKey), SemanticIndexID: firstNonEmpty(req.Resolve.SemanticIndexID, req.SemanticIndexID), ProcedureID: req.Resolve.ProcedureID, ProcedureVersion: req.Resolve.ProcedureVersion, BindingID: req.Resolve.BindingID, BindingVersion: req.Resolve.BindingVersion, InvocationID: req.Resolve.InvocationID, RunID: req.Resolve.RunID, ActorPrincipalID: req.Resolve.ActorPrincipalID, OnBehalfOfPrincipalID: req.Resolve.OnBehalfOfPrincipalID, ProfileID: resolved.Profile.ID, EndpointID: resolved.Endpoint.ID, ModelID: resolved.Model.ID, CapabilityID: resolved.Capability.ID, CredentialID: resolved.Credential.ID, CredentialGrantID: resolved.CredentialGrant.ID, PolicyDecisionID: resolved.Decision.ID, ProviderRequestID: providerRequestID, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, TotalTokens: usage.TotalTokens, LatencyMillis: completed.Sub(started).Milliseconds(), ErrorCode: errorCode, ErrorMessage: errorMessage, StartedAt: started, CompletedAt: completed, Metadata: metadata}
-	return m.UsageLedger().AppendUsageEvent(ctx, event)
+	return domaininference.UsageEvent{RequestID: req.RequestID, BudgetScopeID: req.BudgetScopeID, BudgetAttemptID: req.BudgetAttemptID, Operation: req.Resolve.Operation, UsageMode: req.Resolve.UsageMode, Status: status, SpaceID: req.Resolve.SpaceID, DomainID: req.Resolve.DomainID, NodeID: req.Resolve.NodeID, AutomationID: req.AutomationID, AutomationRunID: req.AutomationRunID, SemanticRuleID: firstNonEmpty(req.Resolve.SemanticRuleID, req.SemanticRuleID), EmbeddingBindingKey: firstNonEmpty(req.Resolve.EmbeddingBindingKey, req.EmbeddingBindingKey), SemanticIndexID: firstNonEmpty(req.Resolve.SemanticIndexID, req.SemanticIndexID), ProcedureID: req.Resolve.ProcedureID, ProcedureVersion: req.Resolve.ProcedureVersion, BindingID: req.Resolve.BindingID, BindingVersion: req.Resolve.BindingVersion, InvocationID: req.Resolve.InvocationID, RunID: req.Resolve.RunID, ActorPrincipalID: req.Resolve.ActorPrincipalID, OnBehalfOfPrincipalID: req.Resolve.OnBehalfOfPrincipalID, ProfileID: resolved.Profile.ID, EndpointID: resolved.Endpoint.ID, ModelID: resolved.Model.ID, CapabilityID: resolved.Capability.ID, CredentialID: resolved.Credential.ID, CredentialGrantID: resolved.CredentialGrant.ID, PolicyDecisionID: resolved.Decision.ID, ProviderRequestID: providerRequestID, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, TotalTokens: usage.TotalTokens, LatencyMillis: completed.Sub(started).Milliseconds(), ErrorCode: errorCode, ErrorMessage: errorMessage, StartedAt: started, CompletedAt: completed, Metadata: metadata}
 }
 
 func safeTokenCountSource(value string) string {
@@ -432,7 +483,7 @@ func safeTokenCountSource(value string) string {
 func safeUsageCategory(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
-	case "", "budget_denied", "canceled", "connector_unavailable", "inference_denied", "secret_resolution_failed", "provider_deadline_exhausted",
+	case "", "budget_denied", "canceled", "connector_unavailable", "inference_denied", "secret_resolution_failed", "provider_deadline_exhausted", "result_persistence_failed", "invalid_provider_response",
 		"capability_mismatch", "decode_error", "empty_chat_response", "empty_embedding", "empty_input", "empty_messages", "endpoint_disabled",
 		"fake_blocked", "fake_failure", "fake_fixture_input_unknown", "fake_fixture_invalid", "fake_fixture_reset", "fake_fixture_script_exhausted",
 		"fake_fixture_state_capacity", "fake_refused", "invalid_embedding_dimensions", "missing_endpoint_url", "missing_secret", "network_error",

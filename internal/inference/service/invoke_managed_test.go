@@ -35,6 +35,75 @@ func managedInvokeRequest(fixture managedAttemptFixture, requestID string) infer
 	}
 }
 
+type managedQueryInvokeForwarderFunc func(context.Context, inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error)
+
+func (f managedQueryInvokeForwarderFunc) ForwardManagedQueryInvoke(ctx context.Context, req inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
+	return f(ctx, req)
+}
+
+func (managedQueryInvokeForwarderFunc) ForwardManagedQueryProfile(context.Context, inference.ResourceScope, string) (inference.InferenceProfileVersion, error) {
+	return inference.InferenceProfileVersion{}, errors.New("unexpected managed profile forward")
+}
+
+func (managedQueryInvokeForwarderFunc) ForwardManagedQueryResolve(context.Context, inferenceruntime.ResolveRequest) (inferenceruntime.ResolveResult, error) {
+	return inferenceruntime.ResolveResult{}, errors.New("unexpected managed resolve forward")
+}
+
+func (managedQueryInvokeForwarderFunc) ForwardManagedQueryEmbeddingCompletion(context.Context, inferenceruntime.ManagedEmbeddingCompletionRequest) (inference.InferenceAttempt, inference.UsageEvent, error) {
+	return inference.InferenceAttempt{}, inference.UsageEvent{}, errors.New("unexpected managed embedding completion forward")
+}
+
+func (managedQueryInvokeForwarderFunc) ForwardManagedQueryAttempt(context.Context, inference.ResourceScope, string) (inference.InferenceAttempt, error) {
+	return inference.InferenceAttempt{}, errors.New("unexpected managed attempt forward")
+}
+
+type managedQueryCompletionForwarder struct {
+	managedQueryInvokeForwarderFunc
+	complete func(context.Context, inferenceruntime.ManagedEmbeddingCompletionRequest) (inference.InferenceAttempt, inference.UsageEvent, error)
+}
+
+func (f managedQueryCompletionForwarder) ForwardManagedQueryEmbeddingCompletion(ctx context.Context, request inferenceruntime.ManagedEmbeddingCompletionRequest) (inference.InferenceAttempt, inference.UsageEvent, error) {
+	return f.complete(ctx, request)
+}
+
+func unreadyManagedQueryCaller(t *testing.T, leader *Module, forwarded *bool) *Module {
+	t.Helper()
+	groups, err := consensus.StartMultiGroup(context.Background(), consensus.MultiGroupOptions{
+		NodeID: 2, PeerNodeIDs: []consensus.NodeID{1, 2}, PartitionCount: 1,
+		Transport: consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(consensus.NodeID) (consensus.MessageSender, bool) { return nil, false })},
+		StateMachines: consensus.StateMachineFactoryFunc{
+			System:    func() consensus.StateMachine { return consensus.NewSystemStateMachine() },
+			Partition: func(uint32) consensus.StateMachine { return &consensus.MemoryStateMachine{} },
+		},
+		ElectionTick: 5, HeartbeatTick: 1,
+	})
+	if err != nil {
+		t.Fatalf("start follower inference control-plane Raft: %v", err)
+	}
+	t.Cleanup(groups.Stop)
+	if system, ok := groups.Group(consensus.SystemGroupID); !ok || system.Leader() != 0 {
+		t.Fatalf("test System group unexpectedly has a leader: group=%v ok=%t", system, ok)
+	}
+	caller := NewModule()
+	caller.EnableExperimentalAuthorizationRaft(groups)
+	caller.WithManagedQueryForwarder(managedQueryCompletionForwarder{
+		managedQueryInvokeForwarderFunc: func(forwardCtx context.Context, forwardedRequest inferenceruntime.InvokeRequest) (inferenceruntime.InvokeResponse, error) {
+			*forwarded = true
+			if !forwardedRequest.DeferManagedEmbeddingCompletion {
+				t.Errorf("forwarded embedding completion was not deferred")
+			}
+			// The internal JSON forwarding payload carries request data but cannot
+			// carry process-local callbacks. Mirror that boundary at this fake hop.
+			forwardedRequest.AfterAuthorization = nil
+			forwardedRequest.BeforeProviderAttempt = nil
+			forwardedRequest.BeforeManagedEmbeddingCompletion = nil
+			return leader.Invoke(inferenceruntime.WithManagedQueryContext(forwardCtx), forwardedRequest)
+		},
+		complete: leader.CompleteManagedEmbeddingAttempt,
+	})
+	return caller
+}
+
 func TestInvokeUsesManagedAttemptAuthorityForExactProfileVersion(t *testing.T) {
 	ctx := context.Background()
 	fixture := newManagedAttemptFixture(t, defaultManagedAttemptLimits())
@@ -436,6 +505,103 @@ func TestManagedEmbeddingCompletionFenceFailureDoesNotReturnOrSucceedVector(t *t
 	calls, _ := connector.Calls()
 	if calls != 1 {
 		t.Fatalf("provider calls = %d, want 1", calls)
+	}
+}
+
+func TestForwardedManagedEmbeddingCompletionFailureFailsAttemptWithoutReadySet(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedEmbeddingAttemptFixture(t, 2)
+	connector := &connectors.FakeConnector{Vector: []float64{1, 0}}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+
+	forwarded := false
+	caller := unreadyManagedQueryCaller(t, fixture.module, &forwarded)
+
+	attemptID := uuid.NewString()
+	callbackErr := status.Error(codes.Aborted, "embedding-set commit precondition changed")
+	setState := "BUILDING"
+	callbackSawProviderStartedAttempt := false
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{
+			SpaceID: fixture.scope.SpaceID, Operation: inference.OperationEmbeddings,
+			UsageMode: inference.UsageModeInteractive, ProfileRef: fixture.profile.ID,
+			ActorPrincipalID: fixture.actorID,
+		},
+		Input: "fixed source", RequestID: uuid.NewString(), BatchItems: 1,
+		ManagedProfileVersionID: fixture.profile.ID, ManagedAttemptID: attemptID,
+		BeforeManagedEmbeddingCompletion: func(callbackCtx context.Context, vector []float64) error {
+			if len(vector) != 2 {
+				t.Errorf("completion vector length = %d, want 2", len(vector))
+			}
+			attempt, attemptErr := fixture.module.GetInferenceAttempt(callbackCtx, fixture.scope, attemptID)
+			callbackSawProviderStartedAttempt = attemptErr == nil && attempt.State == inference.InferenceAttemptProviderStarted
+			// Model the embedding-set batch commit: the injected Aborted result
+			// prevents the BUILDING set from becoming READY.
+			if callbackErr != nil {
+				return callbackErr
+			}
+			setState = "READY"
+			return nil
+		},
+	}
+
+	response, invokeErr := caller.Invoke(ctx, request)
+	if !forwarded || !callbackSawProviderStartedAttempt || status.Code(invokeErr) != codes.Aborted {
+		t.Fatalf("forwarded invoke: forwarded=%t callbackSawProviderStarted=%t response=%+v err=%v", forwarded, callbackSawProviderStartedAttempt, response, invokeErr)
+	}
+	if response.Status != inference.UsageStatusFailed || len(response.Embedding) != 0 || setState != "BUILDING" {
+		t.Fatalf("completed failure state: response=%+v setState=%s", response, setState)
+	}
+	attempt, err := fixture.module.GetInferenceAttempt(ctx, fixture.scope, attemptID)
+	if err != nil || attempt.State != inference.InferenceAttemptFailed || attempt.ErrorReason != "result_persistence_failed" {
+		t.Fatalf("forwarded durable attempt = %+v, %v; want FAILED after set callback abort", attempt, err)
+	}
+	calls, _ := connector.Calls()
+	if calls != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls)
+	}
+}
+
+func TestForwardedManagedEmbeddingCompletionSuccessCommitsAfterSetCallback(t *testing.T) {
+	ctx := context.Background()
+	fixture := newManagedEmbeddingAttemptFixture(t, 2)
+	connector := &connectors.FakeConnector{Vector: []float64{1, 0}}
+	fixture.module.SetConnector(inference.ConnectorOpenAICompatible, connector)
+	forwarded := false
+	caller := unreadyManagedQueryCaller(t, fixture.module, &forwarded)
+	attemptID := uuid.NewString()
+	setState := "BUILDING"
+	callbackSawProviderStartedAttempt := false
+	request := inferenceruntime.InvokeRequest{
+		Resolve: inferenceruntime.ResolveRequest{
+			SpaceID: fixture.scope.SpaceID, Operation: inference.OperationEmbeddings,
+			UsageMode: inference.UsageModeInteractive, ProfileRef: fixture.profile.ID,
+			ActorPrincipalID: fixture.actorID,
+		},
+		Input: "fixed source", RequestID: uuid.NewString(), BatchItems: 1,
+		ManagedProfileVersionID: fixture.profile.ID, ManagedAttemptID: attemptID,
+		BeforeManagedEmbeddingCompletion: func(callbackCtx context.Context, vector []float64) error {
+			attempt, err := fixture.module.GetInferenceAttempt(callbackCtx, fixture.scope, attemptID)
+			callbackSawProviderStartedAttempt = err == nil && attempt.State == inference.InferenceAttemptProviderStarted
+			if len(vector) != 2 {
+				return errors.New("completion vector dimensions mismatch")
+			}
+			setState = "READY"
+			return nil
+		},
+	}
+
+	response, err := caller.Invoke(ctx, request)
+	if err != nil || !forwarded || !callbackSawProviderStartedAttempt || response.Status != inference.UsageStatusSucceeded || len(response.Embedding) != 2 || response.ManagedEmbeddingCompletion != nil || setState != "READY" {
+		t.Fatalf("forwarded successful completion: forwarded=%t callbackSawProviderStarted=%t response=%+v setState=%s err=%v", forwarded, callbackSawProviderStartedAttempt, response, setState, err)
+	}
+	attempt, err := fixture.module.GetInferenceAttempt(ctx, fixture.scope, attemptID)
+	if err != nil || attempt.State != inference.InferenceAttemptSucceeded {
+		t.Fatalf("forwarded durable attempt = %+v, %v; want SUCCEEDED after set callback", attempt, err)
+	}
+	usage, err := fixture.module.UsageLedger().ListUsageEvents(ctx)
+	if err != nil || len(usage) != 1 || usage[0].Status != inference.UsageStatusSucceeded || usage[0].RequestID != request.RequestID {
+		t.Fatalf("forwarded usage events = %+v, %v", usage, err)
 	}
 }
 

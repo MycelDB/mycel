@@ -25,15 +25,17 @@ type ExecuteInferenceAttemptInput struct {
 	Parameters                       inference.Parameters
 	BeforeEmbeddingCompletion        func(context.Context, []float64) error
 	EmbeddingCompletionFailureReason string
+	DeferEmbeddingCompletion         bool
 }
 
 type ExecuteInferenceAttemptResult struct {
-	Attempt           inference.InferenceAttempt
-	ProviderRequestID string
-	Text              string
-	JSON              map[string]any
-	Embedding         []float64
-	Usage             inference.Usage
+	Attempt            inference.InferenceAttempt
+	ProviderRequestID  string
+	Text               string
+	JSON               map[string]any
+	Embedding          []float64
+	Usage              inference.Usage
+	DeferredCompletion *CompleteInferenceAttemptInput
 }
 
 func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInferenceAttemptInput) (ExecuteInferenceAttemptResult, error) {
@@ -154,6 +156,12 @@ func (m *Module) ExecuteInferenceAttempt(ctx context.Context, input ExecuteInfer
 		}
 	}
 	completion := managedInferenceAttemptCompletion(attempt, connectorType, response, err, providerStarted, providerCompleted)
+	if input.DeferEmbeddingCompletion && err == nil && inference.Operation(attempt.Operation) == inference.OperationEmbeddings {
+		return ExecuteInferenceAttemptResult{
+			Attempt: attempt, ProviderRequestID: response.ProviderRequestID, Embedding: response.Embedding,
+			Usage: response.Usage, DeferredCompletion: &completion,
+		}, nil
+	}
 	completed, completionErr := m.CompleteInferenceAttempt(context.WithoutCancel(ctx), completion)
 	if completed.ID == "" {
 		completed = attempt
@@ -220,12 +228,7 @@ func managedInferencePersistenceFailureCompletion(attempt inference.InferenceAtt
 	} else if tokenSource != "provider_reported" {
 		tokenSource = "unavailable"
 	}
-	reason = strings.ToLower(strings.TrimSpace(reason))
-	switch reason {
-	case "invalid_provider_response", "result_persistence_failed":
-	default:
-		reason = "result_persistence_failed"
-	}
+	reason = managedEmbeddingCompletionFailureReason(reason)
 	return CompleteInferenceAttemptInput{AttemptID: attempt.ID, State: inference.InferenceAttemptFailed, UsageKnown: budgetUsageKnown(response.Usage, connectorType, inference.Operation(attempt.Operation)), OutcomeKnown: true, ProviderDurationKnown: true, InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens, ProviderMillis: providerMillis, ProviderRequestID: response.ProviderRequestID, ErrorReason: reason, TokenCountSource: tokenSource}
 }
 
