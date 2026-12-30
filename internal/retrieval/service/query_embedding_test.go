@@ -132,7 +132,7 @@ func queryEmbeddingFixture(t *testing.T) (*QueryEmbeddingResolver, *queryInferen
 	t.Helper()
 	scope := indexservice.Scope{SpaceID: uuid.NewString(), DomainID: uuid.NewString()}
 	typeItem := catalogmodel.EmbeddingType{
-		ID: catalogmodel.EmbeddingTypeID(uuid.NewString()), SpaceID: scope.SpaceID, Dimensions: 2, StructuralFingerprint: "type-fingerprint", Lifecycle: catalogmodel.LifecycleActive,
+		ID: catalogmodel.EmbeddingTypeID(uuid.NewString()), SpaceID: "openai/text-embedding-3-small/v1", Dimensions: 2, StructuralFingerprint: "type-fingerprint", Lifecycle: catalogmodel.LifecycleActive,
 		NumericalContract: catalogmodel.NumericalContract{ComponentFormat: catalogmodel.ComponentFloat32, Metric: catalogmodel.MetricCosine, Normalization: catalogmodel.NormalizationNone, PreserveFiniteSubnormals: true, PreserveSignedZeroBytes: true},
 	}
 	definitionID := definitionmodel.VersionID(uuid.NewString())
@@ -239,6 +239,22 @@ func TestResolveTypedQueryVectorNeverTouchesInference(t *testing.T) {
 	if resolveHits != 0 || invokeHits != 0 || result.ProviderInvoked || result.Reused {
 		t.Fatalf("typed vector touched inference: resolve=%d invoke=%d provider_invoked=%v reused=%v", resolveHits, invokeHits, result.ProviderInvoked, result.Reused)
 	}
+}
+
+func TestResolveManagedQueryContractAcceptsGlobalTypeAndPreservesTenantScope(t *testing.T) {
+	resolver, _, input, typeItem := queryEmbeddingFixture(t)
+	contract, err := resolver.ResolveManagedQueryContract(context.Background(), input.Scope, input.EmbeddingDefinitionVersionID, input.InferenceProfileVersionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contract.Type.ID != typeItem.ID || contract.Type.SpaceID != "openai/text-embedding-3-small/v1" {
+		t.Fatalf("resolved embedding type = %+v", contract.Type)
+	}
+
+	foreignScope := input.Scope
+	foreignScope.SpaceID = uuid.NewString()
+	_, err = resolver.ResolveManagedQueryContract(context.Background(), foreignScope, input.EmbeddingDefinitionVersionID, input.InferenceProfileVersionID)
+	assertReason(t, err, retrievalmodel.ReasonEmbeddingTypeIncompatible)
 }
 
 func TestResolveQueryEmbeddingRejectsSecurityChangeWithoutSecondProvider(t *testing.T) {

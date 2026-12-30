@@ -447,8 +447,8 @@ func (m *Module) resolvePopulation(ctx context.Context, request ExecuteRequest, 
 	if err != nil {
 		return resolvedPopulation{}, err
 	}
-	if typeItem.ID != requestedTypeID || typeItem.SpaceID != request.Scope.SpaceID || strings.TrimSpace(typeItem.StructuralFingerprint) == "" || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
-		return resolvedPopulation{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexVersionIncompatible, "resolve vector population", "embedding type is unavailable or incompatible in the selected scope", nil)
+	if typeItem.ID != requestedTypeID || strings.TrimSpace(typeItem.StructuralFingerprint) == "" || (typeItem.Lifecycle != catalogmodel.LifecycleActive && typeItem.Lifecycle != catalogmodel.LifecycleDeprecated) {
+		return resolvedPopulation{}, retrievalmodel.NewError(retrievalmodel.ReasonIndexVersionIncompatible, "resolve vector population", "embedding type is unavailable or has an invalid vector contract", nil)
 	}
 	if request.IndexID == "" {
 		if len(request.DefinitionVersionIDs) == 0 {

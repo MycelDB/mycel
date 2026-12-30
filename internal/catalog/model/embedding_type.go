@@ -43,6 +43,9 @@ type NumericalContract struct {
 	UnitL2Tolerance          float64         `json:"unit_l2_tolerance"`
 }
 
+// EmbeddingType describes a reusable vector-space contract. SpaceID identifies
+// the immutable vector-space namespace (for example, a provider/model), not a
+// tenant resource scope.
 type EmbeddingType struct {
 	ID                    EmbeddingTypeID   `json:"id"`
 	Key                   string            `json:"key"`
