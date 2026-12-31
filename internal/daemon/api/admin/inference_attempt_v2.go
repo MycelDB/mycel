@@ -138,7 +138,27 @@ func (s *AdminInferenceService) inferenceAttemptAuthority(ctx context.Context, r
 }
 
 func inferenceAttemptToProto(item domaininference.InferenceAttempt) *adminv1.InferenceAttempt {
-	return &adminv1.InferenceAttempt{InferenceAttemptId: item.ID, RequestId: item.RequestID, DuplicateOfAttemptId: item.DuplicateOfAttemptID, ResourceScope: inferenceScopeToProto(item.ResourceScope), WorkloadScope: inferenceWorkloadScopeToProto(item.WorkloadScope), Operation: operationToProto(item.Operation), UsageMode: workloadModesToProto([]domaininference.WorkloadMode{item.UsageMode})[0], State: inferenceAttemptStateToProto(item.State), InferenceProfileVersionId: item.ProfileVersionID, EndpointVersionId: item.EndpointVersionID, ModelVersionId: item.ModelVersionID, CapabilityVersionId: item.CapabilityVersionID, InferenceCredentialId: item.CredentialID, CredentialGrantId: item.CredentialGrantID, AuthorizationPolicyId: item.AuthorizationPolicyID, BudgetPolicyVersionId: item.BudgetPolicyVersionID, BudgetReservationId: item.BudgetReservationID, PriceDefinitionVersionId: item.PriceDefinitionVersionID, ReservedCostMicros: item.ReservedCostMicros, Sequence: item.Sequence, ProviderStartFenced: item.ProviderStartFenced, UsageKnown: item.UsageKnown, OutcomeKnown: item.OutcomeKnown, ProviderDurationKnown: item.ProviderDurationKnown, InputTokens: item.InputTokens, OutputTokens: item.OutputTokens, ProviderMillis: item.ProviderMillis, ChargedCostMicros: item.ChargedCostMicros, ProviderRequestId: item.ProviderRequestID, ErrorReason: item.ErrorReason, SanitizedEvidence: copyCatalogStringMap(item.SanitizedEvidence), AuthorizationRevision: digestBytes(item.AuthorizationRevisionToken), AdmittedTime: timestamppb.New(item.AdmittedTime), ProviderStartTime: timestampOrNil(item.ProviderStartTime), CompletedTime: timestampOrNil(item.CompletedTime), UpdateTime: timestamppb.New(item.UpdateTime)}
+	errorReason := item.ErrorReason
+	evidence := copyCatalogStringMap(item.SanitizedEvidence)
+	if item.ErrorReason == "reservation_exceeded" {
+		if evidence == nil {
+			evidence = map[string]string{}
+		}
+		evidence["reservation_classification"] = "reservation_exceeded"
+		if providerOutcome, ok := publicInferenceAttemptProviderOutcome(evidence["outcome_class"]); ok {
+			errorReason = providerOutcome
+		}
+	}
+	return &adminv1.InferenceAttempt{InferenceAttemptId: item.ID, RequestId: item.RequestID, DuplicateOfAttemptId: item.DuplicateOfAttemptID, ResourceScope: inferenceScopeToProto(item.ResourceScope), WorkloadScope: inferenceWorkloadScopeToProto(item.WorkloadScope), Operation: operationToProto(item.Operation), UsageMode: workloadModesToProto([]domaininference.WorkloadMode{item.UsageMode})[0], State: inferenceAttemptStateToProto(item.State), InferenceProfileVersionId: item.ProfileVersionID, EndpointVersionId: item.EndpointVersionID, ModelVersionId: item.ModelVersionID, CapabilityVersionId: item.CapabilityVersionID, InferenceCredentialId: item.CredentialID, CredentialGrantId: item.CredentialGrantID, AuthorizationPolicyId: item.AuthorizationPolicyID, BudgetPolicyVersionId: item.BudgetPolicyVersionID, BudgetReservationId: item.BudgetReservationID, PriceDefinitionVersionId: item.PriceDefinitionVersionID, ReservedCostMicros: item.ReservedCostMicros, Sequence: item.Sequence, ProviderStartFenced: item.ProviderStartFenced, UsageKnown: item.UsageKnown, OutcomeKnown: item.OutcomeKnown, ProviderDurationKnown: item.ProviderDurationKnown, InputTokens: item.InputTokens, OutputTokens: item.OutputTokens, ProviderMillis: item.ProviderMillis, ChargedCostMicros: item.ChargedCostMicros, ProviderRequestId: item.ProviderRequestID, ErrorReason: errorReason, SanitizedEvidence: evidence, AuthorizationRevision: digestBytes(item.AuthorizationRevisionToken), AdmittedTime: timestamppb.New(item.AdmittedTime), ProviderStartTime: timestampOrNil(item.ProviderStartTime), CompletedTime: timestampOrNil(item.CompletedTime), UpdateTime: timestamppb.New(item.UpdateTime)}
+}
+
+func publicInferenceAttemptProviderOutcome(value string) (string, bool) {
+	switch value {
+	case "cancelled", "provider_not_started", "provider_outcome_ambiguous", "authorization_revoked", "authorization_fence_failed", "provider_start_fence_failed", "secret_resolution_failed", "provider_deadline_exhausted", "provider_transport_error", "provider_rate_limited", "provider_unavailable", "provider_rejected", "route_contract_unavailable", "connector_error", "invalid_provider_response", "result_persistence_failed":
+		return value, true
+	default:
+		return "", false
+	}
 }
 
 func inferenceAttemptStateFromProto(value commonv1.InferenceAttemptState) domaininference.InferenceAttemptState {
