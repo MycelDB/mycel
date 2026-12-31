@@ -16,11 +16,11 @@ import (
 	"github.com/myceldb/mycel/internal/clustering"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	"github.com/myceldb/mycel/internal/clustering/consensus"
+	consensustestutil "github.com/myceldb/mycel/internal/clustering/consensus/testutil"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	adminv1 "github.com/myceldb/mycel/internal/gen/mycel/admin/v1"
 	clusterpb "github.com/myceldb/mycel/internal/gen/mycel/cluster/v1"
 	daemoninference "github.com/myceldb/mycel/internal/inference/service"
-	raftpb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -30,37 +30,6 @@ import (
 )
 
 const adminLeaderReadBufferSize = 1 << 20
-
-type adminLeaderReadTransport struct {
-	mu     sync.RWMutex
-	groups map[consensus.GroupID]map[consensus.NodeID]*consensus.Group
-}
-
-func newAdminLeaderReadTransport() *adminLeaderReadTransport {
-	return &adminLeaderReadTransport{groups: map[consensus.GroupID]map[consensus.NodeID]*consensus.Group{}}
-}
-
-func (t *adminLeaderReadTransport) register(groupID consensus.GroupID, nodeID consensus.NodeID, group *consensus.Group) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.groups[groupID] == nil {
-		t.groups[groupID] = map[consensus.NodeID]*consensus.Group{}
-	}
-	t.groups[groupID][nodeID] = group
-}
-
-func (t *adminLeaderReadTransport) Send(ctx context.Context, groupID consensus.GroupID, _ consensus.NodeID, messages []raftpb.Message) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	for _, message := range messages {
-		target := t.groups[groupID][consensus.NodeID(message.To)]
-		if target == nil {
-			continue
-		}
-		message := message
-		go func() { _ = target.Step(ctx, message) }()
-	}
-}
 
 type adminLeaderReadForwarder struct {
 	mu         sync.Mutex
@@ -93,6 +62,45 @@ type adminLeaderReadServerStream struct {
 
 func (s adminLeaderReadServerStream) Context() context.Context { return s.ctx }
 
+func startAdminPublicGRPCClient(t *testing.T, principal daemonauth.Principal, decorate func(context.Context) context.Context, register func(*grpc.Server), withStreams bool) *grpc.ClientConn {
+	t.Helper()
+	listener := bufconn.Listen(adminLeaderReadBufferSize)
+	decorateContext := func(ctx context.Context) context.Context {
+		ctx = daemonauth.ContextWithPrincipal(ctx, principal)
+		if decorate != nil {
+			ctx = decorate(ctx)
+		}
+		return ctx
+	}
+	serverOptions := []grpc.ServerOption{grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(decorateContext(ctx), req)
+	})}
+	if withStreams {
+		serverOptions = append(serverOptions, grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			return handler(srv, adminLeaderReadServerStream{ServerStream: stream, ctx: decorateContext(stream.Context())})
+		}))
+	}
+	server := grpc.NewServer(serverOptions...)
+	register(server)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+	connectCtx, connectCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer connectCancel()
+	conn, err := grpc.DialContext(connectCtx, "bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithBlock(),
+	)
+	if err != nil {
+		t.Fatalf("dial public admin gRPC service: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
 // TestPublicInferenceControlPlaneFollowerIngressForwardsReads exercises each
 // in-scope unary inference control-plane read through its registered public
 // gRPC service while the local node is a System-group follower. The lower-level
@@ -105,25 +113,10 @@ func TestPublicEmbeddingTypeUsageClaimsFollowerIngressForwardsToSystemLeader(t *
 	catalog.EnableExperimentalRaft(groups[follower])
 	catalog.WithReadForwarder(forwarder)
 	service := NewAdminInferenceService(nil, daemoninference.NewModule(), fakeAuthorizer{allowed: true}).WithEmbeddingTypeCatalog(catalog)
-	listener := bufconn.Listen(adminLeaderReadBufferSize)
-	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		return handler(daemonauth.ContextWithPrincipal(ctx, daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1"}), req)
-	}))
-	adminv1.RegisterAdminEmbeddingTypeServiceServer(server, service)
-	go func() { _ = server.Serve(listener) }()
-	defer server.Stop()
-	defer listener.Close()
-	connectCtx, connectCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer connectCancel()
-	conn, err := grpc.DialContext(connectCtx, "bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithBlock(),
-	)
-	if err != nil {
-		t.Fatalf("dial public embedding type service: %v", err)
-	}
-	defer conn.Close()
+	principal := daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1"}
+	conn := startAdminPublicGRPCClient(t, principal, nil, func(server *grpc.Server) {
+		adminv1.RegisterAdminEmbeddingTypeServiceServer(server, service)
+	}, false)
 	response, err := adminv1.NewAdminEmbeddingTypeServiceClient(conn).ListEmbeddingTypeUsageClaims(context.Background(), &adminv1.ListEmbeddingTypeUsageClaimsRequest{EmbeddingTypeId: "type-1"})
 	if err != nil {
 		t.Fatalf("public follower ListEmbeddingTypeUsageClaims: %v", err)
@@ -162,38 +155,15 @@ func TestPublicInferenceControlPlaneFollowerIngressForwardsReads(t *testing.T) {
 	inference := daemoninference.NewModule().WithControlPlaneReadForwarder(forwarder)
 	inference.EnableExperimentalAuthorizationRaft(groups[follower])
 	service := NewAdminInferenceService(nil, inference, fakeAuthorizer{allowed: true})
-	listener := bufconn.Listen(adminLeaderReadBufferSize)
 	principal := daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "routing-test", Username: "routing-test", AuthSessionID: "routing-test-session"}
-	server := grpc.NewServer(
-		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-			return handler(daemonauth.ContextWithPrincipal(ctx, principal), req)
-		}),
-		grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-			ctx := daemonauth.ContextWithPrincipal(stream.Context(), principal)
-			return handler(srv, adminLeaderReadServerStream{ServerStream: stream, ctx: ctx})
-		}),
-	)
-	adminv1.RegisterAdminInferenceCatalogServiceServer(server, service)
-	adminv1.RegisterAdminInferenceProfileServiceServer(server, service)
-	adminv1.RegisterAdminInferenceBudgetServiceServer(server, service)
-	adminv1.RegisterAdminInferenceCredentialServiceServer(server, service)
-	adminv1.RegisterAdminInferenceAuthorizationServiceServer(server, service)
-	adminv1.RegisterAdminInferenceAttemptServiceServer(server, service)
-	go func() { _ = server.Serve(listener) }()
-	defer server.Stop()
-	defer listener.Close()
-
-	connectCtx, connectCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer connectCancel()
-	conn, err := grpc.DialContext(connectCtx, "bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithBlock(),
-	)
-	if err != nil {
-		t.Fatalf("dial public admin gRPC service: %v", err)
-	}
-	defer conn.Close()
+	conn := startAdminPublicGRPCClient(t, principal, nil, func(server *grpc.Server) {
+		adminv1.RegisterAdminInferenceCatalogServiceServer(server, service)
+		adminv1.RegisterAdminInferenceProfileServiceServer(server, service)
+		adminv1.RegisterAdminInferenceBudgetServiceServer(server, service)
+		adminv1.RegisterAdminInferenceCredentialServiceServer(server, service)
+		adminv1.RegisterAdminInferenceAuthorizationServiceServer(server, service)
+		adminv1.RegisterAdminInferenceAttemptServiceServer(server, service)
+	}, true)
 
 	catalog := adminv1.NewAdminInferenceCatalogServiceClient(conn)
 	profiles := adminv1.NewAdminInferenceProfileServiceClient(conn)
@@ -361,35 +331,24 @@ func startAdminLeaderReadGroups(t *testing.T) (map[consensus.NodeID]*consensus.M
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	transport := newAdminLeaderReadTransport()
 	peers := []consensus.NodeID{1, 2, 3}
-	groups := make(map[consensus.NodeID]*consensus.MultiGroup, len(peers))
-	t.Cleanup(func() {
-		for _, group := range groups {
-			group.Stop()
-		}
-	})
 	factory := consensus.StateMachineFactoryFunc{
 		System: func() consensus.StateMachine { return consensus.NewSystemStateMachine() },
 		Partition: func(uint32) consensus.StateMachine {
 			return consensus.StateMachineFunc(func(context.Context, consensus.ApplyContext, consensus.RaftCommand) error { return nil })
 		},
 	}
-	for _, nodeID := range peers {
-		group, err := consensus.StartMultiGroup(ctx, consensus.MultiGroupOptions{
-			NodeID: nodeID, PeerNodeIDs: peers, PartitionCount: 1, Transport: transport,
-			StateMachines: factory, ElectionTick: 5, HeartbeatTick: 1, DeferPartitionGroups: true,
-		})
-		if err != nil {
-			t.Fatalf("start raft groups for node %d: %v", nodeID, err)
-		}
-		groups[nodeID] = group
-		system, ok := group.Group(consensus.SystemGroupID)
-		if !ok {
-			t.Fatalf("System group missing on node %d", nodeID)
-		}
-		transport.register(consensus.SystemGroupID, nodeID, system)
+	groups, err := consensustestutil.StartInMemoryMultiGroupCluster(ctx, consensus.MultiGroupOptions{
+		PeerNodeIDs: peers, PartitionCount: 1, StateMachines: factory, ElectionTick: 5, HeartbeatTick: 1, DeferPartitionGroups: true,
+	})
+	if err != nil {
+		t.Fatalf("start in-memory Raft cluster: %v", err)
 	}
+	t.Cleanup(func() {
+		for _, group := range groups {
+			group.Stop()
+		}
+	})
 	var leader consensus.NodeID
 	if err := consensus.TickUntil(ctx, 10*time.Millisecond, func() {
 		for _, group := range groups {
@@ -531,22 +490,10 @@ func TestPublicEmbeddingTypeGetAndListFollowerIngressForwardToSystemLeader(t *te
 	if err != nil || route.local == route.state.Leader || route.state.Leader != leader {
 		t.Fatalf("unexpected embedding catalog follower route: route=%+v err=%v expected leader=%d follower=%d", route, err, leader, follower)
 	}
-	listener := bufconn.Listen(adminLeaderReadBufferSize)
-	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		ctx = daemonauth.ContextWithPrincipal(ctx, daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1"})
-		return handler(ctx, req)
-	}))
-	adminv1.RegisterAdminEmbeddingTypeServiceServer(server, service)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() {
-		server.Stop()
-		_ = listener.Close()
-	})
-	conn, err := grpc.NewClient("passthrough:///embedding-type-follower", grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatalf("dial public embedding type API: %v", err)
-	}
-	defer conn.Close()
+	principal := daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1"}
+	conn := startAdminPublicGRPCClient(t, principal, nil, func(server *grpc.Server) {
+		adminv1.RegisterAdminEmbeddingTypeServiceServer(server, service)
+	}, false)
 	api := adminv1.NewAdminEmbeddingTypeServiceClient(conn)
 	got, err := api.GetEmbeddingType(context.Background(), &adminv1.GetEmbeddingTypeRequest{EmbeddingTypeId: "type-1"})
 	if err != nil {

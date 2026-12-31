@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"fmt"
-	"net"
 	"sync"
 	"testing"
 
@@ -18,11 +17,7 @@ import (
 	schemaservice "github.com/myceldb/mycel/internal/schema/service"
 	"github.com/myceldb/mycel/internal/schema/storage"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/test/bufconn"
 )
-
-const adminDefinitionIngressBufferSize = 1 << 20
 
 type adminDefinitionIngressNodeKey struct{}
 
@@ -121,23 +116,12 @@ func TestPublicEmbeddingDefinitionReadsUseAuthoritativeDomainCatalogOnFollowerIn
 	domainCatalog.SetDomainSpaceResolver(adminDefinitionIngressDomainResolver{spaceID: spaceID, domainID: domainID})
 	service := NewAdminInferenceService(nil, nil, fakeAuthorizer{allowed: true}).WithDomainCatalog(domainCatalog)
 
-	listener := bufconn.Listen(adminDefinitionIngressBufferSize)
-	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		ctx = daemonauth.ContextWithPrincipal(ctx, daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1"})
-		ctx = context.WithValue(ctx, adminDefinitionIngressNodeKey{}, authority.ingress)
-		return handler(ctx, req)
-	}))
-	adminv1.RegisterAdminEmbeddingDefinitionServiceServer(server, service)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() {
-		server.Stop()
-		_ = listener.Close()
-	})
-	conn, err := grpc.NewClient("passthrough:///definition-follower-ingress", grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatalf("dial public embedding definition API: %v", err)
-	}
-	defer conn.Close()
+	principal := daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1"}
+	conn := startAdminPublicGRPCClient(t, principal, func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, adminDefinitionIngressNodeKey{}, authority.ingress)
+	}, func(server *grpc.Server) {
+		adminv1.RegisterAdminEmbeddingDefinitionServiceServer(server, service)
+	}, false)
 	api := adminv1.NewAdminEmbeddingDefinitionServiceClient(conn)
 	scope := &commonv1.ResourceScope{SpaceId: spaceID, DomainId: domainID.String()}
 

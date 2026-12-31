@@ -161,30 +161,23 @@ func TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader(t *tes
 	if err != nil {
 		t.Fatalf("OpenSession(space leader) error = %v", err)
 	}
-	writeTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE})
-	if err != nil {
-		t.Fatalf("BeginTransaction(write) error = %v", err)
-	}
-	parent, err := home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Folder"}, Properties: mustStruct(t, map[string]any{"name": "parent"})}})
-	if err != nil {
-		t.Fatalf("CreateNode(parent) error = %v", err)
-	}
-	child, err := home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Note"}, Properties: mustStruct(t, map[string]any{"title": "committed"})}})
-	if err != nil {
-		t.Fatalf("CreateNode(child) error = %v", err)
-	}
-	edge, err := home.graphsAPI.CreateEdge(ctx, &clientv1.CreateEdgeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Edge: &clientv1.EdgeCreate{FromNodeId: parent.GetNode().GetNodeId(), ToNodeId: child.GetNode().GetNodeId(), Labels: []string{"related"}}})
-	if err != nil {
-		t.Fatalf("CreateEdge() error = %v", err)
-	}
-	if _, err := home.transactionsAPI.CommitTransaction(ctx, &clientv1.CommitTransactionRequest{TransactionId: writeTx.GetTransaction().GetTransactionId()}); err != nil {
-		t.Fatalf("CommitTransaction() error = %v", err)
-	}
-	readTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY})
-	if err != nil {
-		t.Fatalf("BeginTransaction(read) error = %v", err)
-	}
-	txID := readTx.GetTransaction().GetTransactionId()
+	var parent, child *clientv1.CreateNodeResponse
+	var edge *clientv1.CreateEdgeResponse
+	txID := commitGraphWriteAndBeginRead(t, ctx, home, opened.GetSession().GetSessionId(), func(writeTxID string) {
+		var err error
+		parent, err = home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTxID, Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Folder"}, Properties: mustStruct(t, map[string]any{"name": "parent"})}})
+		if err != nil {
+			t.Fatalf("CreateNode(parent) error = %v", err)
+		}
+		child, err = home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTxID, Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Note"}, Properties: mustStruct(t, map[string]any{"title": "committed"})}})
+		if err != nil {
+			t.Fatalf("CreateNode(child) error = %v", err)
+		}
+		edge, err = home.graphsAPI.CreateEdge(ctx, &clientv1.CreateEdgeRequest{TransactionId: writeTxID, Edge: &clientv1.EdgeCreate{FromNodeId: parent.GetNode().GetNodeId(), ToNodeId: child.GetNode().GetNodeId(), Labels: []string{"related"}}})
+		if err != nil {
+			t.Fatalf("CreateEdge() error = %v", err)
+		}
+	})
 
 	gotNode, err := ingress.graphsAPI.GetNode(ctx, &clientv1.GetNodeRequest{TransactionId: txID, NodeId: child.GetNode().GetNodeId()})
 	if err != nil || gotNode.GetNode().GetNodeId() != child.GetNode().GetNodeId() {
@@ -249,25 +242,18 @@ func TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead(t *testing.T) 
 	if err != nil {
 		t.Fatalf("OpenSession(home leader) error = %v", err)
 	}
-	writeTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE})
-	if err != nil {
-		t.Fatalf("BeginTransaction(write) error = %v", err)
-	}
 	properties := mustStruct(t, map[string]any{"title": "fresh", "tags": []any{"phase-f4"}})
-	created, err := home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Node: &clientv1.NodeCreate{Labels: []string{"Note"}, Properties: properties}})
-	if err != nil {
-		t.Fatalf("CreateNode() error = %v", err)
-	}
-	if _, err := home.transactionsAPI.CommitTransaction(ctx, &clientv1.CommitTransactionRequest{TransactionId: writeTx.GetTransaction().GetTransactionId()}); err != nil {
-		t.Fatalf("CommitTransaction() error = %v", err)
-	}
-	readTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY})
-	if err != nil {
-		t.Fatalf("BeginTransaction(read) error = %v", err)
-	}
+	var created *clientv1.CreateNodeResponse
+	txID := commitGraphWriteAndBeginRead(t, ctx, home, opened.GetSession().GetSessionId(), func(writeTxID string) {
+		var err error
+		created, err = home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTxID, Node: &clientv1.NodeCreate{Labels: []string{"Note"}, Properties: properties}})
+		if err != nil {
+			t.Fatalf("CreateNode() error = %v", err)
+		}
+	})
 
 	query := &clientv1.GraphQuery{Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}}}
-	res, err := ingress.queryAPI.ExecuteQuery(ctx, &clientv1.ExecuteQueryRequest{TransactionId: readTx.GetTransaction().GetTransactionId(), Query: query})
+	res, err := ingress.queryAPI.ExecuteQuery(ctx, &clientv1.ExecuteQueryRequest{TransactionId: txID, Query: query})
 	if err != nil {
 		t.Fatalf("ExecuteQuery(non-home ingress) error = %v", err)
 	}
@@ -282,7 +268,6 @@ func TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead(t *testing.T) 
 	// must remain absent in Raft and refusal must not touch the Graph group.
 	group := cluster.partitionGroup(t, home, spaceID)
 	beforeBounded := group.ReadDiagnostics().ReadIndexAttempts
-	txID := readTx.GetTransaction().GetTransactionId()
 	caps, err := ingress.queryAPI.GetQueryCapabilities(ctx, &clientv1.GetQueryCapabilitiesRequest{TransactionId: txID})
 	if err != nil || caps.GetBoundedPredicateNegation() != nil {
 		t.Fatalf("Raft bounded capability = %v, %v", caps, err)
@@ -310,7 +295,7 @@ func TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead(t *testing.T) 
 	}
 	assertStrongReadMetadata(t, gotNode.GetReadMetadata())
 
-	metadata, err := ingress.metadataAPI.ListTags(ctx, &clientv1.ListTagsRequest{TransactionId: readTx.GetTransaction().GetTransactionId()})
+	metadata, err := ingress.metadataAPI.ListTags(ctx, &clientv1.ListTagsRequest{TransactionId: txID})
 	if err != nil {
 		t.Fatalf("ListTags(non-home ingress) error = %v", err)
 	}
@@ -394,6 +379,23 @@ type phaseFQueryNode struct {
 	groups          *consensus.MultiGroup
 	backendAddr     string
 	backendStop     func()
+}
+
+func commitGraphWriteAndBeginRead(t *testing.T, ctx context.Context, home *phaseFQueryNode, sessionID string, mutate func(string)) string {
+	t.Helper()
+	writeTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: sessionID, Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE})
+	if err != nil {
+		t.Fatalf("BeginTransaction(write) error = %v", err)
+	}
+	mutate(writeTx.GetTransaction().GetTransactionId())
+	if _, err := home.transactionsAPI.CommitTransaction(ctx, &clientv1.CommitTransactionRequest{TransactionId: writeTx.GetTransaction().GetTransactionId()}); err != nil {
+		t.Fatalf("CommitTransaction() error = %v", err)
+	}
+	readTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: sessionID, Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY})
+	if err != nil {
+		t.Fatalf("BeginTransaction(read) error = %v", err)
+	}
+	return readTx.GetTransaction().GetTransactionId()
 }
 
 func newPhaseFQueryCluster(t *testing.T) *phaseFQueryCluster {
