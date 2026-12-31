@@ -744,6 +744,61 @@ func (s *AdminRetrievalMaintenanceService) start(ctx context.Context, scope inde
 	return started, nil
 }
 
+func retrievalMaintenanceTerminalError(err error) *commonv1.MycelErrorDetail {
+	detail := &commonv1.MycelErrorDetail{
+		Reason:           "RETRIEVAL_MAINTENANCE_FAILED",
+		RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION,
+	}
+	st, ok := status.FromError(err)
+	if !ok || st.Code() == codes.Unknown || st.Code() == codes.OK {
+		return detail
+	}
+	detail.Metadata = map[string]string{"cause_code": st.Code().String()}
+	var causeReason string
+	var retryDisposition commonv1.RetryDisposition
+	for _, item := range st.Details() {
+		switch value := item.(type) {
+		case *errdetails.ErrorInfo:
+			if value.GetDomain() == structured.ErrorInfoDomain {
+				causeReason = safeRetrievalMaintenanceCauseReason(value.GetReason())
+			}
+		case *commonv1.MycelErrorDetail:
+			if value.GetRetryDisposition() >= commonv1.RetryDisposition_RETRY_DISPOSITION_SAME_IDENTITY && value.GetRetryDisposition() <= commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY {
+				retryDisposition = value.GetRetryDisposition()
+			}
+		}
+	}
+	if causeReason != "" {
+		detail.Reason = causeReason
+	}
+	if retryDisposition != commonv1.RetryDisposition_RETRY_DISPOSITION_UNSPECIFIED {
+		detail.RetryDisposition = retryDisposition
+	} else if st.Code() == codes.Unavailable {
+		if causeReason == "" {
+			detail.Reason = "RETRIEVAL_MAINTENANCE_DEPENDENCY_UNAVAILABLE"
+		}
+		detail.RetryDisposition = commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE
+	}
+	if causeReason == "INFERENCE_PROVIDER_OUTCOME_AMBIGUOUS" && retryDisposition == commonv1.RetryDisposition_RETRY_DISPOSITION_UNSPECIFIED {
+		detail.RetryDisposition = commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY
+	}
+	return detail
+}
+
+func safeRetrievalMaintenanceCauseReason(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) == 0 || len(value) > 64 || value[0] < 'A' || value[0] > 'Z' {
+		return ""
+	}
+	for index := range value {
+		character := value[index]
+		if (character < 'A' || character > 'Z') && (character < '0' || character > '9') && character != '_' {
+			return ""
+		}
+	}
+	return value
+}
+
 func (s *AdminRetrievalMaintenanceService) launch(parent context.Context, item *localRetrievalMaintenanceOperation, run func(context.Context) error) {
 	if principal, ok := daemonauth.PrincipalFromContext(parent); ok {
 		slog.Warn("diagnostic maintenance launch auth", "principal", principal.PrincipalID != "", "session", principal.AuthSessionID != "")
@@ -788,7 +843,7 @@ func (s *AdminRetrievalMaintenanceService) launch(parent context.Context, item *
 		outcome := "succeeded"
 		if err != nil {
 			item.operation.State = commonv1.OperationState_OPERATION_STATE_FAILED
-			item.operation.TerminalError = &commonv1.MycelErrorDetail{Reason: "RETRIEVAL_MAINTENANCE_FAILED", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION}
+			item.operation.TerminalError = retrievalMaintenanceTerminalError(err)
 			outcome = "failed"
 		} else {
 			item.operation.State = commonv1.OperationState_OPERATION_STATE_SUCCEEDED
