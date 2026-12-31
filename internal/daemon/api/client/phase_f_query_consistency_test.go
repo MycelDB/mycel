@@ -179,54 +179,110 @@ func TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader(t *tes
 		}
 	})
 
-	gotNode, err := ingress.graphsAPI.GetNode(ctx, &clientv1.GetNodeRequest{TransactionId: txID, NodeId: child.GetNode().GetNodeId()})
-	if err != nil || gotNode.GetNode().GetNodeId() != child.GetNode().GetNodeId() {
+	for id, candidate := range cluster.nodes {
+		candidate := candidate
+		t.Run(fmt.Sprintf("before_failover_ingress_%d", id), func(t *testing.T) {
+			assertPhaseFPublicGraphQueryReads(t, ctx, candidate, txID, parent.GetNode().GetNodeId(), child.GetNode().GetNodeId(), edge.GetEdge().GetEdgeId(), home.id)
+		})
+	}
+
+	oldLeader := home.id
+	spacePartition := phaseFPartitionGroupID(t, spaceID, cluster.partitionCount)
+	home.groups.Stop()
+	home.backendStop()
+	home.backendStop = nil
+	newLeader := cluster.leaderForSpace(t, spaceID)
+	if newLeader == oldLeader {
+		t.Fatalf("space partition leader did not change after node %d stopped", oldLeader)
+	}
+	newHome, newUserID, newSpaceID, newDomainID := cluster.createSpaceOnLeaderForGroup(t, newLeader, spacePartition)
+	newCtx := auth.ContextWithPrincipal(cluster.ctx, auth.Principal{Kind: auth.PrincipalKindHuman, PrincipalID: newUserID, Username: "phase-f-routing-after-failover"})
+	newSession, err := newHome.sessionsAPI.OpenSession(newCtx, &clientv1.OpenSessionRequest{SpaceId: newSpaceID, DomainId: newDomainID})
+	if err != nil {
+		t.Fatalf("OpenSession(after partition failover) error = %v", err)
+	}
+	var newParent, newChild *clientv1.CreateNodeResponse
+	var newEdge *clientv1.CreateEdgeResponse
+	newTxID := commitGraphWriteAndBeginRead(t, newCtx, newHome, newSession.GetSession().GetSessionId(), func(writeTxID string) {
+		newParent, err = newHome.graphsAPI.CreateNode(newCtx, &clientv1.CreateNodeRequest{TransactionId: writeTxID, Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Folder"}, Properties: mustStruct(t, map[string]any{"name": "after-failover-parent"})}})
+		if err != nil {
+			t.Fatalf("CreateNode(after failover parent) error = %v", err)
+		}
+		newChild, err = newHome.graphsAPI.CreateNode(newCtx, &clientv1.CreateNodeRequest{TransactionId: writeTxID, Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Note"}, Properties: mustStruct(t, map[string]any{"title": "after-failover"})}})
+		if err != nil {
+			t.Fatalf("CreateNode(after failover child) error = %v", err)
+		}
+		newEdge, err = newHome.graphsAPI.CreateEdge(newCtx, &clientv1.CreateEdgeRequest{TransactionId: writeTxID, Edge: &clientv1.EdgeCreate{FromNodeId: newParent.GetNode().GetNodeId(), ToNodeId: newChild.GetNode().GetNodeId(), Labels: []string{"related"}}})
+		if err != nil {
+			t.Fatalf("CreateEdge(after failover) error = %v", err)
+		}
+	})
+	for id, candidate := range cluster.nodes {
+		if id == oldLeader {
+			continue
+		}
+		candidate := candidate
+		t.Run(fmt.Sprintf("after_failover_ingress_%d", id), func(t *testing.T) {
+			assertPhaseFPublicGraphQueryReads(t, newCtx, candidate, newTxID, newParent.GetNode().GetNodeId(), newChild.GetNode().GetNodeId(), newEdge.GetEdge().GetEdgeId(), newHome.id)
+		})
+	}
+}
+
+func assertPhaseFPublicGraphQueryReads(t *testing.T, ctx context.Context, ingress *phaseFQueryNode, txID, parentID, childID, edgeID string, expectedLeader consensus.NodeID) {
+	t.Helper()
+	assertLeader := func(metadata *clientv1.ReadMetadata) {
+		assertStrongReadMetadata(t, metadata)
+		if metadata.GetLeaderNodeId() != uint64(expectedLeader) {
+			t.Fatalf("strong read leader=%d, want current partition leader %d", metadata.GetLeaderNodeId(), expectedLeader)
+		}
+	}
+	gotNode, err := ingress.graphsAPI.GetNode(ctx, &clientv1.GetNodeRequest{TransactionId: txID, NodeId: childID})
+	if err != nil || gotNode.GetNode().GetNodeId() != childID {
 		t.Fatalf("GetNode result=%v err=%v", gotNode, err)
 	}
-	assertStrongReadMetadata(t, gotNode.GetReadMetadata())
+	assertLeader(gotNode.GetReadMetadata())
 	listedNodes, err := ingress.graphsAPI.ListNodes(ctx, &clientv1.ListNodesRequest{TransactionId: txID, PageSize: 100})
 	if err != nil || len(listedNodes.GetNodes()) != 2 {
 		t.Fatalf("ListNodes count=%d err=%v", len(listedNodes.GetNodes()), err)
 	}
-	assertStrongReadMetadata(t, listedNodes.GetReadMetadata())
-	gotEdge, err := ingress.graphsAPI.GetEdge(ctx, &clientv1.GetEdgeRequest{TransactionId: txID, EdgeId: edge.GetEdge().GetEdgeId()})
-	if err != nil || gotEdge.GetEdge().GetEdgeId() != edge.GetEdge().GetEdgeId() {
+	assertLeader(listedNodes.GetReadMetadata())
+	gotEdge, err := ingress.graphsAPI.GetEdge(ctx, &clientv1.GetEdgeRequest{TransactionId: txID, EdgeId: edgeID})
+	if err != nil || gotEdge.GetEdge().GetEdgeId() != edgeID {
 		t.Fatalf("GetEdge result=%v err=%v", gotEdge, err)
 	}
-	assertStrongReadMetadata(t, gotEdge.GetReadMetadata())
+	assertLeader(gotEdge.GetReadMetadata())
 	listedEdges, err := ingress.graphsAPI.ListEdges(ctx, &clientv1.ListEdgesRequest{TransactionId: txID, PageSize: 100})
 	if err != nil || len(listedEdges.GetEdges()) != 1 {
 		t.Fatalf("ListEdges count=%d err=%v", len(listedEdges.GetEdges()), err)
 	}
-	assertStrongReadMetadata(t, listedEdges.GetReadMetadata())
-	children, err := ingress.graphsAPI.ListChildren(ctx, &clientv1.ListChildrenRequest{TransactionId: txID, ParentNodeId: parent.GetNode().GetNodeId()})
+	assertLeader(listedEdges.GetReadMetadata())
+	children, err := ingress.graphsAPI.ListChildren(ctx, &clientv1.ListChildrenRequest{TransactionId: txID, ParentNodeId: parentID})
 	if err != nil {
 		t.Fatalf("ListChildren() error = %v", err)
 	}
-	assertStrongReadMetadata(t, children.GetReadMetadata())
-	parentRead, err := ingress.graphsAPI.GetParent(ctx, &clientv1.GetParentRequest{TransactionId: txID, ChildNodeId: child.GetNode().GetNodeId()})
+	assertLeader(children.GetReadMetadata())
+	parent, err := ingress.graphsAPI.GetParent(ctx, &clientv1.GetParentRequest{TransactionId: txID, ChildNodeId: childID})
 	if err != nil {
 		t.Fatalf("GetParent() error = %v", err)
 	}
-	assertStrongReadMetadata(t, parentRead.GetReadMetadata())
-
-	structured, err := ingress.queryAPI.ExecuteQuery(ctx, &clientv1.ExecuteQueryRequest{TransactionId: txID, Query: &clientv1.GraphQuery{Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}}}})
-	if err != nil || len(structured.GetRows()) != 1 {
-		t.Fatalf("ExecuteQuery rows=%v err=%v", structured.GetRows(), err)
+	assertLeader(parent.GetReadMetadata())
+	query, err := ingress.queryAPI.ExecuteQuery(ctx, &clientv1.ExecuteQueryRequest{TransactionId: txID, Query: &clientv1.GraphQuery{Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}}}})
+	if err != nil || len(query.GetRows()) != 1 {
+		t.Fatalf("ExecuteQuery rows=%v err=%v", query.GetRows(), err)
 	}
-	assertStrongReadMetadata(t, structured.GetReadMetadata())
+	assertLeader(query.GetReadMetadata())
 	gql, err := ingress.queryAPI.ExecuteGQL(ctx, &clientv1.ExecuteGQLRequest{TransactionId: txID, Query: "MATCH (n:Note) RETURN n.title"})
 	if err != nil || gql.GetResult() == nil || len(gql.GetResult().GetRows()) != 1 {
 		t.Fatalf("ExecuteGQL result=%v err=%v", gql.GetResult(), err)
 	}
-	assertStrongReadMetadata(t, gql.GetReadMetadata())
+	assertLeader(gql.GetReadMetadata())
 	script, err := ingress.queryAPI.ExecuteGQLScript(ctx, &clientv1.ExecuteGQLScriptRequest{TransactionId: txID, Script: "MATCH (n:Note) RETURN n.title;", StopOnError: true})
 	if err != nil || len(script.GetStatements()) != 1 || !script.GetStatements()[0].GetSuccess() {
 		t.Fatalf("ExecuteGQLScript statements=%v err=%v", script.GetStatements(), err)
 	}
-	assertStrongReadMetadata(t, script.GetReadMetadata())
-	if diag := ingress.router.Diagnostics(); diag.ForwardSuccesses < 9 || diag.ForwardFailures != 0 {
-		t.Fatalf("forwarding diagnostics after public reads = %#v", diag)
+	assertLeader(script.GetReadMetadata())
+	if diagnostics := ingress.router.Diagnostics(); diagnostics.ForwardFailures != 0 || (ingress.id != expectedLeader && diagnostics.ForwardSuccesses < 9) {
+		t.Fatalf("public read routing diagnostics=%#v", diagnostics)
 	}
 }
 
@@ -505,6 +561,9 @@ func (c *phaseFQueryCluster) createSpaceOnPartitionLeader(t *testing.T) (*phaseF
 	t.Helper()
 	for attempt := 0; attempt < 60; attempt++ {
 		candidate := c.nodes[consensus.NodeID(attempt%len(c.nodes)+1)]
+		if len(candidate.groups.Groups()) == 0 {
+			continue
+		}
 		owner := uuid.New()
 		space, domain, err := candidate.spaces.CreateSpace(c.ctx, daemonspace.CreateSpaceInput{Name: fmt.Sprintf("phase-f4-%d", attempt), OwnerPrincipalID: identity.PrincipalID(owner.String())})
 		if err != nil {
@@ -516,6 +575,30 @@ func (c *phaseFQueryCluster) createSpaceOnPartitionLeader(t *testing.T) (*phaseF
 		}
 	}
 	t.Fatal("could not create a test space whose partition leader matches its session home")
+	return nil, "", "", ""
+}
+
+func (c *phaseFQueryCluster) createSpaceOnLeaderForGroup(t *testing.T, leader consensus.NodeID, groupID consensus.GroupID) (*phaseFQueryNode, string, string, string) {
+	t.Helper()
+	candidate := c.nodes[leader]
+	if candidate == nil || len(candidate.groups.Groups()) == 0 {
+		t.Fatalf("space-partition leader node %d is not active", leader)
+	}
+	for attempt := 0; attempt < 120; attempt++ {
+		owner := uuid.New()
+		space, domain, err := candidate.spaces.CreateSpace(c.ctx, daemonspace.CreateSpaceInput{Name: fmt.Sprintf("phase-f4-after-failover-%d", attempt), OwnerPrincipalID: identity.PrincipalID(owner.String())})
+		if err != nil {
+			t.Fatalf("CreateSpace(after failover) error = %v", err)
+		}
+		spaceID := space.SpaceID.String()
+		if phaseFPartitionGroupID(t, spaceID, c.partitionCount) != groupID {
+			continue
+		}
+		if current := c.leaderForSpace(t, spaceID); current == leader {
+			return candidate, owner.String(), spaceID, domain.ID.String()
+		}
+	}
+	t.Fatalf("could not create a post-failover space on node %d for partition group %s", leader, groupID)
 	return nil, "", "", ""
 }
 
@@ -553,9 +636,18 @@ func (c *phaseFQueryCluster) leaderForSpace(t *testing.T, spaceID string) consen
 	if err := consensus.WaitUntil(c.ctx, 20*time.Millisecond, func() bool {
 		counts := map[consensus.NodeID]int{}
 		for _, n := range c.nodes {
-			if g, ok := n.groups.Group(groupID); ok && g.Leader() != 0 {
-				counts[g.Leader()]++
+			g, ok := n.groups.Group(groupID)
+			if !ok || g.Leader() == 0 {
+				continue
 			}
+			leader := c.nodes[g.Leader()]
+			if leader == nil {
+				continue
+			}
+			if _, ok := leader.groups.Group(groupID); !ok {
+				continue
+			}
+			counts[g.Leader()]++
 		}
 		for candidate, count := range counts {
 			if count >= 2 {

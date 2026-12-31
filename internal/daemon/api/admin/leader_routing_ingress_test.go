@@ -327,6 +327,172 @@ func TestPublicInferenceControlPlaneFollowerIngressForwardsReads(t *testing.T) {
 	})
 }
 
+func assertPublicInferenceProfileReadFromFollower(t *testing.T, groups map[consensus.NodeID]*consensus.MultiGroup, leader, ingress consensus.NodeID) {
+	t.Helper()
+	forwarder := &adminLeaderReadForwarder{}
+	inference := daemoninference.NewModule().WithControlPlaneReadForwarder(forwarder)
+	inference.EnableExperimentalAuthorizationRaft(groups[ingress])
+	service := NewAdminInferenceService(nil, inference, fakeAuthorizer{allowed: true})
+	principal := daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "routing-test", Username: "routing-test", AuthSessionID: "routing-test-session"}
+	conn := startAdminPublicGRPCClient(t, principal, nil, func(server *grpc.Server) {
+		adminv1.RegisterAdminInferenceProfileServiceServer(server, service)
+	}, false)
+	response, err := adminv1.NewAdminInferenceProfileServiceClient(conn).GetInferenceProfile(context.Background(), &adminv1.GetInferenceProfileRequest{InferenceProfileId: "profile-1"})
+	if err != nil {
+		t.Fatalf("public profile read on follower ingress %d for leader %d: %v", ingress, leader, err)
+	}
+	if response == nil {
+		t.Fatal("public profile read returned a nil response")
+	}
+	if got := forwarder.takeOperations(); !reflect.DeepEqual(got, []string{"get_profile"}) {
+		t.Fatalf("follower ingress %d forwarded operations=%v, want [get_profile] (leader=%d)", ingress, got, leader)
+	}
+}
+
+func electAdminSystemLeader(t *testing.T, groups map[consensus.NodeID]*consensus.MultiGroup, candidate consensus.NodeID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	group, ok := groups[candidate].Group(consensus.SystemGroupID)
+	if !ok {
+		t.Fatalf("System group missing on candidate node %d", candidate)
+	}
+	if err := group.Campaign(ctx); err != nil {
+		t.Fatalf("campaign System leader node %d: %v", candidate, err)
+	}
+	if err := consensus.TickUntil(ctx, 10*time.Millisecond, func() {
+		for _, node := range groups {
+			node.Tick()
+		}
+	}, func() bool {
+		count := 0
+		for _, node := range groups {
+			if system, ok := node.Group(consensus.SystemGroupID); ok && system.Leader() == candidate {
+				count++
+			}
+		}
+		return count >= 2
+	}); err != nil {
+		t.Fatalf("System leadership did not move to node %d: %v", candidate, err)
+	}
+}
+
+func TestPublicInferenceProfileReadsRouteFromEveryFollowerAcrossLeadershipChange(t *testing.T) {
+	groups, leader, _ := startAdminLeaderReadGroups(t)
+	for ingress := range groups {
+		if ingress != leader {
+			t.Run(fmt.Sprintf("leader_%d/ingress_%d", leader, ingress), func(t *testing.T) {
+				assertPublicInferenceProfileReadFromFollower(t, groups, leader, ingress)
+			})
+		}
+	}
+	candidate := consensus.NodeID(1)
+	for candidate == leader {
+		candidate++
+	}
+	electAdminSystemLeader(t, groups, candidate)
+	for ingress := range groups {
+		if ingress != candidate {
+			t.Run(fmt.Sprintf("leader_%d/ingress_%d", candidate, ingress), func(t *testing.T) {
+				assertPublicInferenceProfileReadFromFollower(t, groups, candidate, ingress)
+			})
+		}
+	}
+}
+
+type adminWatchLeaderReadForwarder struct {
+	groups  map[consensus.NodeID]*consensus.MultiGroup
+	ingress consensus.NodeID
+	leaders chan consensus.NodeID
+}
+
+func (f *adminWatchLeaderReadForwarder) ForwardInferenceControlPlaneRead(_ context.Context, operation string, _ []byte) ([]byte, bool, error) {
+	if operation == "list_attempt_events" {
+		if group, ok := f.groups[f.ingress].Group(consensus.SystemGroupID); ok {
+			select {
+			case f.leaders <- group.Leader():
+			default:
+			}
+		}
+	}
+	return []byte("null"), true, nil
+}
+
+func TestPublicWatchInferenceAttemptsRechecksSystemLeaderAfterLeadershipChange(t *testing.T) {
+	groups, leader, ingress := startAdminLeaderReadGroups(t)
+	var candidate consensus.NodeID
+	for nodeID := range groups {
+		if nodeID != leader && nodeID != ingress {
+			candidate = nodeID
+			break
+		}
+	}
+	if candidate == 0 {
+		t.Fatal("no distinct System-leader candidate found")
+	}
+	forwarder := &adminWatchLeaderReadForwarder{groups: groups, ingress: ingress, leaders: make(chan consensus.NodeID, 8)}
+	inference := daemoninference.NewModule().WithControlPlaneReadForwarder(forwarder)
+	inference.EnableExperimentalAuthorizationRaft(groups[ingress])
+	service := NewAdminInferenceService(nil, inference, fakeAuthorizer{allowed: true})
+	principal := daemonauth.Principal{Kind: daemonauth.PrincipalKindHuman, PrincipalID: "routing-test", Username: "routing-test", AuthSessionID: "routing-test-session"}
+	conn := startAdminPublicGRPCClient(t, principal, nil, func(server *grpc.Server) {
+		adminv1.RegisterAdminInferenceAttemptServiceServer(server, service)
+	}, true)
+	attempts := adminv1.NewAdminInferenceAttemptServiceClient(conn)
+	streamCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := attempts.WatchInferenceAttempts(streamCtx, &adminv1.WatchInferenceAttemptsRequest{})
+	if err != nil {
+		cancel()
+		t.Fatalf("start public WatchInferenceAttempts: %v", err)
+	}
+	firstLeader := waitForAdminWatchLeader(t, forwarder.leaders)
+	if firstLeader != leader {
+		cancel()
+		t.Fatalf("initial watch forwarded to System leader %d, want %d", firstLeader, leader)
+	}
+	electAdminSystemLeader(t, groups, candidate)
+	secondLeader := waitForAdminWatchLeaderChange(t, forwarder.leaders, leader, candidate)
+	cancel()
+	if secondLeader != candidate {
+		t.Fatalf("watch forwarded to System leader %d after change, want %d", secondLeader, candidate)
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.Canceled {
+		t.Fatalf("watch cancellation code=%s err=%v, want Canceled", status.Code(err), err)
+	}
+}
+
+func waitForAdminWatchLeader(t *testing.T, leaders <-chan consensus.NodeID) consensus.NodeID {
+	t.Helper()
+	select {
+	case leader := <-leaders:
+		return leader
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for a public watch poll to reach the control-plane forwarder")
+		return 0
+	}
+}
+
+func waitForAdminWatchLeaderChange(t *testing.T, leaders <-chan consensus.NodeID, previous, want consensus.NodeID) consensus.NodeID {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case leader := <-leaders:
+			if leader == want {
+				return leader
+			}
+			if leader != previous {
+				t.Fatalf("watch forwarded to unexpected System leader %d, previous=%d expected=%d", leader, previous, want)
+			}
+		case <-timer.C:
+			t.Fatal("timed out waiting for WatchInferenceAttempts to route to the new System leader")
+			return 0
+		}
+	}
+}
+
 func startAdminLeaderReadGroups(t *testing.T) (map[consensus.NodeID]*consensus.MultiGroup, consensus.NodeID, consensus.NodeID) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
