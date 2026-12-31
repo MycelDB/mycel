@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	indexservice "github.com/myceldb/mycel/internal/index/service"
 	maintenancescheduler "github.com/myceldb/mycel/internal/maintenance/scheduler"
 	spaceservice "github.com/myceldb/mycel/internal/space/service"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -80,24 +82,24 @@ func (f maintenanceTestRevisions) ValidateEmbeddingVectors(context.Context, stri
 }
 
 type maintenanceTestWorker struct {
-	mu    sync.Mutex
-	calls int
-	wait  <-chan struct{}
+	mu     sync.Mutex
+	calls  int
+	wait   <-chan struct{}
+	runErr error
 }
 
 func (f *maintenanceTestWorker) run(ctx context.Context) error {
 	f.mu.Lock()
 	f.calls++
 	f.mu.Unlock()
-	if f.wait == nil {
-		return nil
+	if f.wait != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-f.wait:
+		}
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-f.wait:
-		return nil
-	}
+	return f.runErr
 }
 func (f *maintenanceTestWorker) RunScope(ctx context.Context, _ indexservice.Scope) error {
 	return f.run(ctx)
@@ -384,5 +386,69 @@ func TestRetrievalMaintenanceCancelStopsNodeLocalWork(t *testing.T) {
 	}
 	if events := observer.snapshot(); len(events) != 1 || events[0] != "reconcile:cancelled" {
 		t.Fatalf("observer events=%v", events)
+	}
+}
+
+func TestRetrievalMaintenanceRunFailureUsesBoundedCauseAndDisposition(t *testing.T) {
+	indexNotReadyStatus, err := status.New(codes.Unavailable, "private index detail").WithDetails(
+		&errdetails.ErrorInfo{Reason: "INDEX_NOT_READY", Domain: "myceldb.io", Metadata: map[string]string{"private": "detail"}},
+		&commonv1.MycelErrorDetail{Reason: "INDEX_NOT_READY", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, Metadata: map[string]string{"private": "detail"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambiguousStatus, err := status.New(codes.Unavailable, "private provider detail").WithDetails(
+		&errdetails.ErrorInfo{Reason: "INFERENCE_PROVIDER_OUTCOME_AMBIGUOUS", Domain: "myceldb.io", Metadata: map[string]string{"private": "detail"}},
+		&commonv1.MycelErrorDetail{Reason: "INFERENCE_PROVIDER_OUTCOME_AMBIGUOUS", RetryDisposition: commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, Metadata: map[string]string{"private": "detail"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name          string
+		err           error
+		wantReason    string
+		wantRetry     commonv1.RetryDisposition
+		wantCauseCode string
+	}{
+		{name: "unstructured unavailable", err: status.Error(codes.Unavailable, "private route detail"), wantReason: "RETRIEVAL_MAINTENANCE_DEPENDENCY_UNAVAILABLE", wantRetry: commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, wantCauseCode: codes.Unavailable.String()},
+		{name: "typed retryable cause", err: indexNotReadyStatus.Err(), wantReason: "INDEX_NOT_READY", wantRetry: commonv1.RetryDisposition_RETRY_DISPOSITION_AFTER_STATE_CHANGE, wantCauseCode: codes.Unavailable.String()},
+		{name: "typed ambiguous cause", err: ambiguousStatus.Err(), wantReason: "INFERENCE_PROVIDER_OUTCOME_AMBIGUOUS", wantRetry: commonv1.RetryDisposition_RETRY_DISPOSITION_NO_RETRY, wantCauseCode: codes.Unavailable.String()},
+		{name: "unrecognized internal failure", err: status.Error(codes.Internal, "private internal detail"), wantReason: "RETRIEVAL_MAINTENANCE_FAILED", wantRetry: commonv1.RetryDisposition_RETRY_DISPOSITION_OPERATOR_ACTION, wantCauseCode: codes.Internal.String()},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			worker := &maintenanceTestWorker{runErr: fmt.Errorf("wrapped worker error: %w", testCase.err)}
+			service := newMaintenanceTestService(t, maintenanceTestIndexes{}, worker, &maintenanceTestWorker{}, &maintenanceTestSpaces{})
+			started, err := service.StartRetrievalReconciliation(maintenanceTestContext(), &adminv1.StartRetrievalReconciliationRequest{Scope: maintenanceTestScope(), IdempotencyKey: "failure-" + strings.ReplaceAll(testCase.name, " ", "-")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var terminal *commonv1.LongRunningOperation
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				current, getErr := service.GetRetrievalMaintenanceOperation(maintenanceTestContext(), &adminv1.GetRetrievalMaintenanceOperationRequest{Scope: maintenanceTestScope(), OperationId: started.GetOperation().GetOperationId()})
+				if getErr != nil {
+					t.Fatal(getErr)
+				}
+				if current.GetOperation().GetState() == commonv1.OperationState_OPERATION_STATE_FAILED {
+					terminal = current.GetOperation()
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if terminal == nil {
+				t.Fatal("maintenance operation did not reach a failed terminal state")
+			}
+			failure := terminal.GetTerminalError()
+			if failure.GetReason() != testCase.wantReason || failure.GetRetryDisposition() != testCase.wantRetry || failure.GetMetadata()["cause_code"] != testCase.wantCauseCode {
+				t.Fatalf("terminal error=%+v, want reason=%q retry=%s cause_code=%q", failure, testCase.wantReason, testCase.wantRetry, testCase.wantCauseCode)
+			}
+			for _, value := range failure.GetMetadata() {
+				if strings.Contains(value, "private") || strings.Contains(value, "detail") {
+					t.Fatalf("terminal error exposed underlying error text: %+v", failure)
+				}
+			}
+		})
 	}
 }
