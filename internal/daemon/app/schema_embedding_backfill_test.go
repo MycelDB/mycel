@@ -56,15 +56,20 @@ func (f *fakeEmbeddingBackfillDerived) IssueSourceSnapshotToken(context.Context,
 }
 
 type fakeEmbeddingBackfillSets struct {
-	derived   *fakeEmbeddingBackfillDerived
-	view      embeddingservice.SetView
-	puts      int
-	finals    int
-	publishes int
-	putErr    error
+	derived      *fakeEmbeddingBackfillDerived
+	view         embeddingservice.SetView
+	createReplay *embeddingservice.SetView
+	puts         int
+	finals       int
+	publishes    int
+	putErr       error
+	publishErr   error
 }
 
 func (f *fakeEmbeddingBackfillSets) CreateEmbeddingSet(_ context.Context, input embeddingservice.CreateSetInput) (embeddingservice.SetView, error) {
+	if f.createReplay != nil {
+		return *f.createReplay, nil
+	}
 	if f.view.Set.ID == "" {
 		f.view = embeddingservice.SetView{Set: embeddingmodel.Set{ID: embeddingmodel.SetID(uuid.NewString()), SpaceID: input.SpaceID, DomainID: input.DomainID, Owner: input.Owner, DefinitionVersionID: input.DefinitionVersionID, EmbeddingTypeID: catalogmodel.EmbeddingTypeID(f.derived.work.EmbeddingTypeID), EmbeddingTypeFingerprint: f.derived.work.EmbeddingTypeFingerprint, Generation: f.derived.work.NextGeneration, State: embeddingmodel.SetStateBuilding, Origin: input.Origin, Sources: input.Sources, SourcePreconditions: input.SourcePreconditions, WorkEpochID: input.WorkEpochID, ExpectedCount: input.ExpectedCount}, RevisionToken: []byte("create-revision"), PublicationToken: []byte("create-publication")}
 	}
@@ -97,6 +102,9 @@ func (f *fakeEmbeddingBackfillSets) PublishEmbeddingSet(_ context.Context, input
 		return embeddingservice.PublicationResult{}, errors.New("source evidence missing")
 	}
 	f.publishes++
+	if f.publishErr != nil {
+		return embeddingservice.PublicationResult{}, f.publishErr
+	}
 	f.view.Set.State = embeddingmodel.SetStatePublished
 	f.derived.published = true
 	return embeddingservice.PublicationResult{Set: f.view, Revision: 12}, nil
@@ -283,6 +291,29 @@ func TestSchemaEmbeddingBackfillAmbiguousAttemptNeverPublishesOrRepeatsProvider(
 	result, err := executor.ExecuteSchemaBackfill(context.Background(), input)
 	if status.Code(err) != codes.FailedPrecondition || result.FailedDelta != 1 || inferenceManager.invokes != 0 || sets.publishes != 0 {
 		t.Fatalf("ambiguous result=%+v invokes=%d publishes=%d err=%v", result, inferenceManager.invokes, sets.publishes, err)
+	}
+}
+
+func TestSchemaEmbeddingBackfillRetryPublishesReadySetAfterCreateReplay(t *testing.T) {
+	executor, input, _, sets, inferenceManager, actions := embeddingBackfillFixture(t)
+	sets.publishErr = status.Error(codes.Unavailable, "publication temporarily unavailable")
+	first, err := executor.ExecuteSchemaBackfill(context.Background(), input)
+	if status.Code(err) != codes.Unavailable || inferenceManager.invokes != 1 || sets.finals != 1 || sets.publishes != 1 || sets.view.Set.State != embeddingmodel.SetStateReady || inferenceManager.attempt.State != inference.InferenceAttemptSucceeded {
+		t.Fatalf("first publication failure result=%+v invokes=%d finals=%d publishes=%d set=%+v attempt=%+v err=%v", first, inferenceManager.invokes, sets.finals, sets.publishes, sets.view.Set, inferenceManager.attempt, err)
+	}
+
+	sets.publishErr = nil
+	historicalCreate := sets.view
+	historicalCreate.Set.State = embeddingmodel.SetStateBuilding
+	historicalCreate.Set.EmbeddingCount = 0
+	historicalCreate.RevisionToken = []byte("create-revision")
+	historicalCreate.PublicationToken = []byte("create-publication")
+	sets.createReplay = &historicalCreate
+	input.Action.Checkpoint = first.Checkpoint
+	actions.action.Checkpoint = first.Checkpoint
+	second, err := executor.ExecuteSchemaBackfill(context.Background(), input)
+	if err != nil || !second.Complete || second.ProcessedDelta != 1 || inferenceManager.invokes != 1 || sets.finals != 1 || sets.publishes != 2 || sets.view.Set.State != embeddingmodel.SetStatePublished {
+		t.Fatalf("ready-set retry result=%+v invokes=%d finals=%d publishes=%d current_set=%+v err=%v", second, inferenceManager.invokes, sets.finals, sets.publishes, sets.view.Set, err)
 	}
 }
 

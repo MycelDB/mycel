@@ -297,8 +297,10 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 		return checkpoint, status.Error(codes.FailedPrecondition, "schema embedding backfill work evidence is invalid")
 	}
 	attemptIndex := uint32(0)
+	expectedSetID := ""
 	if checkpoint.WorkDigest == workDigest {
 		attemptIndex = checkpoint.AttemptIndex
+		expectedSetID = checkpoint.SetID
 	} else if checkpoint.WorkDigest != "" && checkpoint.SetID != "" {
 		if err := e.abortObsoleteSet(ctx, input, embeddingmodel.SetID(checkpoint.SetID)); err != nil {
 			return checkpoint, err
@@ -330,6 +332,10 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 		caller, hasCaller := daemonauth.PrincipalFromContext(ctx)
 		return checkpoint, fmt.Errorf("create embedding set: caller=%t session=%t kind=%s: %w", hasCaller, hasCaller && strings.TrimSpace(caller.AuthSessionID) != "", caller.Kind, err)
 	}
+	// The checkpoint pins the set identity across idempotent create replays.
+	if expectedSetID != "" && expectedSetID != string(view.Set.ID) {
+		return checkpoint, status.Error(codes.FailedPrecondition, "managed embedding set replay does not match the backfill checkpoint")
+	}
 	// A resumed BUILDING set owns the generation allocated by its original
 	// create commit even though fresh work discovery allocates after it.
 	fixedWork.NextGeneration = view.Set.Generation
@@ -344,6 +350,12 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 	if attemptErr == nil {
 		switch attempt.State {
 		case inference.InferenceAttemptSucceeded:
+			// Create replays its original revision; read current state before checking readiness.
+			current, _, err := e.embeddings.GetEmbeddingSet(ctx, input.Scope.SpaceID, input.Scope.DomainID.String(), view.Set.ID, 0)
+			if err != nil {
+				return checkpoint, fmt.Errorf("get finalized managed embedding set: %w", err)
+			}
+			view = current
 			if view.Set.State != embeddingmodel.SetStateReady {
 				return checkpoint, status.Error(codes.FailedPrecondition, "successful managed inference attempt has no finalized embedding set")
 			}
