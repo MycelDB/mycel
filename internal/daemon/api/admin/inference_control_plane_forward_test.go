@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"testing"
 
+	catalogservice "github.com/myceldb/mycel/internal/catalog/service"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
 	inferenceservice "github.com/myceldb/mycel/internal/inference/service"
@@ -74,5 +75,42 @@ func TestReadForwardedInferenceControlPlaneReauthorizesTargetRead(t *testing.T) 
 	authorizer.allowed = false
 	if _, err := service.readForwardedInferenceControlPlane(ctx, "get_profile", payload); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("denied forwarded profile code=%v err=%v", status.Code(err), err)
+	}
+}
+
+func TestReadForwardedEmbeddingTypeUsageClaimsReauthorizesTargetRead(t *testing.T) {
+	ctx := daemonauth.ContextWithPrincipal(context.Background(), daemonauth.Principal{
+		Kind: daemonauth.PrincipalKindHuman, PrincipalID: "operator-1", AuthSessionID: "session-1",
+	})
+	catalog := catalogservice.NewModule()
+	host := runtimetest.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if result := catalog.Init(ctx, host); !result.OK {
+		t.Fatalf("init embedding catalog: %#v", result)
+	}
+	authorizer := &controlPlaneForwardAuthorizer{allowed: true}
+	service := NewAdminInferenceService(nil, inferenceservice.NewModule(), authorizer).WithEmbeddingTypeCatalog(catalog)
+	payload, err := json.Marshal(forwardedInferenceControlPlaneRead{EmbeddingTypeID: "type-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := service.readForwardedInferenceControlPlane(ctx, "list_embedding_type_usage_claims", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := reply.(*wrapperspb.BytesValue)
+	if !ok {
+		t.Fatalf("reply type = %T, want *wrapperspb.BytesValue", reply)
+	}
+	var claims []map[string]any
+	if err := json.Unmarshal(value.GetValue(), &claims); err != nil || len(claims) != 0 {
+		t.Fatalf("usage claims=%v decode error=%v", claims, err)
+	}
+	if authorizer.principal != "operator-1" || authorizer.capability != capEmbeddingTypeRead {
+		t.Fatalf("forwarded usage-claim authorization=(%q,%q)", authorizer.principal, authorizer.capability)
+	}
+
+	authorizer.allowed = false
+	if _, err := service.readForwardedInferenceControlPlane(ctx, "list_embedding_type_usage_claims", payload); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("denied forwarded usage claims code=%v err=%v", status.Code(err), err)
 	}
 }

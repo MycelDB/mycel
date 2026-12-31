@@ -196,7 +196,7 @@ func (s *AdminInferenceService) ListEmbeddingTypeUsageClaims(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	claims, err := catalog.ListUsageClaims(ctx, catalogmodel.EmbeddingTypeID(req.GetEmbeddingTypeId()))
+	claims, err := catalog.ListUsageClaimsForRead(ctx, catalogmodel.EmbeddingTypeID(req.GetEmbeddingTypeId()))
 	if err != nil {
 		return nil, err
 	}

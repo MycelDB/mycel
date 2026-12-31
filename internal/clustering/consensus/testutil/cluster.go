@@ -1,0 +1,42 @@
+package testutil
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/myceldb/mycel/internal/clustering/consensus"
+)
+
+// StartInMemoryMultiGroupCluster starts one MultiGroup per configured peer and
+// connects their Raft messages through an in-process router. The returned
+// groups remain owned by the caller and must be stopped there.
+func StartInMemoryMultiGroupCluster(ctx context.Context, opts consensus.MultiGroupOptions) (map[consensus.NodeID]*consensus.MultiGroup, error) {
+	if len(opts.PeerNodeIDs) == 0 {
+		return nil, fmt.Errorf("Raft peer node IDs are required")
+	}
+	router := consensus.NewLocalMessageRouter()
+	transport := consensus.RoutedTransport{Resolver: consensus.ResolverFunc(func(consensus.NodeID) (consensus.MessageSender, bool) {
+		return router, true
+	})}
+	groups := make(map[consensus.NodeID]*consensus.MultiGroup, len(opts.PeerNodeIDs))
+	for _, nodeID := range opts.PeerNodeIDs {
+		nodeOpts := opts
+		nodeOpts.NodeID = nodeID
+		nodeOpts.PeerNodeIDs = append([]consensus.NodeID(nil), opts.PeerNodeIDs...)
+		nodeOpts.Transport = transport
+		group, err := consensus.StartMultiGroup(ctx, nodeOpts)
+		if err != nil {
+			for _, started := range groups {
+				started.Stop()
+			}
+			return nil, fmt.Errorf("start in-memory Raft group for node %d: %w", nodeID, err)
+		}
+		groups[nodeID] = group
+	}
+	for _, group := range groups {
+		for _, raftGroup := range group.Groups() {
+			router.Register(raftGroup)
+		}
+	}
+	return groups, nil
+}

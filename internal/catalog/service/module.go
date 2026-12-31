@@ -116,13 +116,13 @@ type ReserveUsageClaimInput struct {
 	OperationIdentity string
 }
 
-// ReadForwarder routes the small set of catalog reads needed by a
-// domain-owned mutation to the System leader when that mutation is executing
-// on a different graph-partition leader. Ordinary catalog reads remain
-// leader-only; this is an explicit cross-group bridge, not a replica fallback.
+// ReadForwarder routes catalog reads that arrive on a non-System-leader node
+// to the System leader. It is an explicit cross-group bridge, not a
+// follower-local fallback.
 type ReadForwarder interface {
 	ForwardEmbeddingTypeRead(context.Context, model.EmbeddingTypeID) (model.EmbeddingType, error)
 	ForwardUsageClaimRead(context.Context, model.UsageClaimID) (model.UsageClaim, error)
+	ForwardUsageClaimsRead(context.Context, model.EmbeddingTypeID) ([]model.UsageClaim, error)
 }
 
 // UsageClaimReconciliationCandidate is locally applied system-Raft evidence
@@ -460,6 +460,19 @@ func (m *Module) GetUsageClaim(ctx context.Context, id model.UsageClaimID) (mode
 		return model.UsageClaim{}, status.Error(codes.NotFound, "embedding type usage claim not found")
 	}
 	return claim, nil
+}
+
+// ListUsageClaimsForRead is the public, leader-routed counterpart to the
+// leader-only ListUsageClaims primitive. The caller must perform public
+// authorization before using this cross-node bridge.
+func (m *Module) ListUsageClaimsForRead(ctx context.Context, typeID model.EmbeddingTypeID) ([]model.UsageClaim, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if forwarder := m.readForwarderForReplica(); forwarder != nil {
+		return forwarder.ForwardUsageClaimsRead(ctx, typeID)
+	}
+	return m.ListUsageClaims(ctx, typeID)
 }
 
 func (m *Module) ListUsageClaims(ctx context.Context, typeID model.EmbeddingTypeID) ([]model.UsageClaim, error) {
