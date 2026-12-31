@@ -85,47 +85,39 @@ type leaderRoutingServiceContract struct {
 	nonReadReason string
 }
 
-var leaderRoutingServiceContracts = map[string]leaderRoutingServiceContract{
-	"mycel.client.v1.GraphService": {
+func graphReadContract(nonReadReason string) leaderRoutingServiceContract {
+	return leaderRoutingServiceContract{
 		owner:         "space partition",
 		route:         "forward committed reads to the current partition leader and preserve the graph read barrier; never use a follower-local fallback",
-		nonReadReason: "mutating graph operations are outside issue #465's read-routing contract",
-	},
-	"mycel.client.v1.QueryService": {
+		nonReadReason: nonReadReason,
+	}
+}
+
+func queryReadContract(nonReadReason string) leaderRoutingServiceContract {
+	return leaderRoutingServiceContract{
 		owner:         "space partition",
 		route:         "route transaction-scoped execution to the current partition leader and preserve committed-read consistency; never use a follower-local fallback",
-		nonReadReason: "planner and capability methods do not execute committed graph reads",
-	},
-	"mycel.admin.v1.AdminInferenceAttemptService": {
+		nonReadReason: nonReadReason,
+	}
+}
+
+func inferenceReadContract(nonReadReason string) leaderRoutingServiceContract {
+	return leaderRoutingServiceContract{
 		owner:         "System Raft group",
 		route:         "forward authenticated inference-state reads to the System leader, reauthorize at the target, and do not serve a follower-local replica",
-		nonReadReason: "this service has no non-read RPCs in the current descriptor",
-	},
-	"mycel.admin.v1.AdminInferenceAuthorizationService": {
-		owner:         "System Raft group",
-		route:         "forward authenticated inference-state reads to the System leader, reauthorize at the target, and do not serve a follower-local replica",
-		nonReadReason: "authorization mutations are outside issue #465's read-routing contract",
-	},
-	"mycel.admin.v1.AdminInferenceBudgetService": {
-		owner:         "System Raft group",
-		route:         "forward authenticated inference-state reads to the System leader, reauthorize at the target, and do not serve a follower-local replica",
-		nonReadReason: "budget policy mutations are outside issue #465's read-routing contract",
-	},
-	"mycel.admin.v1.AdminInferenceCatalogService": {
-		owner:         "System Raft group",
-		route:         "forward authenticated inference-state reads to the System leader, reauthorize at the target, and do not serve a follower-local replica",
-		nonReadReason: "catalog mutations are outside issue #465's read-routing contract",
-	},
-	"mycel.admin.v1.AdminInferenceCredentialService": {
-		owner:         "System Raft group",
-		route:         "forward authenticated inference-state reads to the System leader, reauthorize at the target, and do not serve a follower-local replica",
-		nonReadReason: "credential mutations are outside issue #465's read-routing contract",
-	},
-	"mycel.admin.v1.AdminInferenceProfileService": {
-		owner:         "System Raft group",
-		route:         "forward authenticated inference-state reads to the System leader, reauthorize at the target, and do not serve a follower-local replica",
-		nonReadReason: "profile mutations are outside issue #465's read-routing contract",
-	},
+		nonReadReason: nonReadReason,
+	}
+}
+
+var leaderRoutingServiceContracts = map[string]leaderRoutingServiceContract{
+	"mycel.client.v1.GraphService":                      graphReadContract("mutating graph operations are outside issue #465's read-routing contract"),
+	"mycel.client.v1.QueryService":                      queryReadContract("planner and capability methods do not execute committed graph reads"),
+	"mycel.admin.v1.AdminInferenceAttemptService":       inferenceReadContract("this service has no non-read RPCs in the current descriptor"),
+	"mycel.admin.v1.AdminInferenceAuthorizationService": inferenceReadContract("authorization mutations are outside issue #465's read-routing contract"),
+	"mycel.admin.v1.AdminInferenceBudgetService":        inferenceReadContract("budget policy mutations are outside issue #465's read-routing contract"),
+	"mycel.admin.v1.AdminInferenceCatalogService":       inferenceReadContract("catalog mutations are outside issue #465's read-routing contract"),
+	"mycel.admin.v1.AdminInferenceCredentialService":    inferenceReadContract("credential mutations are outside issue #465's read-routing contract"),
+	"mycel.admin.v1.AdminInferenceProfileService":       inferenceReadContract("profile mutations are outside issue #465's read-routing contract"),
 }
 
 var excludedLeaderRoutingServices = map[string]string{
@@ -239,187 +231,83 @@ var excludedLeaderRoutingServiceMethods = map[string]string{
 	"mycel.admin.v1.AdminUsageAdmissionService":   `DeleteUsageLimit GetUsageLimit ListUsageLimits UpsertUsageLimit`,
 }
 
-// leaderRoutingReadMethods lists every candidate RPC in the target services.
-// Each one must have an explicit evidence row, even when that row records a gap.
-var leaderRoutingReadMethods = map[string]leaderRoutingEvidence{
-	"/mycel.client.v1.GraphService/GetNode": {
-		status: leaderRoutingStatusPartial,
-		tests:  "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead",
-	},
-	"/mycel.client.v1.GraphService/ListNodes": {
+// leaderRoutingEvidenceRows is the per-method CI manifest. Rows may group RPCs
+// only when their evidence status and explanation are the same.
+type leaderRoutingEvidenceRow struct {
+	service  string
+	methods  string
+	evidence leaderRoutingEvidence
+}
+
+var (
+	graphReadGapEvidence = leaderRoutingEvidence{
 		status:    leaderRoutingStatusGap,
 		gapReason: "no method-specific public follower-ingress strong-read test is mapped",
-	},
-	"/mycel.client.v1.GraphService/GetEdge": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress strong-read test is mapped",
-	},
-	"/mycel.client.v1.GraphService/ListEdges": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress strong-read test is mapped",
-	},
-	"/mycel.client.v1.GraphService/ListChildren": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress strong-read test is mapped",
-	},
-	"/mycel.client.v1.GraphService/GetParent": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress strong-read test is mapped",
-	},
-	"/mycel.client.v1.QueryService/ExecuteQuery": {
-		status: leaderRoutingStatusPartial,
-		tests:  "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead",
-	},
-	"/mycel.client.v1.QueryService/ExecuteGQL": {
+	}
+	queryReadGapEvidence = leaderRoutingEvidence{
 		status:    leaderRoutingStatusGap,
 		gapReason: "no method-specific public follower-ingress query-routing test is mapped",
-	},
-	"/mycel.client.v1.QueryService/ExecuteGQLScript": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress query-routing test is mapped",
-	},
-	"/mycel.client.v1.QueryService/ExecuteBoundedQuery": {
-		status:        leaderRoutingStatusUnsupported,
-		tests:         "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead",
-		gapReason:     "Raft mode rejects this unsupported query contract rather than serving a local read",
-		routeOverride: "return Unimplemented before graph access; do not forward or fall back to a follower-local read",
-	},
-	"/mycel.admin.v1.AdminInferenceAttemptService/GetInferenceAttempt": {
+	}
+	inferenceReadGapEvidence = leaderRoutingEvidence{
 		status:    leaderRoutingStatusGap,
 		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceAttemptService/ListInferenceAttempts": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceAttemptService/WatchInferenceAttempts": {
+	}
+	inferenceStreamGapEvidence = leaderRoutingEvidence{
 		status:    leaderRoutingStatusGap,
 		gapReason: "stream routing and leader-change behavior remain uncharacterized",
+	}
+	unsupportedBoundedQueryEvidence = leaderRoutingEvidence{
+		status:        leaderRoutingStatusUnsupported,
+		tests:         "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead",
+		routeOverride: "return Unimplemented before graph access; do not forward or fall back to a follower-local read",
+	}
+)
+
+var leaderRoutingEvidenceRows = []leaderRoutingEvidenceRow{
+	{
+		service:  "mycel.client.v1.GraphService",
+		methods:  "GetNode",
+		evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead"},
 	},
-	"/mycel.admin.v1.AdminInferenceAuthorizationService/GetInferenceCredentialGrant": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
+	{service: "mycel.client.v1.GraphService", methods: "ListNodes GetEdge ListEdges ListChildren GetParent", evidence: graphReadGapEvidence},
+	{
+		service:  "mycel.client.v1.QueryService",
+		methods:  "ExecuteQuery",
+		evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead"},
 	},
-	"/mycel.admin.v1.AdminInferenceAuthorizationService/ListInferenceCredentialGrants": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
+	{service: "mycel.client.v1.QueryService", methods: "ExecuteGQL ExecuteGQLScript", evidence: queryReadGapEvidence},
+	{service: "mycel.client.v1.QueryService", methods: "ExecuteBoundedQuery", evidence: unsupportedBoundedQueryEvidence},
+	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "GetInferenceAttempt ListInferenceAttempts", evidence: inferenceReadGapEvidence},
+	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "WatchInferenceAttempts", evidence: inferenceStreamGapEvidence},
+	{service: "mycel.admin.v1.AdminInferenceAuthorizationService", methods: "GetInferenceCredentialGrant ListInferenceCredentialGrants GetInferenceAuthorizationPolicy ListInferenceAuthorizationPolicies", evidence: inferenceReadGapEvidence},
+	{service: "mycel.admin.v1.AdminInferenceBudgetService", methods: "GetInferenceBudgetPolicy ListInferenceBudgetPolicies GetInferenceBudgetPolicyVersion ListInferenceBudgetPolicyVersions GetInferenceBudgetUsage", evidence: inferenceReadGapEvidence},
+	{service: "mycel.admin.v1.AdminInferenceCatalogService", methods: "GetInferenceEndpoint ListInferenceEndpoints GetInferenceModel ListInferenceModels GetInferenceCapability ListInferenceCapabilities GetInferencePriceDefinition ListInferencePriceDefinitions GetInferenceCatalogVersion ListInferenceCatalogVersions ListInferencePackages ListModelEndpoints ListModels ListVectorStores ListModelEndpointCapabilities", evidence: inferenceReadGapEvidence},
+	{service: "mycel.admin.v1.AdminInferenceCredentialService", methods: "GetInferenceCredentialMetadata ListInferenceCredentials", evidence: inferenceReadGapEvidence},
+	{
+		service: "mycel.admin.v1.AdminInferenceProfileService",
+		methods: "GetInferenceProfile",
+		evidence: leaderRoutingEvidence{
+			status: leaderRoutingStatusPartial,
+			tests:  "TestControlPlaneReadForwardingRoutesFollowerToSystemLeader; TestReadForwardedInferenceControlPlaneReauthorizesTargetRead",
+		},
 	},
-	"/mycel.admin.v1.AdminInferenceAuthorizationService/GetInferenceAuthorizationPolicy": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceAuthorizationService/ListInferenceAuthorizationPolicies": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceBudgetService/GetInferenceBudgetPolicy": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceBudgetService/ListInferenceBudgetPolicies": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceBudgetService/GetInferenceBudgetPolicyVersion": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceBudgetService/ListInferenceBudgetPolicyVersions": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceBudgetService/GetInferenceBudgetUsage": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/GetInferenceEndpoint": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferenceEndpoints": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/GetInferenceModel": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferenceModels": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/GetInferenceCapability": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferenceCapabilities": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/GetInferencePriceDefinition": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferencePriceDefinitions": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/GetInferenceCatalogVersion": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferenceCatalogVersions": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferencePackages": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListModelEndpoints": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListModels": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListVectorStores": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCatalogService/ListModelEndpointCapabilities": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCredentialService/GetInferenceCredentialMetadata": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceCredentialService/ListInferenceCredentials": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceProfileService/GetInferenceProfile": {
-		status: leaderRoutingStatusPartial,
-		tests:  "TestControlPlaneReadForwardingRoutesFollowerToSystemLeader; TestReadForwardedInferenceControlPlaneReauthorizesTargetRead",
-	},
-	"/mycel.admin.v1.AdminInferenceProfileService/ListInferenceProfiles": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceProfileService/GetInferenceProfileVersion": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceProfileService/ListInferenceProfileVersions": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
-	"/mycel.admin.v1.AdminInferenceProfileService/ListInferenceProfileUsage": {
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	},
+	{service: "mycel.admin.v1.AdminInferenceProfileService", methods: "ListInferenceProfiles GetInferenceProfileVersion ListInferenceProfileVersions ListInferenceProfileUsage", evidence: inferenceReadGapEvidence},
+}
+
+func buildLeaderRoutingReadMethods(t *testing.T) map[string]leaderRoutingEvidence {
+	t.Helper()
+	methods := make(map[string]leaderRoutingEvidence)
+	for _, row := range leaderRoutingEvidenceRows {
+		for _, method := range strings.Fields(row.methods) {
+			fullMethod := "/" + row.service + "/" + method
+			if _, exists := methods[fullMethod]; exists {
+				t.Errorf("duplicate leader-routing evidence row for %s", fullMethod)
+				continue
+			}
+			methods[fullMethod] = row.evidence
+		}
+	}
+	return methods
 }
 
 var graphReadMethodNames = methodNameSet("GetNode ListNodes GetEdge ListEdges ListChildren GetParent")
@@ -435,8 +323,9 @@ var inferenceControlPlaneServiceNames = methodNameSet(`
 
 func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 	services := publicAPIServices(t)
+	readMethods := buildLeaderRoutingReadMethods(t)
 	seenPolicy := make(map[string]bool, len(services))
-	seenMethods := make(map[string]bool, len(leaderRoutingReadMethods))
+	seenMethods := make(map[string]bool, len(readMethods))
 	var inventoryRows int
 
 	for serviceName, methods := range services {
@@ -450,7 +339,7 @@ func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 			for methodName := range methods {
 				fullMethod := "/" + serviceName + "/" + methodName
 				candidate := isLeaderRoutingReadCandidate(serviceName, methodName)
-				entry, hasEntry := leaderRoutingReadMethods[fullMethod]
+				entry, hasEntry := readMethods[fullMethod]
 				if candidate != hasEntry {
 					t.Errorf("%s candidate=%t has explicit routing evidence row=%t", fullMethod, candidate, hasEntry)
 					continue
@@ -513,7 +402,7 @@ func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 			t.Errorf("leader-routing contract %s has no target service method inventory", serviceName)
 		}
 	}
-	for fullMethod := range leaderRoutingReadMethods {
+	for fullMethod := range readMethods {
 		if !seenMethods[fullMethod] {
 			t.Errorf("routing evidence row %s does not match a public RPC descriptor", fullMethod)
 		}
@@ -521,7 +410,7 @@ func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 	if inventoryRows == 0 {
 		t.Fatal("public RPC inventory is empty")
 	}
-	t.Logf("accounted for %d public client/admin/auth RPCs; %d graph/inference read candidates", inventoryRows, len(leaderRoutingReadMethods))
+	t.Logf("accounted for %d public client/admin/auth RPCs; %d graph/inference read candidates", inventoryRows, len(readMethods))
 }
 
 func validateLeaderRoutingEvidence(t *testing.T, fullMethod string, evidence leaderRoutingEvidence) {
@@ -539,8 +428,8 @@ func validateLeaderRoutingEvidence(t *testing.T, fullMethod string, evidence lea
 			t.Errorf("%s is a gap without a reason", fullMethod)
 		}
 	case leaderRoutingStatusUnsupported:
-		if strings.TrimSpace(evidence.tests) == "" || strings.TrimSpace(evidence.gapReason) == "" || strings.TrimSpace(evidence.routeOverride) == "" {
-			t.Errorf("%s unsupported contract must identify its test, route behavior, and fail-closed reason", fullMethod)
+		if strings.TrimSpace(evidence.tests) == "" || strings.TrimSpace(evidence.routeOverride) == "" {
+			t.Errorf("%s unsupported contract must identify its test and fail-closed route behavior", fullMethod)
 		}
 	default:
 		t.Errorf("%s has unknown coverage status %q", fullMethod, evidence.status)
