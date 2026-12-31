@@ -134,6 +134,109 @@ func TestGraphWriteTransactionThroughNonLeaderIngressRoutesSessionToPartitionLea
 	}
 }
 
+func TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader(t *testing.T) {
+	cluster := newPhaseFQueryCluster(t)
+	defer cluster.stop()
+
+	home, userID, spaceID, domainID := cluster.createSpaceOnPartitionLeader(t)
+	systemLeader := cluster.systemLeader(t)
+	if systemLeader == home.id {
+		candidate := cluster.nodeOtherThan(home.id)
+		system, ok := candidate.groups.Group(consensus.SystemGroupID)
+		if !ok || system == nil {
+			t.Fatalf("System group missing on candidate node %d", candidate.id)
+		}
+		if err := system.Campaign(cluster.ctx); err != nil {
+			t.Fatalf("campaign System leader node %d: %v", candidate.id, err)
+		}
+		systemLeader = cluster.systemLeaderOtherThan(t, home.id)
+	}
+	ingress := cluster.nodes[systemLeader]
+	partition := cluster.partitionGroup(t, ingress, spaceID)
+	if partition.Leader() != home.id || ingress.id == home.id {
+		t.Fatalf("leaders not distinct at public ingress: ingress=%d System=%d partition=%d expected partition=%d", ingress.id, systemLeader, partition.Leader(), home.id)
+	}
+	ctx := auth.ContextWithPrincipal(cluster.ctx, auth.Principal{Kind: auth.PrincipalKindHuman, PrincipalID: userID, Username: "phase-f-routing-user"})
+	opened, err := home.sessionsAPI.OpenSession(ctx, &clientv1.OpenSessionRequest{SpaceId: spaceID, DomainId: domainID})
+	if err != nil {
+		t.Fatalf("OpenSession(space leader) error = %v", err)
+	}
+	writeTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_WRITE})
+	if err != nil {
+		t.Fatalf("BeginTransaction(write) error = %v", err)
+	}
+	parent, err := home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Folder"}, Properties: mustStruct(t, map[string]any{"name": "parent"})}})
+	if err != nil {
+		t.Fatalf("CreateNode(parent) error = %v", err)
+	}
+	child, err := home.graphsAPI.CreateNode(ctx, &clientv1.CreateNodeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Node: &clientv1.NodeCreate{NodeId: ptr(uuid.NewString()), Labels: []string{"Note"}, Properties: mustStruct(t, map[string]any{"title": "committed"})}})
+	if err != nil {
+		t.Fatalf("CreateNode(child) error = %v", err)
+	}
+	edge, err := home.graphsAPI.CreateEdge(ctx, &clientv1.CreateEdgeRequest{TransactionId: writeTx.GetTransaction().GetTransactionId(), Edge: &clientv1.EdgeCreate{FromNodeId: parent.GetNode().GetNodeId(), ToNodeId: child.GetNode().GetNodeId(), Labels: []string{"related"}}})
+	if err != nil {
+		t.Fatalf("CreateEdge() error = %v", err)
+	}
+	if _, err := home.transactionsAPI.CommitTransaction(ctx, &clientv1.CommitTransactionRequest{TransactionId: writeTx.GetTransaction().GetTransactionId()}); err != nil {
+		t.Fatalf("CommitTransaction() error = %v", err)
+	}
+	readTx, err := home.transactionsAPI.BeginTransaction(ctx, &clientv1.BeginTransactionRequest{SessionId: opened.GetSession().GetSessionId(), Mode: clientv1.TransactionMode_TRANSACTION_MODE_READ_ONLY})
+	if err != nil {
+		t.Fatalf("BeginTransaction(read) error = %v", err)
+	}
+	txID := readTx.GetTransaction().GetTransactionId()
+
+	gotNode, err := ingress.graphsAPI.GetNode(ctx, &clientv1.GetNodeRequest{TransactionId: txID, NodeId: child.GetNode().GetNodeId()})
+	if err != nil || gotNode.GetNode().GetNodeId() != child.GetNode().GetNodeId() {
+		t.Fatalf("GetNode result=%v err=%v", gotNode, err)
+	}
+	assertStrongReadMetadata(t, gotNode.GetReadMetadata())
+	listedNodes, err := ingress.graphsAPI.ListNodes(ctx, &clientv1.ListNodesRequest{TransactionId: txID, PageSize: 100})
+	if err != nil || len(listedNodes.GetNodes()) != 2 {
+		t.Fatalf("ListNodes count=%d err=%v", len(listedNodes.GetNodes()), err)
+	}
+	assertStrongReadMetadata(t, listedNodes.GetReadMetadata())
+	gotEdge, err := ingress.graphsAPI.GetEdge(ctx, &clientv1.GetEdgeRequest{TransactionId: txID, EdgeId: edge.GetEdge().GetEdgeId()})
+	if err != nil || gotEdge.GetEdge().GetEdgeId() != edge.GetEdge().GetEdgeId() {
+		t.Fatalf("GetEdge result=%v err=%v", gotEdge, err)
+	}
+	assertStrongReadMetadata(t, gotEdge.GetReadMetadata())
+	listedEdges, err := ingress.graphsAPI.ListEdges(ctx, &clientv1.ListEdgesRequest{TransactionId: txID, PageSize: 100})
+	if err != nil || len(listedEdges.GetEdges()) != 1 {
+		t.Fatalf("ListEdges count=%d err=%v", len(listedEdges.GetEdges()), err)
+	}
+	assertStrongReadMetadata(t, listedEdges.GetReadMetadata())
+	children, err := ingress.graphsAPI.ListChildren(ctx, &clientv1.ListChildrenRequest{TransactionId: txID, ParentNodeId: parent.GetNode().GetNodeId()})
+	if err != nil {
+		t.Fatalf("ListChildren() error = %v", err)
+	}
+	assertStrongReadMetadata(t, children.GetReadMetadata())
+	parentRead, err := ingress.graphsAPI.GetParent(ctx, &clientv1.GetParentRequest{TransactionId: txID, ChildNodeId: child.GetNode().GetNodeId()})
+	if err != nil {
+		t.Fatalf("GetParent() error = %v", err)
+	}
+	assertStrongReadMetadata(t, parentRead.GetReadMetadata())
+
+	structured, err := ingress.queryAPI.ExecuteQuery(ctx, &clientv1.ExecuteQueryRequest{TransactionId: txID, Query: &clientv1.GraphQuery{Match: &clientv1.GraphPattern{Start: &clientv1.NodePattern{Alias: "n", Labels: []string{"Note"}}}}})
+	if err != nil || len(structured.GetRows()) != 1 {
+		t.Fatalf("ExecuteQuery rows=%v err=%v", structured.GetRows(), err)
+	}
+	assertStrongReadMetadata(t, structured.GetReadMetadata())
+	gql, err := ingress.queryAPI.ExecuteGQL(ctx, &clientv1.ExecuteGQLRequest{TransactionId: txID, Query: "MATCH (n:Note) RETURN n.title"})
+	if err != nil || gql.GetResult() == nil || len(gql.GetResult().GetRows()) != 1 {
+		t.Fatalf("ExecuteGQL result=%v err=%v", gql.GetResult(), err)
+	}
+	assertStrongReadMetadata(t, gql.GetReadMetadata())
+	script, err := ingress.queryAPI.ExecuteGQLScript(ctx, &clientv1.ExecuteGQLScriptRequest{TransactionId: txID, Script: "MATCH (n:Note) RETURN n.title;", StopOnError: true})
+	if err != nil || len(script.GetStatements()) != 1 || !script.GetStatements()[0].GetSuccess() {
+		t.Fatalf("ExecuteGQLScript statements=%v err=%v", script.GetStatements(), err)
+	}
+	assertStrongReadMetadata(t, script.GetReadMetadata())
+	if diag := ingress.router.Diagnostics(); diag.ForwardSuccesses < 9 || diag.ForwardFailures != 0 {
+		t.Fatalf("forwarding diagnostics after public reads = %#v", diag)
+	}
+}
+
 func TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead(t *testing.T) {
 	cluster := newPhaseFQueryCluster(t)
 	defer cluster.stop()
@@ -412,6 +515,33 @@ func (c *phaseFQueryCluster) createSpaceOnPartitionLeader(t *testing.T) (*phaseF
 	}
 	t.Fatal("could not create a test space whose partition leader matches its session home")
 	return nil, "", "", ""
+}
+
+func (c *phaseFQueryCluster) systemLeader(t *testing.T) consensus.NodeID {
+	return c.systemLeaderOtherThan(t, 0)
+}
+
+func (c *phaseFQueryCluster) systemLeaderOtherThan(t *testing.T, excluded consensus.NodeID) consensus.NodeID {
+	t.Helper()
+	var leader consensus.NodeID
+	if err := consensus.WaitUntil(c.ctx, 20*time.Millisecond, func() bool {
+		counts := map[consensus.NodeID]int{}
+		for _, n := range c.nodes {
+			if group, ok := n.groups.Group(consensus.SystemGroupID); ok && group.Leader() != 0 {
+				counts[group.Leader()]++
+			}
+		}
+		for candidate, count := range counts {
+			if candidate != excluded && count >= 2 {
+				leader = candidate
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatalf("System group leader different from node %d not elected: %v", excluded, err)
+	}
+	return leader
 }
 
 func (c *phaseFQueryCluster) leaderForSpace(t *testing.T, spaceID string) consensus.NodeID {

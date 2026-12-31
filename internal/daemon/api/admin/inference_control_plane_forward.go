@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	catalogmodel "github.com/myceldb/mycel/internal/catalog/model"
 	"github.com/myceldb/mycel/internal/clustering/backend"
 	daemonauth "github.com/myceldb/mycel/internal/daemon/auth"
 	domaininference "github.com/myceldb/mycel/internal/inference/model"
@@ -61,6 +62,7 @@ type forwardedInferenceControlPlaneRead struct {
 	ProfileID       string                                 `json:"profile_id"`
 	PolicyID        string                                 `json:"policy_id"`
 	ClaimID         string                                 `json:"claim_id"`
+	EmbeddingTypeID string                                 `json:"embedding_type_id"`
 	VersionID       string                                 `json:"version_id"`
 	IncludeDeleted  bool                                   `json:"include_deleted"`
 	After           uint64                                 `json:"after"`
@@ -337,6 +339,16 @@ func (s *AdminInferenceService) readForwardedInferenceControlPlane(ctx context.C
 			return nil, err
 		}
 		return encodeForwardedInferenceControlPlaneRead(value)
+	case "list_embedding_type_usage_claims":
+		catalog, err := s.requireEmbeddingTypeCatalog()
+		if err != nil {
+			return nil, err
+		}
+		value, err := catalog.ListUsageClaims(ctx, catalogmodel.EmbeddingTypeID(read.EmbeddingTypeID))
+		if err != nil {
+			return nil, err
+		}
+		return encodeForwardedInferenceControlPlaneRead(value)
 	case "get_budget_usage":
 		authority, ok := s.inference.(ManagedInferenceAuthority)
 		if !ok || authority == nil {
@@ -367,6 +379,9 @@ func (s *AdminInferenceService) authorizeForwardedInferenceControlPlaneRead(ctx 
 		capability = capInferenceAuthorizationRead
 	case "get_attempt", "list_attempts", "list_attempt_events":
 		capability = capInferenceAttemptRead
+	case "list_embedding_type_usage_claims":
+		_, err := s.requireInferenceCapability(ctx, capEmbeddingTypeRead, inferenceScope("", ""))
+		return err
 	case "control_plane_revision":
 		// This read only builds the result of an already authorized mutation.
 		// The backend hop revalidates the authenticated session, while the

@@ -74,6 +74,17 @@ var targetLeaderRoutingServices = map[string]string{
 		ReactivateInferenceProfileVersion RetireInferenceProfileVersion DeleteInferenceProfile
 		ListInferenceProfileUsage
 	`,
+	"mycel.admin.v1.AdminEmbeddingDefinitionService": `
+		ActivateEmbeddingDefinitionVersion CreateEmbeddingDefinition CreateEmbeddingDefinitionVersion
+		DeleteEmbeddingDefinition DeprecateEmbeddingDefinitionVersion GetEmbeddingDefinition
+		GetEmbeddingDefinitionVersion ListEmbeddingDefinitionUsage ListEmbeddingDefinitionVersions
+		ListEmbeddingDefinitions ReactivateEmbeddingDefinitionVersion RetireEmbeddingDefinitionVersion
+	`,
+	"mycel.admin.v1.AdminEmbeddingTypeService": `
+		CreateEmbeddingType DeleteEmbeddingType DeprecateEmbeddingType GetEmbeddingType
+		ListEmbeddingTypeUsageClaims ListEmbeddingTypes ReactivateEmbeddingType
+		ReconcileEmbeddingTypeUsageClaims RetireEmbeddingType UpdateEmbeddingTypeMetadata
+	`,
 }
 
 // Services outside #465's GraphService/QueryService and inference control-plane
@@ -118,6 +129,18 @@ var leaderRoutingServiceContracts = map[string]leaderRoutingServiceContract{
 	"mycel.admin.v1.AdminInferenceCatalogService":       inferenceReadContract("catalog mutations are outside issue #465's read-routing contract"),
 	"mycel.admin.v1.AdminInferenceCredentialService":    inferenceReadContract("credential mutations are outside issue #465's read-routing contract"),
 	"mycel.admin.v1.AdminInferenceProfileService":       inferenceReadContract("profile mutations are outside issue #465's read-routing contract"),
+	"mycel.admin.v1.AdminEmbeddingTypeService":          inferenceReadContract("embedding-type mutations are outside issue #465's read-routing contract"),
+	"mycel.admin.v1.AdminEmbeddingDefinitionService":    inferenceReadContract("embedding-definition mutations are outside issue #465's read-routing contract"),
+}
+
+// These list methods read the semantic/provider catalog, not the replicated
+// inference control plane. They have a separate consistency and routing contract.
+var leaderRoutingMethodExclusions = map[string]string{
+	"/mycel.admin.v1.AdminInferenceCatalogService/ListInferencePackages":         "reads semantic/provider package metadata, not System-Raft inference control-plane state",
+	"/mycel.admin.v1.AdminInferenceCatalogService/ListModelEndpoints":            "reads semantic/provider endpoint metadata, not System-Raft inference control-plane state",
+	"/mycel.admin.v1.AdminInferenceCatalogService/ListModels":                    "reads semantic/provider model metadata, not System-Raft inference control-plane state",
+	"/mycel.admin.v1.AdminInferenceCatalogService/ListVectorStores":              "reads semantic/provider vector-store metadata, not System-Raft inference control-plane state",
+	"/mycel.admin.v1.AdminInferenceCatalogService/ListModelEndpointCapabilities": "reads semantic/provider capability metadata, not System-Raft inference control-plane state",
 }
 
 var excludedLeaderRoutingServices = map[string]string{
@@ -141,8 +164,6 @@ var excludedLeaderRoutingServices = map[string]string{
 	"mycel.admin.v1.AdminBackupService":               "backup operations have a separate ownership contract",
 	"mycel.admin.v1.AdminClusterService":              "cluster diagnostics and operations are not graph/inference data reads",
 	"mycel.admin.v1.AdminDomainService":               "domain catalog operations are outside #465 graph-read scope",
-	"mycel.admin.v1.AdminEmbeddingDefinitionService":  "embedding-definition operations are outside inference control-plane read scope",
-	"mycel.admin.v1.AdminEmbeddingTypeService":        "embedding-type operations are outside inference control-plane read scope",
 	"mycel.admin.v1.AdminIndexService":                "index control-plane operations have a separate routing contract",
 	"mycel.admin.v1.AdminPrincipalService":            "principal and session operations are outside #465 read scope",
 	"mycel.admin.v1.AdminRetrievalMaintenanceService": "maintenance LRO operations have a separate node-local/leader-routing contract",
@@ -207,10 +228,8 @@ var excludedLeaderRoutingServiceMethods = map[string]string{
 		GetGraphCheckpointStatus GetGraphConsistencyReport GetLocalGraphConsistency GetLocalGraphForensicExport
 		ListClusterMembers ListRaftGroups LookupSpaceRoute
 	`,
-	"mycel.admin.v1.AdminDomainService":              `GetDomain ListDomains`,
-	"mycel.admin.v1.AdminEmbeddingDefinitionService": `ActivateEmbeddingDefinitionVersion CreateEmbeddingDefinition CreateEmbeddingDefinitionVersion DeleteEmbeddingDefinition DeprecateEmbeddingDefinitionVersion GetEmbeddingDefinition GetEmbeddingDefinitionVersion ListEmbeddingDefinitionUsage ListEmbeddingDefinitionVersions ListEmbeddingDefinitions ReactivateEmbeddingDefinitionVersion RetireEmbeddingDefinitionVersion`,
-	"mycel.admin.v1.AdminEmbeddingTypeService":       `CreateEmbeddingType DeleteEmbeddingType DeprecateEmbeddingType GetEmbeddingType ListEmbeddingTypeUsageClaims ListEmbeddingTypes ReactivateEmbeddingType ReconcileEmbeddingTypeUsageClaims RetireEmbeddingType UpdateEmbeddingTypeMetadata`,
-	"mycel.admin.v1.AdminIndexService":               `ActivateIndexVersion CreateIndex CreateIndexVersion DeleteIndex DeprecateIndexVersion GetIndex GetIndexGeneration GetIndexVersion ListIndexGenerations ListIndexUsage ListIndexVersions ListIndexes ReactivateIndexVersion RetireIndexVersion`,
+	"mycel.admin.v1.AdminDomainService": `GetDomain ListDomains`,
+	"mycel.admin.v1.AdminIndexService":  `ActivateIndexVersion CreateIndex CreateIndexVersion DeleteIndex DeprecateIndexVersion GetIndex GetIndexGeneration GetIndexVersion ListIndexGenerations ListIndexUsage ListIndexVersions ListIndexes ReactivateIndexVersion RetireIndexVersion`,
 	"mycel.admin.v1.AdminPrincipalService": `
 		CreatePrincipal CreatePrincipalSession DeletePrincipal DisablePrincipal EnablePrincipal FindPrincipal GetPrincipal
 		GrantPrincipalCapability GrantPrincipalRole ListPrincipalCapabilities ListPrincipalRoles ListPrincipalSessions
@@ -240,21 +259,13 @@ type leaderRoutingEvidenceRow struct {
 }
 
 var (
-	graphReadGapEvidence = leaderRoutingEvidence{
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress strong-read test is mapped",
+	graphPublicIngressEvidence = leaderRoutingEvidence{
+		status: leaderRoutingStatusPartial,
+		tests:  "TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader",
 	}
-	queryReadGapEvidence = leaderRoutingEvidence{
-		status:    leaderRoutingStatusGap,
-		gapReason: "no method-specific public follower-ingress query-routing test is mapped",
-	}
-	inferenceReadGapEvidence = leaderRoutingEvidence{
-		status:    leaderRoutingStatusGap,
-		gapReason: "no public API follower-ingress test is mapped for this control-plane read",
-	}
-	inferenceStreamGapEvidence = leaderRoutingEvidence{
-		status:    leaderRoutingStatusGap,
-		gapReason: "stream routing and leader-change behavior remain uncharacterized",
+	inferencePublicIngressEvidence = leaderRoutingEvidence{
+		status: leaderRoutingStatusPartial,
+		tests:  "TestPublicInferenceControlPlaneFollowerIngressForwardsReads",
 	}
 	unsupportedBoundedQueryEvidence = leaderRoutingEvidence{
 		status:        leaderRoutingStatusUnsupported,
@@ -264,34 +275,21 @@ var (
 )
 
 var leaderRoutingEvidenceRows = []leaderRoutingEvidenceRow{
-	{
-		service:  "mycel.client.v1.GraphService",
-		methods:  "GetNode",
-		evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead"},
-	},
-	{service: "mycel.client.v1.GraphService", methods: "ListNodes GetEdge ListEdges ListChildren GetParent", evidence: graphReadGapEvidence},
-	{
-		service:  "mycel.client.v1.QueryService",
-		methods:  "ExecuteQuery",
-		evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead"},
-	},
-	{service: "mycel.client.v1.QueryService", methods: "ExecuteGQL ExecuteGQLScript", evidence: queryReadGapEvidence},
+	{service: "mycel.client.v1.GraphService", methods: "GetNode", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader; TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead"}},
+	{service: "mycel.client.v1.GraphService", methods: "ListNodes GetEdge ListEdges ListChildren GetParent", evidence: graphPublicIngressEvidence},
+	{service: "mycel.client.v1.QueryService", methods: "ExecuteQuery", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader; TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead"}},
+	{service: "mycel.client.v1.QueryService", methods: "ExecuteGQL ExecuteGQLScript", evidence: graphPublicIngressEvidence},
 	{service: "mycel.client.v1.QueryService", methods: "ExecuteBoundedQuery", evidence: unsupportedBoundedQueryEvidence},
-	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "GetInferenceAttempt ListInferenceAttempts", evidence: inferenceReadGapEvidence},
-	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "WatchInferenceAttempts", evidence: inferenceStreamGapEvidence},
-	{service: "mycel.admin.v1.AdminInferenceAuthorizationService", methods: "GetInferenceCredentialGrant ListInferenceCredentialGrants GetInferenceAuthorizationPolicy ListInferenceAuthorizationPolicies", evidence: inferenceReadGapEvidence},
-	{service: "mycel.admin.v1.AdminInferenceBudgetService", methods: "GetInferenceBudgetPolicy ListInferenceBudgetPolicies GetInferenceBudgetPolicyVersion ListInferenceBudgetPolicyVersions GetInferenceBudgetUsage", evidence: inferenceReadGapEvidence},
-	{service: "mycel.admin.v1.AdminInferenceCatalogService", methods: "GetInferenceEndpoint ListInferenceEndpoints GetInferenceModel ListInferenceModels GetInferenceCapability ListInferenceCapabilities GetInferencePriceDefinition ListInferencePriceDefinitions GetInferenceCatalogVersion ListInferenceCatalogVersions ListInferencePackages ListModelEndpoints ListModels ListVectorStores ListModelEndpointCapabilities", evidence: inferenceReadGapEvidence},
-	{service: "mycel.admin.v1.AdminInferenceCredentialService", methods: "GetInferenceCredentialMetadata ListInferenceCredentials", evidence: inferenceReadGapEvidence},
-	{
-		service: "mycel.admin.v1.AdminInferenceProfileService",
-		methods: "GetInferenceProfile",
-		evidence: leaderRoutingEvidence{
-			status: leaderRoutingStatusPartial,
-			tests:  "TestControlPlaneReadForwardingRoutesFollowerToSystemLeader; TestReadForwardedInferenceControlPlaneReauthorizesTargetRead",
-		},
-	},
-	{service: "mycel.admin.v1.AdminInferenceProfileService", methods: "ListInferenceProfiles GetInferenceProfileVersion ListInferenceProfileVersions ListInferenceProfileUsage", evidence: inferenceReadGapEvidence},
+	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "GetInferenceAttempt ListInferenceAttempts", evidence: inferencePublicIngressEvidence},
+	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "WatchInferenceAttempts", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicInferenceControlPlaneFollowerIngressForwardsReads"}},
+	{service: "mycel.admin.v1.AdminInferenceAuthorizationService", methods: "GetInferenceCredentialGrant ListInferenceCredentialGrants GetInferenceAuthorizationPolicy ListInferenceAuthorizationPolicies", evidence: inferencePublicIngressEvidence},
+	{service: "mycel.admin.v1.AdminInferenceBudgetService", methods: "GetInferenceBudgetPolicy ListInferenceBudgetPolicies GetInferenceBudgetPolicyVersion ListInferenceBudgetPolicyVersions GetInferenceBudgetUsage", evidence: inferencePublicIngressEvidence},
+	{service: "mycel.admin.v1.AdminInferenceCatalogService", methods: "GetInferenceEndpoint ListInferenceEndpoints GetInferenceModel ListInferenceModels GetInferenceCapability ListInferenceCapabilities GetInferencePriceDefinition ListInferencePriceDefinitions GetInferenceCatalogVersion ListInferenceCatalogVersions", evidence: inferencePublicIngressEvidence},
+	{service: "mycel.admin.v1.AdminInferenceCredentialService", methods: "GetInferenceCredentialMetadata ListInferenceCredentials", evidence: inferencePublicIngressEvidence},
+	{service: "mycel.admin.v1.AdminInferenceProfileService", methods: "GetInferenceProfile ListInferenceProfiles GetInferenceProfileVersion ListInferenceProfileVersions ListInferenceProfileUsage", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicInferenceControlPlaneFollowerIngressForwardsReads; TestControlPlaneReadForwardingRoutesFollowerToSystemLeader; TestReadForwardedInferenceControlPlaneReauthorizesTargetRead"}},
+	{service: "mycel.admin.v1.AdminEmbeddingTypeService", methods: "GetEmbeddingType ListEmbeddingTypes", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingTypeGetAndListFollowerIngressForwardToSystemLeader"}},
+	{service: "mycel.admin.v1.AdminEmbeddingTypeService", methods: "ListEmbeddingTypeUsageClaims", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingTypeUsageClaimsFollowerIngressForwardsToSystemLeader; TestReadForwardedEmbeddingTypeUsageClaimsReauthorizesTargetRead"}},
+	{service: "mycel.admin.v1.AdminEmbeddingDefinitionService", methods: "GetEmbeddingDefinition GetEmbeddingDefinitionVersion ListEmbeddingDefinitions ListEmbeddingDefinitionVersions ListEmbeddingDefinitionUsage", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingDefinitionReadsUseAuthoritativeDomainCatalogOnFollowerIngress"}},
 }
 
 func buildLeaderRoutingReadMethods(t *testing.T) map[string]leaderRoutingEvidence {
@@ -319,6 +317,8 @@ var inferenceControlPlaneServiceNames = methodNameSet(`
 	mycel.admin.v1.AdminInferenceCatalogService
 	mycel.admin.v1.AdminInferenceCredentialService
 	mycel.admin.v1.AdminInferenceProfileService
+	mycel.admin.v1.AdminEmbeddingTypeService
+	mycel.admin.v1.AdminEmbeddingDefinitionService
 `)
 
 func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
@@ -326,6 +326,7 @@ func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 	readMethods := buildLeaderRoutingReadMethods(t)
 	seenPolicy := make(map[string]bool, len(services))
 	seenMethods := make(map[string]bool, len(readMethods))
+	seenMethodExclusions := make(map[string]bool, len(leaderRoutingMethodExclusions))
 	var inventoryRows int
 
 	for serviceName, methods := range services {
@@ -349,7 +350,12 @@ func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 					t.Errorf("%s has no owner/route contract", serviceName)
 				}
 				if !candidate {
-					if strings.TrimSpace(contract.nonReadReason) == "" {
+					reason := contract.nonReadReason
+					if methodReason, ok := leaderRoutingMethodExclusions[fullMethod]; ok {
+						reason = methodReason
+						seenMethodExclusions[fullMethod] = true
+					}
+					if strings.TrimSpace(reason) == "" {
 						t.Errorf("%s has no explicit non-read exclusion reason", fullMethod)
 					}
 					inventoryRows++
@@ -379,6 +385,11 @@ func TestLeaderRoutingCoverageInventoryCoversPublicRPCSurface(t *testing.T) {
 		inventoryRows += len(methods)
 	}
 
+	for fullMethod := range leaderRoutingMethodExclusions {
+		if !seenMethodExclusions[fullMethod] {
+			t.Errorf("method-level routing exclusion %s does not match a public target RPC", fullMethod)
+		}
+	}
 	for serviceName := range targetLeaderRoutingServices {
 		if !seenPolicy[serviceName] {
 			t.Errorf("inventory service %s is not present in the public protobuf descriptors", serviceName)
@@ -444,6 +455,9 @@ func isLeaderRoutingReadCandidate(serviceName, methodName string) bool {
 		return graphQueryExecutionMethodNames[methodName]
 	default:
 		if !inferenceControlPlaneServiceNames[serviceName] {
+			return false
+		}
+		if _, excluded := leaderRoutingMethodExclusions["/"+serviceName+"/"+methodName]; excluded {
 			return false
 		}
 		return strings.HasPrefix(methodName, "Get") || strings.HasPrefix(methodName, "List") || strings.HasPrefix(methodName, "Watch")

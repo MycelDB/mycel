@@ -58,6 +58,25 @@ func (s *AdminInferenceService) ForwardDomainAccessPopulationRead(ctx context.Co
 	return population, nil
 }
 
+func (s *AdminInferenceService) ForwardUsageClaimsRead(ctx context.Context, id catalogmodel.EmbeddingTypeID) ([]catalogmodel.UsageClaim, error) {
+	payload, err := json.Marshal(forwardedInferenceControlPlaneRead{EmbeddingTypeID: string(id)})
+	if err != nil {
+		return nil, status.Error(codes.Internal, "encode embedding type usage claims read")
+	}
+	encoded, forwarded, err := s.ForwardInferenceControlPlaneRead(ctx, "list_embedding_type_usage_claims", payload)
+	if err != nil {
+		return nil, err
+	}
+	if !forwarded {
+		return nil, errEmbeddingCatalogRoute
+	}
+	var claims []catalogmodel.UsageClaim
+	if err := json.Unmarshal(encoded, &claims); err != nil {
+		return nil, status.Error(codes.Unavailable, "invalid embedding type usage claims response from System leader")
+	}
+	return claims, nil
+}
+
 func (s *AdminInferenceService) ForwardUsageClaimRead(ctx context.Context, id catalogmodel.UsageClaimID) (catalogmodel.UsageClaim, error) {
 	payload, err := json.Marshal(embeddingCatalogUsageClaimRead{UsageClaimID: string(id)})
 	if err != nil {
