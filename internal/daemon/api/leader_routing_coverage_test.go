@@ -261,7 +261,7 @@ type leaderRoutingEvidenceRow struct {
 var (
 	graphPublicIngressEvidence = leaderRoutingEvidence{
 		status: leaderRoutingStatusPartial,
-		tests:  "TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader",
+		tests:  "TestPhaseFPublicGraphAndQueryReadsRouteFromSystemLeaderToSpaceLeader; TestPhaseFQueryThroughNonHomeIngressRoutesToLeaderStrongRead",
 	}
 	inferencePublicIngressEvidence = leaderRoutingEvidence{
 		status: leaderRoutingStatusPartial,
@@ -281,15 +281,15 @@ var leaderRoutingEvidenceRows = []leaderRoutingEvidenceRow{
 	{service: "mycel.client.v1.QueryService", methods: "ExecuteGQL ExecuteGQLScript", evidence: graphPublicIngressEvidence},
 	{service: "mycel.client.v1.QueryService", methods: "ExecuteBoundedQuery", evidence: unsupportedBoundedQueryEvidence},
 	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "GetInferenceAttempt ListInferenceAttempts", evidence: inferencePublicIngressEvidence},
-	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "WatchInferenceAttempts", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicInferenceControlPlaneFollowerIngressForwardsReads"}},
+	{service: "mycel.admin.v1.AdminInferenceAttemptService", methods: "WatchInferenceAttempts", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicInferenceControlPlaneFollowerIngressForwardsReads; TestPublicWatchInferenceAttemptsRechecksSystemLeaderAfterLeadershipChange"}},
 	{service: "mycel.admin.v1.AdminInferenceAuthorizationService", methods: "GetInferenceCredentialGrant ListInferenceCredentialGrants GetInferenceAuthorizationPolicy ListInferenceAuthorizationPolicies", evidence: inferencePublicIngressEvidence},
 	{service: "mycel.admin.v1.AdminInferenceBudgetService", methods: "GetInferenceBudgetPolicy ListInferenceBudgetPolicies GetInferenceBudgetPolicyVersion ListInferenceBudgetPolicyVersions GetInferenceBudgetUsage", evidence: inferencePublicIngressEvidence},
 	{service: "mycel.admin.v1.AdminInferenceCatalogService", methods: "GetInferenceEndpoint ListInferenceEndpoints GetInferenceModel ListInferenceModels GetInferenceCapability ListInferenceCapabilities GetInferencePriceDefinition ListInferencePriceDefinitions GetInferenceCatalogVersion ListInferenceCatalogVersions", evidence: inferencePublicIngressEvidence},
 	{service: "mycel.admin.v1.AdminInferenceCredentialService", methods: "GetInferenceCredentialMetadata ListInferenceCredentials", evidence: inferencePublicIngressEvidence},
-	{service: "mycel.admin.v1.AdminInferenceProfileService", methods: "GetInferenceProfile ListInferenceProfiles GetInferenceProfileVersion ListInferenceProfileVersions ListInferenceProfileUsage", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicInferenceControlPlaneFollowerIngressForwardsReads; TestControlPlaneReadForwardingRoutesFollowerToSystemLeader; TestReadForwardedInferenceControlPlaneReauthorizesTargetRead"}},
+	{service: "mycel.admin.v1.AdminInferenceProfileService", methods: "GetInferenceProfile ListInferenceProfiles GetInferenceProfileVersion ListInferenceProfileVersions ListInferenceProfileUsage", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicInferenceControlPlaneFollowerIngressForwardsReads; TestPublicInferenceProfileReadsRouteFromEveryFollowerAcrossLeadershipChange; TestControlPlaneReadForwardingRoutesFollowerToSystemLeader; TestReadForwardedInferenceControlPlaneReauthorizesTargetRead"}},
 	{service: "mycel.admin.v1.AdminEmbeddingTypeService", methods: "GetEmbeddingType ListEmbeddingTypes", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingTypeGetAndListFollowerIngressForwardToSystemLeader"}},
 	{service: "mycel.admin.v1.AdminEmbeddingTypeService", methods: "ListEmbeddingTypeUsageClaims", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingTypeUsageClaimsFollowerIngressForwardsToSystemLeader; TestReadForwardedEmbeddingTypeUsageClaimsReauthorizesTargetRead"}},
-	{service: "mycel.admin.v1.AdminEmbeddingDefinitionService", methods: "GetEmbeddingDefinition GetEmbeddingDefinitionVersion ListEmbeddingDefinitions ListEmbeddingDefinitionVersions ListEmbeddingDefinitionUsage", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingDefinitionReadsUseAuthoritativeDomainCatalogOnFollowerIngress"}},
+	{service: "mycel.admin.v1.AdminEmbeddingDefinitionService", methods: "GetEmbeddingDefinition GetEmbeddingDefinitionVersion ListEmbeddingDefinitions ListEmbeddingDefinitionVersions ListEmbeddingDefinitionUsage", evidence: leaderRoutingEvidence{status: leaderRoutingStatusPartial, tests: "TestPublicEmbeddingDefinitionReadsUseAuthoritativeDomainCatalogOnFollowerIngress; TestPublicEmbeddingDefinitionReadsUseRealGraphRaftForwardingAcrossIngressAndLeadershipChange; TestPublicEmbeddingDefinitionReadFailsClosedOnDeadlineAndUnavailableForwarding; TestPublicEmbeddingDefinitionReadDoesNotServeWithoutRaftQuorum"}},
 }
 
 func buildLeaderRoutingReadMethods(t *testing.T) map[string]leaderRoutingEvidence {
