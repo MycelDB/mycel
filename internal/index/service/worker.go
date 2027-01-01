@@ -201,7 +201,7 @@ func (w *BuildWorker) RunScope(ctx context.Context, scope Scope) error {
 	if _, _, err := w.control.LocalIndexProjectionFence(ctx, scope.SpaceID); err != nil {
 		return err
 	}
-	return w.runScope(ctx, scope)
+	return w.runScope(ctx, scope, true)
 }
 
 func (w *BuildWorker) RunOnce(ctx context.Context) error {
@@ -226,7 +226,7 @@ func (w *BuildWorker) RunOnce(ctx context.Context) error {
 		if _, _, err := w.control.LocalIndexProjectionFence(ctx, scope.SpaceID); err != nil {
 			continue
 		}
-		if err := w.runScope(ctx, scope); err != nil {
+		if err := w.runScope(ctx, scope, false); err != nil {
 			// Scope discovery includes domains that have no schema/catalog yet.
 			// Those are not index-worker failures; explicit RunScope still
 			// returns the error to its caller.
@@ -239,7 +239,9 @@ func (w *BuildWorker) RunOnce(ctx context.Context) error {
 	return joined
 }
 
-func (w *BuildWorker) runScope(ctx context.Context, scope Scope) error {
+// runScope lets background passes defer transient leader changes, while explicit
+// maintenance callers must observe them so a fenced pass cannot report success.
+func (w *BuildWorker) runScope(ctx context.Context, scope Scope, failOnLeadershipChange bool) error {
 	versions, _, err := w.manager.ListVersions(ctx, scope, "", nil, 0)
 	if err != nil {
 		return fmt.Errorf("list index versions: %w", err)
@@ -266,7 +268,7 @@ func (w *BuildWorker) runScope(ctx context.Context, scope Scope) error {
 		}
 		targetRevision, ready, buildErr := w.buildVersion(ctx, scope, version)
 		if buildErr != nil {
-			if !errors.Is(buildErr, errIndexLeadershipChanged) {
+			if failOnLeadershipChange || !errors.Is(buildErr, errIndexLeadershipChanged) {
 				joined = errors.Join(joined, buildErr)
 			}
 			continue
