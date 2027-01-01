@@ -45,6 +45,9 @@ type SchemaBackfillExecutionInput struct {
 	Action        schema.SchemaBackfillAction
 	LeaseDuration time.Duration
 	BatchSize     int
+	// WithLeaseMutation serializes executor writes against lease heartbeats in
+	// the same authoritative consistency-domain catalog.
+	WithLeaseMutation func(context.Context, func() error) error
 }
 
 type SchemaBackfillExecutionResult struct {
@@ -406,9 +409,29 @@ func (w *SchemaBackfillWorker) executeWithHeartbeat(ctx context.Context, scope D
 	}
 	executeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Heartbeats and managed embedding writes share the graph domain revision.
+	// Serialize their read/commit windows to prevent a healthy worker from
+	// invalidating its own optimistic transaction; each operation still checks
+	// the lease, leadership, and source preconditions before committing.
+	leaseMutation := make(chan struct{}, 1)
+	withLeaseMutation := func(operationCtx context.Context, operation func() error) error {
+		if operation == nil {
+			return errors.New("schema backfill lease mutation is required")
+		}
+		select {
+		case leaseMutation <- struct{}{}:
+			defer func() { <-leaseMutation }()
+			if err := operationCtx.Err(); err != nil {
+				return err
+			}
+			return operation()
+		case <-operationCtx.Done():
+			return operationCtx.Err()
+		}
+	}
 	outcomes := make(chan outcome, 1)
 	go func() {
-		result, err := w.executor.ExecuteSchemaBackfill(executeCtx, SchemaBackfillExecutionInput{Scope: scope, Schema: value, Action: leased, LeaseDuration: w.config.LeaseDuration, BatchSize: w.config.BatchSize})
+		result, err := w.executor.ExecuteSchemaBackfill(executeCtx, SchemaBackfillExecutionInput{Scope: scope, Schema: value, Action: leased, LeaseDuration: w.config.LeaseDuration, BatchSize: w.config.BatchSize, WithLeaseMutation: withLeaseMutation})
 		outcomes <- outcome{result: result, err: err}
 	}()
 	heartbeatInterval := w.config.LeaseDuration / 3
@@ -436,7 +459,10 @@ func (w *SchemaBackfillWorker) executeWithHeartbeat(ctx context.Context, scope D
 				return result.result, errors.Join(errSchemaBackfillLeadershipLost, err, result.err)
 			}
 			heartbeat++
-			_, err := w.manager.HeartbeatSchemaBackfillAction(ctx, HeartbeatSchemaBackfillInput{Scope: scope, ID: leased.ID, WorkerID: w.config.WorkerID, ExpectedLeaseGeneration: leased.LeaseGeneration, LeaseDuration: w.config.LeaseDuration, IdempotencyKey: strings.Join([]string{"schema-backfill", leased.ID, fmt.Sprintf("%d", leased.LeaseGeneration), fmt.Sprintf("%d", leased.UpdateRevision), "heartbeat", fmt.Sprintf("%d", heartbeat)}, ":")})
+			err := withLeaseMutation(ctx, func() error {
+				_, heartbeatErr := w.manager.HeartbeatSchemaBackfillAction(ctx, HeartbeatSchemaBackfillInput{Scope: scope, ID: leased.ID, WorkerID: w.config.WorkerID, ExpectedLeaseGeneration: leased.LeaseGeneration, LeaseDuration: w.config.LeaseDuration, IdempotencyKey: strings.Join([]string{"schema-backfill", leased.ID, fmt.Sprintf("%d", leased.LeaseGeneration), fmt.Sprintf("%d", leased.UpdateRevision), "heartbeat", fmt.Sprintf("%d", heartbeat)}, ":")})
+				return heartbeatErr
+			})
 			if err != nil {
 				cancel()
 				result := <-outcomes
