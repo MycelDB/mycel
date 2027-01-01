@@ -211,6 +211,24 @@ func embeddingBackfillFixture(t *testing.T) (*schemaBackfillEmbeddingExecutor, s
 	return executor, input, derived, sets, inferenceManager, actions
 }
 
+func schemaEmbeddingBackfillSetView(work derivedservice.WorkEvidence, setID embeddingmodel.SetID, workEpochID embeddingmodel.WorkEpochID, state embeddingmodel.SetState) embeddingservice.SetView {
+	embeddingCount := uint64(0)
+	revisionToken := []byte("building-revision")
+	publicationToken := []byte("building-publication")
+	if state == embeddingmodel.SetStateReady {
+		embeddingCount = 1
+		revisionToken = []byte("ready-revision")
+		publicationToken = []byte("ready-publication")
+	}
+	return embeddingservice.SetView{Set: embeddingmodel.Set{
+		ID: setID, SpaceID: work.SpaceID, DomainID: work.DomainID, Owner: work.Owner,
+		DefinitionVersionID: work.DefinitionVersionID, EmbeddingTypeID: catalogmodel.EmbeddingTypeID(work.EmbeddingTypeID),
+		EmbeddingTypeFingerprint: work.EmbeddingTypeFingerprint, Generation: work.NextGeneration, State: state,
+		Origin: embeddingmodel.SetOriginMycelManaged, Sources: work.Sources, ExpectedCount: work.ExpectedCount,
+		EmbeddingCount: embeddingCount, WorkEpochID: workEpochID,
+	}, RevisionToken: revisionToken, PublicationToken: publicationToken}
+}
+
 func TestReconcileEmbeddingBackfillsEnqueuesNewGraphWork(t *testing.T) {
 	executor, input, _, _, _, actions := embeddingBackfillFixture(t)
 	if err := executor.ReconcileEmbeddingBackfills(context.Background(), input.Scope, input.Schema, ""); err != nil {
@@ -296,22 +314,64 @@ func TestSchemaEmbeddingBackfillRetriesAfterManagedCompletionFailure(t *testing.
 }
 
 func TestSchemaEmbeddingBackfillAmbiguousAttemptNeverPublishesOrRepeatsProvider(t *testing.T) {
-	executor, input, derived, sets, inferenceManager, _ := embeddingBackfillFixture(t)
+	executor, input, derived, sets, inferenceManager, actions := embeddingBackfillFixture(t)
 	workDigest, err := schemaBackfillWorkDigest(derived.work)
 	if err != nil {
 		t.Fatal(err)
 	}
 	attemptID := uuid.NewSHA1(schemaBackfillAttemptNamespace, []byte(input.Action.ID+"\x00"+workDigest+"\x000")).String()
-	inferenceManager.attempt = inference.InferenceAttempt{ID: attemptID, ResourceScope: inference.ResourceScope{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String()}, State: inference.InferenceAttemptAmbiguous, ProviderStartFenced: true}
-	checkpoint, err := encodeSchemaEmbeddingBackfillCheckpoint(schemaEmbeddingBackfillCheckpoint{Version: 1, DefinitionVersionID: input.Action.DefinitionVersionID, WorkDigest: workDigest, AttemptID: attemptID})
+	requestID := uuid.NewSHA1(schemaBackfillRequestNamespace, []byte(attemptID)).String()
+	setID := embeddingmodel.SetID(uuid.NewString())
+	workEpochID := embeddingmodel.WorkEpochID(uuid.NewSHA1(schemaBackfillWorkEpochNamespace, []byte(input.Action.ID+"\x00"+workDigest)).String())
+	sets.view = schemaEmbeddingBackfillSetView(derived.work, setID, workEpochID, embeddingmodel.SetStateBuilding)
+	inferenceManager.attempt = inference.InferenceAttempt{ID: attemptID, RequestID: requestID, ResourceScope: inference.ResourceScope{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String()}, Operation: string(inference.OperationEmbeddings), UsageMode: inference.WorkloadManagedGeneration, State: inference.InferenceAttemptAmbiguous, ProviderStartFenced: true}
+	checkpoint, err := encodeSchemaEmbeddingBackfillCheckpoint(schemaEmbeddingBackfillCheckpoint{Version: 1, DefinitionVersionID: input.Action.DefinitionVersionID, WorkDigest: workDigest, AttemptID: attemptID, SetID: string(setID)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	input.Action.Checkpoint = checkpoint
-	executor.actions.(*fakeEmbeddingBackfillActions).action.Checkpoint = checkpoint
+	actions.action.Checkpoint = checkpoint
 	result, err := executor.ExecuteSchemaBackfill(context.Background(), input)
 	if status.Code(err) != codes.FailedPrecondition || result.FailedDelta != 1 || inferenceManager.invokes != 0 || sets.publishes != 0 {
-		t.Fatalf("ambiguous result=%+v invokes=%d publishes=%d err=%v", result, inferenceManager.invokes, sets.publishes, err)
+		t.Fatalf("ambiguous building-set result=%+v invokes=%d publishes=%d err=%v", result, inferenceManager.invokes, sets.publishes, err)
+	}
+}
+
+func TestSchemaEmbeddingBackfillAmbiguousAttemptPublishesMatchingReadySetWithoutProviderReplay(t *testing.T) {
+	executor, input, derived, sets, inferenceManager, actions := embeddingBackfillFixture(t)
+	workDigest, err := schemaBackfillWorkDigest(derived.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptID := uuid.NewSHA1(schemaBackfillAttemptNamespace, []byte(input.Action.ID+"\x00"+workDigest+"\x000")).String()
+	requestID := uuid.NewSHA1(schemaBackfillRequestNamespace, []byte(attemptID)).String()
+	setID := embeddingmodel.SetID(uuid.NewString())
+	workEpochID := embeddingmodel.WorkEpochID(uuid.NewSHA1(schemaBackfillWorkEpochNamespace, []byte(input.Action.ID+"\x00"+workDigest)).String())
+	sets.view = schemaEmbeddingBackfillSetView(derived.work, setID, workEpochID, embeddingmodel.SetStateReady)
+	historicalCreate := sets.view
+	historicalCreate.Set.State = embeddingmodel.SetStateBuilding
+	historicalCreate.Set.EmbeddingCount = 0
+	historicalCreate.RevisionToken = []byte("create-revision")
+	historicalCreate.PublicationToken = []byte("create-publication")
+	sets.createReplay = &historicalCreate
+	sets.view.Set.WorkEpochID = embeddingmodel.WorkEpochID("other-work-epoch")
+	inferenceManager.attempt = inference.InferenceAttempt{ID: attemptID, RequestID: requestID, ResourceScope: inference.ResourceScope{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String()}, Operation: string(inference.OperationEmbeddings), UsageMode: inference.WorkloadManagedGeneration, State: inference.InferenceAttemptAmbiguous, ProviderStartFenced: true}
+	checkpoint, err := encodeSchemaEmbeddingBackfillCheckpoint(schemaEmbeddingBackfillCheckpoint{Version: 1, DefinitionVersionID: input.Action.DefinitionVersionID, WorkDigest: workDigest, AttemptID: attemptID, SetID: string(setID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Action.Checkpoint = checkpoint
+	actions.action.Checkpoint = checkpoint
+
+	result, err := executor.ExecuteSchemaBackfill(context.Background(), input)
+	if status.Code(err) != codes.FailedPrecondition || sets.publishes != 0 || inferenceManager.invokes != 0 {
+		t.Fatalf("mismatched ready-set result=%+v invokes=%d publishes=%d err=%v", result, inferenceManager.invokes, sets.publishes, err)
+	}
+
+	sets.view.Set.WorkEpochID = workEpochID
+	result, err = executor.ExecuteSchemaBackfill(context.Background(), input)
+	if err != nil || !result.Complete || result.ProcessedDelta != 1 || result.FailedDelta != 0 || inferenceManager.invokes != 0 || sets.puts != 0 || sets.finals != 0 || sets.publishes != 1 || sets.view.Set.State != embeddingmodel.SetStatePublished || inferenceManager.attempt.State != inference.InferenceAttemptAmbiguous {
+		t.Fatalf("ambiguous ready-set result=%+v invokes=%d puts=%d finals=%d publishes=%d set=%+v attempt=%+v err=%v", result, inferenceManager.invokes, sets.puts, sets.finals, sets.publishes, sets.view.Set, inferenceManager.attempt, err)
 	}
 }
 
