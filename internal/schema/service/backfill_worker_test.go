@@ -104,15 +104,17 @@ func (g *switchingSchemaBackfillLeader) RequireSchemaBackfillLeader(context.Cont
 }
 
 type sequenceSchemaBackfillExecutor struct {
-	results []SchemaBackfillExecutionResult
-	calls   int
+	results        []SchemaBackfillExecutionResult
+	calls          int
+	leaseDurations []time.Duration
 }
 
 func (e *sequenceSchemaBackfillExecutor) CanExecuteSchemaBackfill(action schemamodel.SchemaBackfillAction) bool {
 	return action.Kind == schemamodel.SchemaBackfillDynamicField
 }
 
-func (e *sequenceSchemaBackfillExecutor) ExecuteSchemaBackfill(_ context.Context, _ SchemaBackfillExecutionInput) (SchemaBackfillExecutionResult, error) {
+func (e *sequenceSchemaBackfillExecutor) ExecuteSchemaBackfill(_ context.Context, input SchemaBackfillExecutionInput) (SchemaBackfillExecutionResult, error) {
+	e.leaseDurations = append(e.leaseDurations, input.LeaseDuration)
 	result := e.results[e.calls]
 	e.calls++
 	return result, nil
@@ -210,6 +212,21 @@ func TestSchemaBackfillWorkerDoesNotCheckpointAfterLeadershipLoss(t *testing.T) 
 	}
 	if leased.State != schemamodel.SchemaBackfillRunning || leased.LeaseOwner != "worker-a" || leased.Checkpoint != "" {
 		t.Fatalf("leadership-lost action=%+v", leased)
+	}
+}
+
+func TestSchemaBackfillWorkerPassesConfiguredLeaseDuration(t *testing.T) {
+	ctx := context.Background()
+	manager, _, domain := newAuthoritativeSchemaManager(t)
+	scope, _ := createDynamicBackfillAction(t, manager, domain)
+	configuredLease := 47 * time.Second
+	executor := &sequenceSchemaBackfillExecutor{results: []SchemaBackfillExecutionResult{{Checkpoint: "done", Complete: true}}}
+	worker := NewSchemaBackfillWorker(SchemaBackfillWorkerConfig{Enabled: true, WorkerID: "worker-a", LeaseDuration: configuredLease, RetryDelay: time.Minute, BatchSize: 10}, manager, fixedSchemaBackfillScopes{scopes: []DomainCatalogScope{scope}}, allowSchemaBackfillLeader{}, executor)
+	if err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(executor.leaseDurations) != 1 || executor.leaseDurations[0] != configuredLease {
+		t.Fatalf("executor lease durations=%v, want [%s]", executor.leaseDurations, configuredLease)
 	}
 }
 
