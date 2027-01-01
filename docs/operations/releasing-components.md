@@ -3,7 +3,7 @@
 This section of the shared release runbook covers the Go and Rust SDKs. The
 remaining cross-component procedure is tracked in [Mycel #442](https://github.com/MycelDB/mycel/issues/442).
 See the [Go SDK procedure](https://github.com/MycelDB/mycel-go-sdk/blob/develop/docs/operations/release.md)
-and the [Rust SDK release procedure work](https://github.com/MycelDB/mycel-rust-sdk/issues/75)
+and the [Rust SDK release procedure](https://github.com/MycelDB/mycel-rust-sdk/blob/develop/docs/operations/release.md)
 for component commands. This document does not authorize a release or deployment.
 
 1. **Approve version, pin and scope.** The SDK and API share a major/minor
