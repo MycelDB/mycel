@@ -327,7 +327,12 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 	for index, source := range fixedWork.Sources {
 		preconditions[index] = derivedmodel.SourcePrecondition{Source: source.Ref, ExpectedRevision: source.Revision, RequireCurrent: true}
 	}
-	view, err := e.embeddings.CreateEmbeddingSet(ctx, embeddingservice.CreateSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), Owner: fixedWork.Owner, DefinitionVersionID: version.ID, Origin: embeddingmodel.SetOriginMycelManaged, Sources: fixedWork.Sources, SourcePreconditions: preconditions, WorkEpochID: embeddingmodel.WorkEpochID(workEpochID), ExpectedCount: fixedWork.ExpectedCount, IdempotencyKey: createKey, CommitFence: func(commitCtx context.Context) error { return e.fence(commitCtx, input) }})
+	var view embeddingservice.SetView
+	err = e.withLeaseMutation(ctx, input, func() error {
+		var createErr error
+		view, createErr = e.embeddings.CreateEmbeddingSet(ctx, embeddingservice.CreateSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), Owner: fixedWork.Owner, DefinitionVersionID: version.ID, Origin: embeddingmodel.SetOriginMycelManaged, Sources: fixedWork.Sources, SourcePreconditions: preconditions, WorkEpochID: embeddingmodel.WorkEpochID(workEpochID), ExpectedCount: fixedWork.ExpectedCount, IdempotencyKey: createKey, CommitFence: func(commitCtx context.Context) error { return e.fence(commitCtx, input) }})
+		return createErr
+	})
 	if err != nil {
 		caller, hasCaller := daemonauth.PrincipalFromContext(ctx)
 		return checkpoint, fmt.Errorf("create embedding set: caller=%t session=%t kind=%s: %w", hasCaller, hasCaller && strings.TrimSpace(caller.AuthSessionID) != "", caller.Kind, err)
@@ -422,19 +427,21 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 			if err != nil {
 				return status.Error(codes.FailedPrecondition, "managed embedding batch identity is invalid")
 			}
-			batched, _, err := e.embeddings.PutEmbeddingBatch(commitCtx, embeddingservice.PutBatchInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: view.Set.ID, Precondition: view.RevisionToken, BatchID: batchID, ContentDigest: batchDigest, Instances: []embeddingmodel.Instance{instance}, IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, workDigest, fmt.Sprintf("%d", attemptIndex), "batch"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
-			if err != nil {
+			return e.withLeaseMutation(commitCtx, input, func() error {
+				batched, _, err := e.embeddings.PutEmbeddingBatch(commitCtx, embeddingservice.PutBatchInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: view.Set.ID, Precondition: view.RevisionToken, BatchID: batchID, ContentDigest: batchDigest, Instances: []embeddingmodel.Instance{instance}, IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, workDigest, fmt.Sprintf("%d", attemptIndex), "batch"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
+				if err != nil {
+					return err
+				}
+				setDigest, err := embeddingmodel.CanonicalSetDigest(view.Set.ID, []embeddingmodel.Instance{instance})
+				if err != nil {
+					return status.Error(codes.FailedPrecondition, "managed embedding set identity is invalid")
+				}
+				ready, err := e.embeddings.FinalizeEmbeddingSet(commitCtx, embeddingservice.FinalizeSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: view.Set.ID, Precondition: batched.RevisionToken, ExpectedCount: fixedWork.ExpectedCount, ExpectedSetDigest: setDigest, IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, workDigest, fmt.Sprintf("%d", attemptIndex), "finalize"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
+				if err == nil {
+					view = ready
+				}
 				return err
-			}
-			setDigest, err := embeddingmodel.CanonicalSetDigest(view.Set.ID, []embeddingmodel.Instance{instance})
-			if err != nil {
-				return status.Error(codes.FailedPrecondition, "managed embedding set identity is invalid")
-			}
-			ready, err := e.embeddings.FinalizeEmbeddingSet(commitCtx, embeddingservice.FinalizeSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: view.Set.ID, Precondition: batched.RevisionToken, ExpectedCount: fixedWork.ExpectedCount, ExpectedSetDigest: setDigest, IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, workDigest, fmt.Sprintf("%d", attemptIndex), "finalize"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
-			if err == nil {
-				view = ready
-			}
-			return err
+			})
 		},
 	}
 	_, invokeErr := e.inference.Invoke(ctx, invoke)
@@ -482,8 +489,10 @@ func (e *schemaBackfillEmbeddingExecutor) abortObsoleteSet(ctx context.Context, 
 	if view.Set.State != embeddingmodel.SetStateBuilding && view.Set.State != embeddingmodel.SetStateReady {
 		return nil
 	}
-	_, _, err = e.embeddings.AbortEmbeddingSet(ctx, embeddingservice.AbortSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: setID, Precondition: view.RevisionToken, Reason: "managed source or publication base changed", IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, string(setID), "obsolete-abort"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
-	return err
+	return e.withLeaseMutation(ctx, input, func() error {
+		_, _, err = e.embeddings.AbortEmbeddingSet(ctx, embeddingservice.AbortSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: setID, Precondition: view.RevisionToken, Reason: "managed source or publication base changed", IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, string(setID), "obsolete-abort"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
+		return err
+	})
 }
 
 func (e *schemaBackfillEmbeddingExecutor) publishWork(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput, work derivedservice.WorkEvidence, view embeddingservice.SetView) error {
@@ -495,8 +504,10 @@ func (e *schemaBackfillEmbeddingExecutor) publishWork(ctx context.Context, input
 	if err != nil {
 		return err
 	}
-	_, err = e.embeddings.PublishEmbeddingSet(ctx, embeddingservice.PublishSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: set.ID, Precondition: view.RevisionToken, PublicationToken: view.PublicationToken, SourceSnapshotToken: sourceToken, IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, string(set.ID), "publish"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
-	return err
+	return e.withLeaseMutation(ctx, input, func() error {
+		_, err = e.embeddings.PublishEmbeddingSet(ctx, embeddingservice.PublishSetInput{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String(), SetID: set.ID, Precondition: view.RevisionToken, PublicationToken: view.PublicationToken, SourceSnapshotToken: sourceToken, IdempotencyKey: strings.Join([]string{"schema-backfill", input.Action.ID, string(set.ID), "publish"}, ":"), CommitFence: func(fenceCtx context.Context) error { return e.fence(fenceCtx, input) }})
+		return err
+	})
 }
 
 func (e *schemaBackfillEmbeddingExecutor) fence(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput) error {
@@ -517,16 +528,25 @@ func (e *schemaBackfillEmbeddingExecutor) persistCheckpoint(ctx context.Context,
 	if input.LeaseDuration <= 0 {
 		return status.Error(codes.FailedPrecondition, "schema backfill lease duration is unavailable")
 	}
-	if err := e.fence(ctx, input); err != nil {
-		return err
-	}
 	raw, err := encodeSchemaEmbeddingBackfillCheckpoint(checkpoint)
 	if err != nil {
 		return err
 	}
 	identityDigest := sha256.Sum256([]byte(raw + fmt.Sprintf("\x00%d\x00%d", processedDelta, failedDelta)))
-	_, err = e.actions.CheckpointSchemaBackfillAction(ctx, schemaservice.CheckpointSchemaBackfillInput{Scope: input.Scope, ID: input.Action.ID, WorkerID: input.Action.LeaseOwner, ExpectedLeaseGeneration: input.Action.LeaseGeneration, LeaseDuration: input.LeaseDuration, Checkpoint: raw, ProcessedCount: input.Action.ProcessedCount + processedDelta, FailedCount: input.Action.FailedCount + failedDelta, IdempotencyKey: "schema-backfill-managed:" + hex.EncodeToString(identityDigest[:])})
-	return err
+	return e.withLeaseMutation(ctx, input, func() error {
+		if err := e.fence(ctx, input); err != nil {
+			return err
+		}
+		_, err := e.actions.CheckpointSchemaBackfillAction(ctx, schemaservice.CheckpointSchemaBackfillInput{Scope: input.Scope, ID: input.Action.ID, WorkerID: input.Action.LeaseOwner, ExpectedLeaseGeneration: input.Action.LeaseGeneration, LeaseDuration: input.LeaseDuration, Checkpoint: raw, ProcessedCount: input.Action.ProcessedCount + processedDelta, FailedCount: input.Action.FailedCount + failedDelta, IdempotencyKey: "schema-backfill-managed:" + hex.EncodeToString(identityDigest[:])})
+		return err
+	})
+}
+
+func (e *schemaBackfillEmbeddingExecutor) withLeaseMutation(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput, operation func() error) error {
+	if input.WithLeaseMutation == nil {
+		return operation()
+	}
+	return input.WithLeaseMutation(ctx, operation)
 }
 
 func managedSchemaBackfillFilter(versionID definitionmodel.VersionID) derivedservice.WorkFilter {

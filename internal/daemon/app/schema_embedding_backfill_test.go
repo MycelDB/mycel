@@ -280,12 +280,17 @@ func TestSchemaEmbeddingBackfillCheckpointRenewsConfiguredLeaseAfterOriginalDead
 
 func TestSchemaEmbeddingBackfillStagesBeforeAttemptSuccessAndPublishes(t *testing.T) {
 	executor, input, _, sets, inferenceManager, actions := embeddingBackfillFixture(t)
+	leaseMutations := 0
+	input.WithLeaseMutation = func(_ context.Context, operation func() error) error {
+		leaseMutations++
+		return operation()
+	}
 	result, err := executor.ExecuteSchemaBackfill(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Complete || result.ProcessedDelta != 1 || result.FailedDelta != 0 || inferenceManager.invokes != 1 || sets.puts != 1 || sets.finals != 1 || sets.publishes != 1 || actions.checkpoints < 2 {
-		t.Fatalf("result=%+v invokes=%d puts=%d finals=%d publishes=%d checkpoints=%d", result, inferenceManager.invokes, sets.puts, sets.finals, sets.publishes, actions.checkpoints)
+	if !result.Complete || result.ProcessedDelta != 1 || result.FailedDelta != 0 || inferenceManager.invokes != 1 || sets.puts != 1 || sets.finals != 1 || sets.publishes != 1 || actions.checkpoints < 2 || leaseMutations != 5 {
+		t.Fatalf("result=%+v invokes=%d puts=%d finals=%d publishes=%d checkpoints=%d serialized_mutations=%d", result, inferenceManager.invokes, sets.puts, sets.finals, sets.publishes, actions.checkpoints, leaseMutations)
 	}
 	ownerID := executor.spaces.(fakeEmbeddingBackfillSpaces).owner
 	if inferenceManager.lastRequest.Resolve.ActorPrincipalID != principalservice.ServicePrincipalManagedGeneration || inferenceManager.lastRequest.Resolve.OnBehalfOfPrincipalID != ownerID {

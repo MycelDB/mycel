@@ -125,6 +125,47 @@ type blockingSchemaBackfillExecutor struct {
 	release chan struct{}
 }
 
+type domainSchemaTransactionAuthority interface {
+	ReadDomainSchemaTransaction(context.Context, string, graphmodel.DomainID) (schemamodel.DomainSchema, uint64, uint64, error)
+	CommitDomainSchemaTransaction(context.Context, string, schemamodel.DomainSchema, bool, uint64, *uint64, string) (uint64, error)
+}
+
+type revisionFencedSchemaBackfillExecutor struct {
+	authority domainSchemaTransactionAuthority
+	scope     DomainCatalogScope
+	serialize bool
+}
+
+func (e *revisionFencedSchemaBackfillExecutor) CanExecuteSchemaBackfill(action schemamodel.SchemaBackfillAction) bool {
+	return action.Kind == schemamodel.SchemaBackfillDynamicField
+}
+
+func (e *revisionFencedSchemaBackfillExecutor) ExecuteSchemaBackfill(ctx context.Context, input SchemaBackfillExecutionInput) (SchemaBackfillExecutionResult, error) {
+	mutate := func() error {
+		value, revision, _, err := e.authority.ReadDomainSchemaTransaction(ctx, e.scope.SpaceID, e.scope.DomainID)
+		if err != nil {
+			return err
+		}
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		value.Catalog.Revision = revision + 1
+		_, err = e.authority.CommitDomainSchemaTransaction(ctx, e.scope.SpaceID, value, false, revision, nil, "backfill-domain-mutation")
+		return err
+	}
+	var err error
+	if e.serialize && input.WithLeaseMutation != nil {
+		err = input.WithLeaseMutation(ctx, mutate)
+	} else {
+		err = mutate()
+	}
+	return SchemaBackfillExecutionResult{Checkpoint: "done", ProcessedDelta: 1, Complete: true}, err
+}
+
 func (e *blockingSchemaBackfillExecutor) CanExecuteSchemaBackfill(action schemamodel.SchemaBackfillAction) bool {
 	return action.Kind == schemamodel.SchemaBackfillDynamicField
 }
@@ -182,6 +223,40 @@ func TestSchemaBackfillWorkerHeartbeatsLongRunningBatch(t *testing.T) {
 	}
 	if completed.State != schemamodel.SchemaBackfillComplete {
 		t.Fatalf("completed=%+v", completed)
+	}
+}
+
+func TestSchemaBackfillWorkerHeartbeatRevisionRaceRequiresSerialization(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		serialize bool
+		wantState schemamodel.SchemaBackfillState
+	}{
+		{name: "unserialized transaction aborts", wantState: schemamodel.SchemaBackfillFailed},
+		{name: "serialized transaction completes", serialize: true, wantState: schemamodel.SchemaBackfillComplete},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			manager, graphs, domain := newAuthoritativeSchemaManager(t)
+			scope, action := createDynamicBackfillAction(t, manager, domain)
+			executor := &revisionFencedSchemaBackfillExecutor{authority: graphs, scope: scope, serialize: test.serialize}
+			worker := NewSchemaBackfillWorker(SchemaBackfillWorkerConfig{Enabled: true, WorkerID: "worker-a", LeaseDuration: 5 * time.Second, RetryDelay: time.Minute, BatchSize: 1}, manager, fixedSchemaBackfillScopes{scopes: []DomainCatalogScope{scope}}, allowSchemaBackfillLeader{}, executor)
+			runErr := worker.RunOnce(ctx)
+			if test.serialize && runErr != nil {
+				t.Fatalf("serialized backfill mutation failed: %v", runErr)
+			}
+			if !test.serialize && status.Code(runErr) != codes.Aborted {
+				t.Fatalf("unserialized backfill error=%v, want ABORTED", runErr)
+			}
+			completed, err := manager.GetSchemaBackfillAction(ctx, scope, action.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if completed.State != test.wantState || (test.serialize && completed.ProcessedCount != 1) {
+				t.Fatalf("action state=%s processed=%d, want state=%s", completed.State, completed.ProcessedCount, test.wantState)
+			}
+		})
 	}
 }
 
