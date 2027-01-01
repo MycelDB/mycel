@@ -215,10 +215,55 @@ func (c *fakeProjectionControl) PublishIndexProjectionRecord(ctx context.Context
 	return c.registry.Apply(ctx, commandID, digest[:], record)
 }
 
+type failBuildFenceControl struct {
+	base   *fakeProjectionControl
+	failAt int
+	calls  int
+}
+
+func (c *failBuildFenceControl) LocalIndexProjectionFence(ctx context.Context, spaceID string) (uint64, uint64, error) {
+	c.calls++
+	if c.calls == c.failAt {
+		return 0, 0, errors.New("injected local projection fence loss")
+	}
+	return c.base.LocalIndexProjectionFence(ctx, spaceID)
+}
+
+func (c *failBuildFenceControl) IndexProjectionSnapshot(ctx context.Context, spaceID string) (projection.Snapshot, error) {
+	return c.base.IndexProjectionSnapshot(ctx, spaceID)
+}
+
+func (c *failBuildFenceControl) PublishIndexProjectionRecord(ctx context.Context, spaceID string, record projection.Record, commandID string) error {
+	return c.base.PublishIndexProjectionRecord(ctx, spaceID, record, commandID)
+}
+
 type fixedBuildScopes struct{ scopes []Scope }
 
 func (s fixedBuildScopes) ListIndexBuildScopes(context.Context) ([]Scope, error) {
 	return append([]Scope(nil), s.scopes...), nil
+}
+
+func TestBuildWorkerExplicitRunScopeReportsLeadershipChange(t *testing.T) {
+	ctx := context.Background()
+	version := projectionVersion(t)
+	scope := Scope{SpaceID: version.SpaceID, DomainID: version.DomainID}
+	newWorker := func() (*BuildWorker, *failBuildFenceControl) {
+		control := &failBuildFenceControl{base: newFakeProjectionControl(1), failAt: 2}
+		source := &fakeBuildSource{currentRevisions: []uint64{5}, partitions: map[uint64]map[string][]string{5: {indexmodel.SinglePartitionKey: {uuid.NewString()}}}, changeTarget: 5}
+		store, scheduler := openWorkerDependencies(t)
+		return NewBuildWorker(BuildWorkerConfig{Enabled: true}, &fakeBuildManager{versions: []indexmodel.Version{version}}, source, control, fixedBuildScopes{[]Scope{scope}}, store, scheduler), control
+	}
+	explicit, _ := newWorker()
+	if err := explicit.RunScope(ctx, scope); !errors.Is(err, errIndexLeadershipChanged) {
+		t.Fatalf("explicit maintenance pass error=%v, want leadership change", err)
+	}
+	background, control := newWorker()
+	if err := background.RunOnce(ctx); err != nil {
+		t.Fatalf("background pass should defer a transient leadership change: %v", err)
+	}
+	if control.calls < 2 {
+		t.Fatalf("background pass did not reach the injected fence: calls=%d", control.calls)
+	}
 }
 
 func TestBuildWorkerBuildsAndCatchesUpExactMembership(t *testing.T) {
