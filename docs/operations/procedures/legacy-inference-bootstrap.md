@@ -2,7 +2,7 @@
 
 `myceld` runs a fail-closed migration from legacy mutable inference resources to the authoritative versioned inference catalog during startup. If a legacy mapping is ambiguous, startup stops before creating any replacement catalog resources. This preserves data and prevents guessed endpoint/model/version relationships.
 
-A blocked startup can report an aggregate message such as `legacy inference migration is blocked by N ambiguous resource(s)`. Newer builds also write a bounded `blocker_categories` summary containing only allow-listed resource types, stable reason codes, and counts. It does not include resource IDs or raw reason text. The summary is diagnostic, not an instruction to edit or delete state.
+A blocked startup can report an aggregate message such as `legacy inference migration is blocked by N ambiguous resource(s)`. Newer builds also write a bounded `blocker_categories` summary containing only allow-listed resource types, stable reason codes, and counts. It does not include resource IDs or raw reason text. The summary is diagnostic, not an instruction to edit or delete state. `FAILED_PRECONDITION` blockers are not retried by the bootstrap leader/readiness retry loop; a new process start is not a repair attempt.
 
 ## Stop and preserve state
 
