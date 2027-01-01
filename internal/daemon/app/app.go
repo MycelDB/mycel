@@ -379,7 +379,10 @@ func configureSchemaBackfillWorkerAuth(ctx context.Context, principalService *id
 func completeAuthoritativeBootstrap(ctx context.Context, cfg config.Config, inferenceService *inferenceservice.Module, schemaService *schemaservice.Module, principalService *identityservice.PrincipalModule, logger *slog.Logger) error {
 	clustered := cfg.Cluster.RaftRuntimeConfigured()
 	if err := retryAuthoritativeBootstrapStep(ctx, clustered, "migrate authoritative inference resources", authoritativeBootstrapRetryWindow, authoritativeBootstrapAttemptTimeout, func(attemptCtx context.Context) error {
-		_, err := inferenceService.MigrateLegacyInferenceResources(attemptCtx, nil)
+		report, err := inferenceService.MigrateLegacyInferenceResources(attemptCtx, nil)
+		if err != nil {
+			logLegacyInferenceMigrationBlockers(logger, report)
+		}
 		return err
 	}); err != nil {
 		return err
