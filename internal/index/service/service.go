@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +26,7 @@ type Module struct {
 	populations         PopulationClassifier
 	activationReadiness ActivationReadiness
 	clock               Clock
+	mutationLocks       [64]sync.Mutex
 }
 
 type systemClock struct{}
@@ -815,6 +818,286 @@ func (m *Module) ListOperations(ctx context.Context, scope Scope, states []index
 	return out, servedRevision, nil
 }
 
+func (m *Module) CreateMaintenanceOperation(ctx context.Context, input CreateMaintenanceOperationInput) (indexmodel.MaintenanceOperation, uint64, error) {
+	scope, domainID, err := validateMutationIdentity(input.Scope, input.PrincipalID, input.IdempotencyKey)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	operation := input.Operation
+	if _, parseErr := uuid.Parse(string(operation.ID)); operation.ID == "" || parseErr != nil || operation.RequestDigest == "" {
+		return indexmodel.MaintenanceOperation{}, 0, fmt.Errorf("%w: maintenance operation identity and digest are required", ErrInvalidArgument)
+	}
+	if operation.State != indexmodel.MaintenanceOperationRunning && operation.State != indexmodel.MaintenanceOperationSucceeded && operation.State != indexmodel.MaintenanceOperationFailed && operation.State != indexmodel.MaintenanceOperationCancelled {
+		return indexmodel.MaintenanceOperation{}, 0, fmt.Errorf("%w: maintenance operation state is invalid", ErrInvalidArgument)
+	}
+	if operation.Attempt == 0 {
+		operation.Attempt = 1
+	}
+	if operation.State == indexmodel.MaintenanceOperationRunning {
+		operation.Cancellable = true
+	} else {
+		operation.Cancellable = false
+	}
+	operation.LogicalRevision = 1
+	operation.CreateTime = m.clock.Now().UTC()
+	operation.UpdateTime = operation.CreateTime
+	if err := operation.Validate(); err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
+	if current, revision, err := m.GetMaintenanceOperation(ctx, scope, operation.ID, 0); err == nil {
+		if current.RequestDigest != operation.RequestDigest || current.Kind != operation.Kind || current.Target != operation.Target {
+			return indexmodel.MaintenanceOperation{}, 0, ErrIdempotencyConflict
+		}
+		return current, revision, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	requestDigest := operation.RequestDigest
+	commandID := commandIdentity(scope, input.PrincipalID, input.IdempotencyKey)
+	_, revision, err := m.mutate(ctx, domainID, mutationRequest{
+		scope: scope, principalID: input.PrincipalID, idempotencyKey: input.IdempotencyKey,
+		operation: "CREATE_MAINTENANCE_OPERATION", requestDigest: requestDigest, commandID: commandID,
+		resultKind: "MAINTENANCE_OPERATION", resultID: string(operation.ID),
+		apply: func(schema *schemamodel.DomainSchema, nextRevision uint64, now time.Time) error {
+			if existing, ok := schema.Catalog.MaintenanceOperations[operation.ID]; ok {
+				if existing.RequestDigest != operation.RequestDigest || existing.Kind != operation.Kind || existing.Target != operation.Target {
+					return ErrIdempotencyConflict
+				}
+				return ErrAlreadyExists
+			}
+			operation.LogicalRevision = nextRevision
+			operation.CreateTime = now
+			operation.UpdateTime = now
+			if err := operation.Validate(); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+			}
+			schema.Catalog.MaintenanceOperations[operation.ID] = operation
+			return nil
+		},
+	})
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	current, currentRevision, err := m.GetMaintenanceOperation(ctx, scope, operation.ID, 0)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if current.RequestDigest != requestDigest {
+		return indexmodel.MaintenanceOperation{}, 0, ErrIdempotencyConflict
+	}
+	if currentRevision < revision {
+		return indexmodel.MaintenanceOperation{}, 0, ErrPreconditionChanged
+	}
+	return current, currentRevision, nil
+}
+
+func (m *Module) GetMaintenanceOperation(ctx context.Context, scope Scope, id indexmodel.OperationID, revision uint64) (indexmodel.MaintenanceOperation, uint64, error) {
+	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	value, ok := schema.Catalog.MaintenanceOperations[id]
+	if !ok {
+		return indexmodel.MaintenanceOperation{}, 0, ErrNotFound
+	}
+	return value, servedRevision, nil
+}
+
+func (m *Module) ListMaintenanceOperations(ctx context.Context, scope Scope, revision uint64) ([]indexmodel.MaintenanceOperation, uint64, error) {
+	schema, servedRevision, err := m.readSchema(ctx, scope, revision)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]indexmodel.MaintenanceOperation, 0, len(schema.Catalog.MaintenanceOperations))
+	for _, operation := range schema.Catalog.MaintenanceOperations {
+		out = append(out, operation)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LogicalRevision != out[j].LogicalRevision {
+			return out[i].LogicalRevision < out[j].LogicalRevision
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, servedRevision, nil
+}
+
+func (m *Module) TransitionMaintenanceOperation(ctx context.Context, input TransitionMaintenanceOperationInput) (indexmodel.MaintenanceOperation, uint64, error) {
+	scope, domainID, err := validateScope(input.Scope)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if input.OperationID == "" || input.ExpectedLogicalRevision == 0 || input.ExpectedAttempt == 0 || input.ExpectedOwnerEpoch == "" {
+		return indexmodel.MaintenanceOperation{}, 0, fmt.Errorf("%w: maintenance operation transition identity is incomplete", ErrInvalidArgument)
+	}
+	if input.State != indexmodel.MaintenanceOperationSucceeded && input.State != indexmodel.MaintenanceOperationFailed && input.State != indexmodel.MaintenanceOperationCancelled {
+		return indexmodel.MaintenanceOperation{}, 0, fmt.Errorf("%w: maintenance operation terminal state is invalid", ErrInvalidArgument)
+	}
+	current, _, err := m.GetMaintenanceOperation(ctx, scope, input.OperationID, 0)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if current.State == input.State && maintenanceOperationGenerationMatches(current, input.ExpectedAttempt, input.ExpectedOwnerNodeID, input.ExpectedOwnerTerm, input.ExpectedOwnerEpoch) && current.TerminalErrorReason == input.TerminalErrorReason && current.TerminalErrorRetryDisposition == input.TerminalErrorRetryDisposition && maintenanceMetadataEqual(current.TerminalErrorMetadata, input.TerminalErrorMetadata) {
+		return current, current.LogicalRevision, nil
+	}
+	if !maintenanceOperationOwnerMatches(current, input.ExpectedLogicalRevision, input.ExpectedAttempt, input.ExpectedOwnerNodeID, input.ExpectedOwnerTerm, input.ExpectedOwnerEpoch) {
+		return indexmodel.MaintenanceOperation{}, 0, ErrPreconditionChanged
+	}
+	if current.State != indexmodel.MaintenanceOperationRunning {
+		return indexmodel.MaintenanceOperation{}, 0, ErrPreconditionChanged
+	}
+	metadata := cloneMaintenanceMetadata(input.TerminalErrorMetadata)
+	requestMaterial := struct {
+		OperationID indexmodel.OperationID
+		Revision    uint64
+		Attempt     uint64
+		State       indexmodel.MaintenanceOperationState
+		Reason      string
+		Disposition string
+		Metadata    map[string]string
+	}{input.OperationID, input.ExpectedLogicalRevision, input.ExpectedAttempt, input.State, input.TerminalErrorReason, input.TerminalErrorRetryDisposition, metadata}
+	digest, err := indexmodel.RequestDigest(requestMaterial)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	idempotencyKey := fmt.Sprintf("maintenance-transition:%s:%d:%d:%s", input.OperationID, input.ExpectedAttempt, input.ExpectedLogicalRevision, input.State)
+	const principalID = "system:retrieval-maintenance"
+	_, revision, err := m.mutate(ctx, domainID, mutationRequest{
+		scope: scope, principalID: principalID, idempotencyKey: idempotencyKey,
+		operation: "TRANSITION_MAINTENANCE_OPERATION", requestDigest: digest,
+		commandID: commandIdentity(scope, principalID, idempotencyKey), resultKind: "MAINTENANCE_OPERATION", resultID: string(input.OperationID),
+		apply: func(schema *schemamodel.DomainSchema, nextRevision uint64, now time.Time) error {
+			operation, ok := schema.Catalog.MaintenanceOperations[input.OperationID]
+			if !ok || !maintenanceOperationOwnerMatches(operation, input.ExpectedLogicalRevision, input.ExpectedAttempt, input.ExpectedOwnerNodeID, input.ExpectedOwnerTerm, input.ExpectedOwnerEpoch) || operation.State != indexmodel.MaintenanceOperationRunning {
+				return ErrPreconditionChanged
+			}
+			operation.State = input.State
+			operation.Cancellable = false
+			operation.TerminalErrorReason = input.TerminalErrorReason
+			operation.TerminalErrorRetryDisposition = input.TerminalErrorRetryDisposition
+			operation.TerminalErrorMetadata = metadata
+			return storeMaintenanceOperation(schema, operation, nextRevision, now)
+		},
+	})
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	current, currentRevision, err := m.GetMaintenanceOperation(ctx, scope, input.OperationID, 0)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if currentRevision < revision {
+		return indexmodel.MaintenanceOperation{}, 0, ErrPreconditionChanged
+	}
+	return current, currentRevision, nil
+}
+
+func (m *Module) RetryMaintenanceOperation(ctx context.Context, input RetryMaintenanceOperationInput) (indexmodel.MaintenanceOperation, uint64, error) {
+	scope, domainID, err := validateScope(input.Scope)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if input.OperationID == "" || input.ExpectedLogicalRevision == 0 || input.ExpectedAttempt == 0 || input.OwnerEpoch == "" {
+		return indexmodel.MaintenanceOperation{}, 0, fmt.Errorf("%w: maintenance operation retry identity is incomplete", ErrInvalidArgument)
+	}
+	current, _, err := m.GetMaintenanceOperation(ctx, scope, input.OperationID, 0)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if current.Attempt == input.ExpectedAttempt+1 && maintenanceOperationGenerationMatches(current, input.ExpectedAttempt+1, input.OwnerNodeID, input.OwnerTerm, input.OwnerEpoch) {
+		return current, current.LogicalRevision, nil
+	}
+	if current.LogicalRevision != input.ExpectedLogicalRevision || current.Attempt != input.ExpectedAttempt || (current.State != indexmodel.MaintenanceOperationFailed && current.State != indexmodel.MaintenanceOperationCancelled) || current.TerminalErrorRetryDisposition == "NO_RETRY" {
+		return indexmodel.MaintenanceOperation{}, 0, ErrPreconditionChanged
+	}
+	requestMaterial := struct {
+		OperationID indexmodel.OperationID
+		Revision    uint64
+		Attempt     uint64
+		OwnerNodeID uint64
+		OwnerTerm   uint64
+		OwnerEpoch  string
+	}{input.OperationID, input.ExpectedLogicalRevision, input.ExpectedAttempt, input.OwnerNodeID, input.OwnerTerm, input.OwnerEpoch}
+	digest, err := indexmodel.RequestDigest(requestMaterial)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	idempotencyKey := fmt.Sprintf("maintenance-retry:%s:%d:%d", input.OperationID, input.ExpectedAttempt, input.ExpectedLogicalRevision)
+	const principalID = "system:retrieval-maintenance"
+	_, revision, err := m.mutate(ctx, domainID, mutationRequest{
+		scope: scope, principalID: principalID, idempotencyKey: idempotencyKey,
+		operation: "RETRY_MAINTENANCE_OPERATION", requestDigest: digest,
+		commandID: commandIdentity(scope, principalID, idempotencyKey), resultKind: "MAINTENANCE_OPERATION", resultID: string(input.OperationID),
+		apply: func(schema *schemamodel.DomainSchema, nextRevision uint64, now time.Time) error {
+			operation, ok := schema.Catalog.MaintenanceOperations[input.OperationID]
+			if !ok || operation.LogicalRevision != input.ExpectedLogicalRevision || operation.Attempt != input.ExpectedAttempt || (operation.State != indexmodel.MaintenanceOperationFailed && operation.State != indexmodel.MaintenanceOperationCancelled) {
+				return ErrPreconditionChanged
+			}
+			operation.State = indexmodel.MaintenanceOperationRunning
+			operation.Cancellable = true
+			operation.TerminalErrorReason = ""
+			operation.TerminalErrorRetryDisposition = ""
+			operation.TerminalErrorMetadata = nil
+			operation.Attempt++
+			operation.OwnerNodeID = input.OwnerNodeID
+			operation.OwnerTerm = input.OwnerTerm
+			operation.OwnerEpoch = input.OwnerEpoch
+			return storeMaintenanceOperation(schema, operation, nextRevision, now)
+		},
+	})
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	current, currentRevision, err := m.GetMaintenanceOperation(ctx, scope, input.OperationID, 0)
+	if err != nil {
+		return indexmodel.MaintenanceOperation{}, 0, err
+	}
+	if currentRevision < revision {
+		return indexmodel.MaintenanceOperation{}, 0, ErrPreconditionChanged
+	}
+	return current, currentRevision, nil
+}
+
+func storeMaintenanceOperation(schema *schemamodel.DomainSchema, operation indexmodel.MaintenanceOperation, nextRevision uint64, now time.Time) error {
+	operation.LogicalRevision = nextRevision
+	operation.UpdateTime = now
+	if err := operation.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
+	schema.Catalog.MaintenanceOperations[operation.ID] = operation
+	return nil
+}
+
+func maintenanceOperationOwnerMatches(operation indexmodel.MaintenanceOperation, logicalRevision, attempt, ownerNodeID, ownerTerm uint64, ownerEpoch string) bool {
+	return operation.LogicalRevision == logicalRevision && maintenanceOperationGenerationMatches(operation, attempt, ownerNodeID, ownerTerm, ownerEpoch)
+}
+
+func maintenanceOperationGenerationMatches(operation indexmodel.MaintenanceOperation, attempt, ownerNodeID, ownerTerm uint64, ownerEpoch string) bool {
+	return operation.Attempt == attempt && operation.OwnerNodeID == ownerNodeID && operation.OwnerTerm == ownerTerm && operation.OwnerEpoch == ownerEpoch
+}
+
+func maintenanceMetadataEqual(left, right map[string]string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key, value := range left {
+		if right[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneMaintenanceMetadata(value map[string]string) map[string]string {
+	if len(value) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(value))
+	for key, item := range value {
+		out[key] = item
+	}
+	return out
+}
+
 func (m *Module) FinishOperation(ctx context.Context, input FinishOperationInput) (OperationResult, error) {
 	scope, domainID, err := validateScope(input.Scope)
 	if err != nil {
@@ -938,6 +1221,12 @@ type mutationRequest struct {
 }
 
 func (m *Module) mutate(ctx context.Context, domainID uuid.UUID, request mutationRequest) (schemamodel.DomainSchema, uint64, error) {
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(request.commandID))
+	lock := &m.mutationLocks[hasher.Sum32()%uint32(len(m.mutationLocks))]
+	lock.Lock()
+	defer lock.Unlock()
+
 	schema, domainRevision, catalogRevision, err := m.authority.ReadDomainSchemaTransaction(ctx, request.scope.SpaceID, domainID)
 	if err != nil {
 		return schemamodel.DomainSchema{}, 0, err

@@ -30,7 +30,11 @@ maintenance.
 ## Recovery
 
 - replay and restart must preserve deterministic ordering;
-- interrupted maintenance becomes explicit `DAEMON_RESTARTED` evidence;
+- clustered maintenance operation identity and state are stored in the authoritative domain catalog, so follower start/get/list requests resolve through the partition leader;
+- a running operation is fenced when its owning node, Raft term, or daemon epoch changes and becomes explicit `MAINTENANCE_LEADER_CHANGED` evidence; the same idempotency key returns that durable operation rather than launching another worker;
+- retry is an explicit operator action after the partition has a stable leader; the new attempt is fenced separately from the prior worker;
+- do not start or retry clustered maintenance during a mixed-version rolling upgrade; wait until every voter of the partition runs a version that preserves the authoritative maintenance catalog;
+- interrupted legacy node-local maintenance becomes explicit `DAEMON_RESTARTED` evidence;
 - retries reconstruct only a qualified operation owner;
 - corrupt or unknown derived storage fails closed;
 - operators must not repair projection files directly.
