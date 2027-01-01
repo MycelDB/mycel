@@ -107,6 +107,15 @@ const (
 	OperationCancelled OperationState = "CANCELLED"
 )
 
+type MaintenanceOperationState string
+
+const (
+	MaintenanceOperationRunning   MaintenanceOperationState = "RUNNING"
+	MaintenanceOperationSucceeded MaintenanceOperationState = "SUCCEEDED"
+	MaintenanceOperationFailed    MaintenanceOperationState = "FAILED"
+	MaintenanceOperationCancelled MaintenanceOperationState = "CANCELLED"
+)
+
 type MembershipDefinition struct {
 	EmbeddingDefinitionVersionIDs []string                    `json:"embedding_definition_version_ids"`
 	LexicalProjections            []LexicalDocumentProjection `json:"lexical_projections,omitempty"`
@@ -254,6 +263,34 @@ type OperationIntent struct {
 	Diagnostic      string         `json:"diagnostic,omitempty"`
 	CreateTime      time.Time      `json:"create_time"`
 	UpdateTime      time.Time      `json:"update_time"`
+}
+
+type MaintenanceOperationTarget struct {
+	IndexID                      IndexID           `json:"index_id,omitempty"`
+	IndexVersionID               IndexVersionID    `json:"index_version_id,omitempty"`
+	IndexGenerationID            IndexGenerationID `json:"index_generation_id,omitempty"`
+	PartitionKey                 string            `json:"partition_key,omitempty"`
+	NodeID                       uint64            `json:"node_id,omitempty"`
+	EmbeddingDefinitionVersionID string            `json:"embedding_definition_version_id,omitempty"`
+}
+
+type MaintenanceOperation struct {
+	ID                            OperationID                `json:"id"`
+	Kind                          string                     `json:"kind"`
+	Target                        MaintenanceOperationTarget `json:"target"`
+	RequestDigest                 string                     `json:"request_digest"`
+	State                         MaintenanceOperationState  `json:"state"`
+	Cancellable                   bool                       `json:"cancellable"`
+	TerminalErrorReason           string                     `json:"terminal_error_reason,omitempty"`
+	TerminalErrorRetryDisposition string                     `json:"terminal_error_retry_disposition,omitempty"`
+	TerminalErrorMetadata         map[string]string          `json:"terminal_error_metadata,omitempty"`
+	Attempt                       uint64                     `json:"attempt"`
+	LogicalRevision               uint64                     `json:"logical_revision"`
+	OwnerNodeID                   uint64                     `json:"owner_node_id,omitempty"`
+	OwnerTerm                     uint64                     `json:"owner_term,omitempty"`
+	OwnerEpoch                    string                     `json:"owner_epoch"`
+	CreateTime                    time.Time                  `json:"create_time"`
+	UpdateTime                    time.Time                  `json:"update_time"`
 }
 
 type IdempotencyRecord struct {

@@ -364,6 +364,82 @@ func (o OperationIntent) Validate() error {
 	return nil
 }
 
+func (o MaintenanceOperation) Validate() error {
+	if !validUUID(string(o.ID)) || !validDigest(o.RequestDigest) || !validUUID(o.OwnerEpoch) || o.Kind == "" || len(o.Kind) > 64 || o.Attempt == 0 || o.LogicalRevision == 0 || o.CreateTime.IsZero() || o.UpdateTime.IsZero() || o.UpdateTime.Before(o.CreateTime) {
+		return fmt.Errorf("%w: maintenance operation identity is incomplete", ErrInvalid)
+	}
+	switch o.Kind {
+	case "RETRIEVAL_MAINTENANCE_KIND_INDEX_REBUILD", "RETRIEVAL_MAINTENANCE_KIND_INDEX_COMPACTION", "RETRIEVAL_MAINTENANCE_KIND_VECTOR_COMPACTION", "RETRIEVAL_MAINTENANCE_KIND_MANAGED_GENERATION", "RETRIEVAL_MAINTENANCE_KIND_EMBEDDING_BACKFILL", "RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION":
+	default:
+		return fmt.Errorf("%w: maintenance operation kind is invalid", ErrInvalid)
+	}
+	if o.OwnerNodeID == 0 && o.OwnerTerm != 0 || o.OwnerNodeID != 0 && o.OwnerTerm == 0 {
+		return fmt.Errorf("%w: maintenance operation owner identity is incomplete", ErrInvalid)
+	}
+	if o.Target.IndexID != "" && !validUUID(string(o.Target.IndexID)) || o.Target.IndexVersionID != "" && !validUUID(string(o.Target.IndexVersionID)) || o.Target.IndexGenerationID != "" && !validUUID(string(o.Target.IndexGenerationID)) || o.Target.EmbeddingDefinitionVersionID != "" && !validUUID(o.Target.EmbeddingDefinitionVersionID) || len(o.Target.PartitionKey) > 512 {
+		return fmt.Errorf("%w: maintenance operation target is invalid", ErrInvalid)
+	}
+	switch o.State {
+	case MaintenanceOperationRunning:
+		if !o.Cancellable || o.TerminalErrorReason != "" || o.TerminalErrorRetryDisposition != "" || len(o.TerminalErrorMetadata) != 0 {
+			return fmt.Errorf("%w: running maintenance operation state is invalid", ErrInvalid)
+		}
+	case MaintenanceOperationSucceeded, MaintenanceOperationCancelled:
+		if o.Cancellable || o.TerminalErrorReason != "" || o.TerminalErrorRetryDisposition != "" || len(o.TerminalErrorMetadata) != 0 {
+			return fmt.Errorf("%w: terminal maintenance operation state is invalid", ErrInvalid)
+		}
+	case MaintenanceOperationFailed:
+		if o.Cancellable || !validMaintenanceReason(o.TerminalErrorReason) || !validMaintenanceRetryDisposition(o.TerminalErrorRetryDisposition) {
+			return fmt.Errorf("%w: failed maintenance operation error is invalid", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: invalid maintenance operation state %q", ErrInvalid, o.State)
+	}
+	if len(o.TerminalErrorMetadata) > 16 {
+		return fmt.Errorf("%w: maintenance operation error metadata is too large", ErrInvalid)
+	}
+	for key, value := range o.TerminalErrorMetadata {
+		if key == "" || len(key) > 64 || len(value) > 64 {
+			return fmt.Errorf("%w: maintenance operation error metadata is invalid", ErrInvalid)
+		}
+		for index := range key {
+			character := key[index]
+			if (character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '_' {
+				return fmt.Errorf("%w: maintenance operation error metadata key is invalid", ErrInvalid)
+			}
+		}
+		for index := range value {
+			character := value[index]
+			if (character < 'a' || character > 'z') && (character < 'A' || character > 'Z') && (character < '0' || character > '9') && character != '_' && character != '-' && character != '.' {
+				return fmt.Errorf("%w: maintenance operation error metadata value is invalid", ErrInvalid)
+			}
+		}
+	}
+	return nil
+}
+
+func validMaintenanceReason(value string) bool {
+	if value == "" || len(value) > 64 {
+		return false
+	}
+	for index := range value {
+		character := value[index]
+		if (character < 'A' || character > 'Z') && (character < '0' || character > '9') && character != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func validMaintenanceRetryDisposition(value string) bool {
+	switch value {
+	case "SAME_IDENTITY", "AFTER_STATE_CHANGE", "OPERATOR_ACTION", "NEW_IDENTITY", "NO_RETRY":
+		return true
+	default:
+		return false
+	}
+}
+
 func (g Generation) Validate() error {
 	if !validUUID(string(g.ID)) || !validUUID(string(g.IndexVersionID)) || !validUUID(string(g.PartitionID)) || g.NodeID == 0 || g.BuildEpoch == 0 || g.CreateTime.IsZero() || g.UpdateTime.IsZero() {
 		return fmt.Errorf("%w: index generation identity is incomplete", ErrInvalid)
@@ -468,6 +544,21 @@ func RequestDigest(value any) (string, error) {
 		Type  string `json:"type"`
 		Value any    `json:"value"`
 	}{"index-request.v1", value})
+}
+
+func ValidateMaintenanceOperations(operations map[OperationID]MaintenanceOperation, catalogRevision uint64) error {
+	for id, operation := range operations {
+		if operation.LogicalRevision > catalogRevision {
+			return fmt.Errorf("%w: maintenance operation revision exceeds its catalog", ErrInvalid)
+		}
+		if id != operation.ID {
+			return fmt.Errorf("%w: maintenance operation map identity mismatch", ErrInvalid)
+		}
+		if err := operation.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ValidateCatalog(indexes map[IndexID]Index, versions map[IndexVersionID]Version, populations map[SecurityPopulationID]SecurityPopulation, populationVersions map[SecurityPopulationVersionID]SecurityPopulationVersion, operations map[OperationID]OperationIntent, idempotency map[string]IdempotencyRecord) error {

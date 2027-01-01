@@ -123,6 +123,37 @@ type FinishOperationInput struct {
 	IdempotencyKey string
 }
 
+type CreateMaintenanceOperationInput struct {
+	Scope          Scope
+	PrincipalID    string
+	IdempotencyKey string
+	Operation      indexmodel.MaintenanceOperation
+}
+
+type TransitionMaintenanceOperationInput struct {
+	Scope                         Scope
+	OperationID                   indexmodel.OperationID
+	ExpectedLogicalRevision       uint64
+	ExpectedAttempt               uint64
+	ExpectedOwnerNodeID           uint64
+	ExpectedOwnerTerm             uint64
+	ExpectedOwnerEpoch            string
+	State                         indexmodel.MaintenanceOperationState
+	TerminalErrorReason           string
+	TerminalErrorRetryDisposition string
+	TerminalErrorMetadata         map[string]string
+}
+
+type RetryMaintenanceOperationInput struct {
+	Scope                   Scope
+	OperationID             indexmodel.OperationID
+	ExpectedLogicalRevision uint64
+	ExpectedAttempt         uint64
+	OwnerNodeID             uint64
+	OwnerTerm               uint64
+	OwnerEpoch              string
+}
+
 type CreateVersionResult struct {
 	Version   indexmodel.Version
 	Operation indexmodel.OperationIntent

@@ -459,6 +459,10 @@ func (s *AdminIndexService) ListIndexGenerations(ctx context.Context, req *admin
 }
 
 func (s *AdminIndexService) authorize(ctx context.Context, requested *commonv1.ResourceScope, capability string) (indexservice.Scope, string, error) {
+	return authorizeIndexDomainScope(ctx, requested, s.spaces, capability, "index")
+}
+
+func authorizeIndexDomainScope(ctx context.Context, requested *commonv1.ResourceScope, spaces indexDomainAuthorizer, capability, resource string) (indexservice.Scope, string, error) {
 	principal, err := principalFromContext(ctx)
 	if err != nil {
 		return indexservice.Scope{}, "", err
@@ -467,11 +471,11 @@ func (s *AdminIndexService) authorize(ctx context.Context, requested *commonv1.R
 		return indexservice.Scope{}, "", status.Error(codes.InvalidArgument, "scope.space_id and scope.domain_id are required")
 	}
 	scope := indexservice.Scope{SpaceID: strings.TrimSpace(requested.GetSpaceId()), DomainID: strings.TrimSpace(requested.GetDomainId())}
-	if _, err := s.spaces.GetVisibleDomain(ctx, principal.PrincipalID, scope.SpaceID, scope.DomainID, ""); err != nil {
-		return indexservice.Scope{}, "", status.Error(codes.PermissionDenied, "index scope is not authorized")
+	if _, err := spaces.GetVisibleDomain(ctx, principal.PrincipalID, scope.SpaceID, scope.DomainID, ""); err != nil {
+		return indexservice.Scope{}, "", status.Error(codes.PermissionDenied, resource+" scope is not authorized")
 	}
-	if err := s.spaces.AuthorizeDomainCapability(ctx, principal.PrincipalID, scope.SpaceID, scope.DomainID, principalservice.CanonicalCapability(capability)); err != nil {
-		return indexservice.Scope{}, "", status.Error(codes.PermissionDenied, "index capability is not authorized")
+	if err := spaces.AuthorizeDomainCapability(ctx, principal.PrincipalID, scope.SpaceID, scope.DomainID, principalservice.CanonicalCapability(capability)); err != nil {
+		return indexservice.Scope{}, "", status.Error(codes.PermissionDenied, resource+" capability is not authorized")
 	}
 	return scope, principal.PrincipalID, nil
 }

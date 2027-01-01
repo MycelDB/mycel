@@ -34,6 +34,7 @@ type indexControlPlaneRoute struct {
 	clusterID string
 	local     consensus.NodeID
 	leader    consensus.NodeID
+	term      uint64
 	addr      string
 }
 
@@ -105,7 +106,7 @@ func (r *indexControlPlaneRaft) route(spaceID string) (indexControlPlaneRoute, e
 		}
 		addr = strings.TrimSpace(r.addrs[idx])
 	}
-	return indexControlPlaneRoute{clusterID: clusterID, local: local, leader: leader, addr: addr}, nil
+	return indexControlPlaneRoute{clusterID: clusterID, local: local, leader: leader, term: state.Term, addr: addr}, nil
 }
 
 // forwardIfNeeded routes the complete public RPC before local readiness or

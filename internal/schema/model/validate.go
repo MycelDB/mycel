@@ -30,6 +30,9 @@ func Validate(s DomainSchema) error {
 	if err := indexmodel.ValidateCatalog(s.Catalog.Indexes, s.Catalog.IndexVersions, s.Catalog.SecurityPopulations, s.Catalog.SecurityPopulationVersions, s.Catalog.IndexOperations, s.Catalog.IndexIdempotency); err != nil {
 		return err
 	}
+	if err := indexmodel.ValidateMaintenanceOperations(s.Catalog.MaintenanceOperations, s.Catalog.Revision); err != nil {
+		return err
+	}
 	if err := profilemodel.ValidateCatalog(s.Catalog.SearchProfiles, s.Catalog.SearchProfileVersions, s.Catalog.SearchProfileIdempotency); err != nil {
 		return err
 	}

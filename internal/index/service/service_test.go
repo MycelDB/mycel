@@ -494,3 +494,81 @@ func TestMixedPopulationFailsWithoutCatalogRevision(t *testing.T) {
 		t.Fatalf("mixed population rejection consumed a revision: commits=%d want=%d", authority.commitCount, commits)
 	}
 }
+
+func TestMaintenanceOperationCatalogFencesAttemptsAndReplays(t *testing.T) {
+	domainID := uuid.New()
+	scope := Scope{SpaceID: "space-a", DomainID: domainID.String()}
+	authority := newFakeAuthority(domainID)
+	module, err := New(authority, &fakeContracts{}, &fakePopulations{}, nil, fixedClock{now: time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDigest, _ := indexmodel.RequestDigest("maintenance request")
+	operation := indexmodel.MaintenanceOperation{
+		ID: indexmodel.OperationID(uuid.NewString()), Kind: "RETRIEVAL_MAINTENANCE_KIND_RECONCILIATION",
+		RequestDigest: requestDigest, State: indexmodel.MaintenanceOperationRunning, Cancellable: true,
+		Attempt: 1, OwnerNodeID: 1, OwnerTerm: 7, OwnerEpoch: uuid.NewString(),
+	}
+	created, revision, err := module.CreateMaintenanceOperation(context.Background(), CreateMaintenanceOperationInput{Scope: scope, PrincipalID: "principal-a", IdempotencyKey: "maintenance-start-1", Operation: operation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.State != indexmodel.MaintenanceOperationRunning || created.LogicalRevision != revision || created.Attempt != 1 {
+		t.Fatalf("created operation = %+v revision=%d", created, revision)
+	}
+	commits := authority.commitCount
+	replayed, _, err := module.CreateMaintenanceOperation(context.Background(), CreateMaintenanceOperationInput{Scope: scope, PrincipalID: "principal-a", IdempotencyKey: "maintenance-start-1", Operation: operation})
+	if err != nil || replayed.ID != created.ID || authority.commitCount != commits {
+		t.Fatalf("start replay = %+v err=%v commits=%d", replayed, err, authority.commitCount)
+	}
+
+	transition := TransitionMaintenanceOperationInput{
+		Scope: scope, OperationID: created.ID, ExpectedLogicalRevision: created.LogicalRevision,
+		ExpectedAttempt: created.Attempt, ExpectedOwnerNodeID: created.OwnerNodeID,
+		ExpectedOwnerTerm: created.OwnerTerm, ExpectedOwnerEpoch: created.OwnerEpoch,
+		State: indexmodel.MaintenanceOperationFailed, TerminalErrorReason: "MAINTENANCE_LEADER_CHANGED",
+		TerminalErrorRetryDisposition: "OPERATOR_ACTION", TerminalErrorMetadata: map[string]string{"cause_code": "Unavailable"},
+	}
+	failed, _, err := module.TransitionMaintenanceOperation(context.Background(), transition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeatedFailure, _, err := module.TransitionMaintenanceOperation(context.Background(), transition)
+	if err != nil || repeatedFailure.LogicalRevision != failed.LogicalRevision || repeatedFailure.State != indexmodel.MaintenanceOperationFailed {
+		t.Fatalf("terminal replay = %+v err=%v", repeatedFailure, err)
+	}
+
+	retry := RetryMaintenanceOperationInput{
+		Scope: scope, OperationID: failed.ID, ExpectedLogicalRevision: failed.LogicalRevision,
+		ExpectedAttempt: failed.Attempt, OwnerNodeID: 2, OwnerTerm: 8, OwnerEpoch: uuid.NewString(),
+	}
+	retried, _, err := module.RetryMaintenanceOperation(context.Background(), retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayedRetry, _, err := module.RetryMaintenanceOperation(context.Background(), retry)
+	if err != nil || replayedRetry.Attempt != 2 || replayedRetry.LogicalRevision != retried.LogicalRevision {
+		t.Fatalf("retry replay = %+v err=%v", replayedRetry, err)
+	}
+	if _, _, err := module.TransitionMaintenanceOperation(context.Background(), TransitionMaintenanceOperationInput{
+		Scope: scope, OperationID: created.ID, ExpectedLogicalRevision: created.LogicalRevision,
+		ExpectedAttempt: created.Attempt, ExpectedOwnerNodeID: created.OwnerNodeID,
+		ExpectedOwnerTerm: created.OwnerTerm, ExpectedOwnerEpoch: created.OwnerEpoch,
+		State: indexmodel.MaintenanceOperationSucceeded,
+	}); !errors.Is(err, ErrPreconditionChanged) {
+		t.Fatalf("old attempt completion error = %v", err)
+	}
+	completed, _, err := module.TransitionMaintenanceOperation(context.Background(), TransitionMaintenanceOperationInput{
+		Scope: scope, OperationID: retried.ID, ExpectedLogicalRevision: retried.LogicalRevision,
+		ExpectedAttempt: retried.Attempt, ExpectedOwnerNodeID: retried.OwnerNodeID,
+		ExpectedOwnerTerm: retried.OwnerTerm, ExpectedOwnerEpoch: retried.OwnerEpoch,
+		State: indexmodel.MaintenanceOperationSucceeded,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, _, err := module.ListMaintenanceOperations(context.Background(), scope, 0)
+	if err != nil || len(listed) != 1 || listed[0].State != completed.State || listed[0].Attempt != 2 {
+		t.Fatalf("listed maintenance operations = %+v err=%v", listed, err)
+	}
+}
