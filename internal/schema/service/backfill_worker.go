@@ -40,10 +40,11 @@ type SchemaBackfillLeaderGate interface {
 }
 
 type SchemaBackfillExecutionInput struct {
-	Scope     DomainCatalogScope
-	Schema    schema.DomainSchema
-	Action    schema.SchemaBackfillAction
-	BatchSize int
+	Scope         DomainCatalogScope
+	Schema        schema.DomainSchema
+	Action        schema.SchemaBackfillAction
+	LeaseDuration time.Duration
+	BatchSize     int
 }
 
 type SchemaBackfillExecutionResult struct {
@@ -407,7 +408,7 @@ func (w *SchemaBackfillWorker) executeWithHeartbeat(ctx context.Context, scope D
 	defer cancel()
 	outcomes := make(chan outcome, 1)
 	go func() {
-		result, err := w.executor.ExecuteSchemaBackfill(executeCtx, SchemaBackfillExecutionInput{Scope: scope, Schema: value, Action: leased, BatchSize: w.config.BatchSize})
+		result, err := w.executor.ExecuteSchemaBackfill(executeCtx, SchemaBackfillExecutionInput{Scope: scope, Schema: value, Action: leased, LeaseDuration: w.config.LeaseDuration, BatchSize: w.config.BatchSize})
 		outcomes <- outcome{result: result, err: err}
 	}()
 	heartbeatInterval := w.config.LeaseDuration / 3

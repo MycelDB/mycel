@@ -494,6 +494,9 @@ func (e *schemaBackfillEmbeddingExecutor) fence(ctx context.Context, input schem
 }
 
 func (e *schemaBackfillEmbeddingExecutor) persistCheckpoint(ctx context.Context, input schemaservice.SchemaBackfillExecutionInput, checkpoint schemaEmbeddingBackfillCheckpoint, processedDelta, failedDelta uint64) error {
+	if input.LeaseDuration <= 0 {
+		return status.Error(codes.FailedPrecondition, "schema backfill lease duration is unavailable")
+	}
 	if err := e.fence(ctx, input); err != nil {
 		return err
 	}
@@ -502,7 +505,7 @@ func (e *schemaBackfillEmbeddingExecutor) persistCheckpoint(ctx context.Context,
 		return err
 	}
 	identityDigest := sha256.Sum256([]byte(raw + fmt.Sprintf("\x00%d\x00%d", processedDelta, failedDelta)))
-	_, err = e.actions.CheckpointSchemaBackfillAction(ctx, schemaservice.CheckpointSchemaBackfillInput{Scope: input.Scope, ID: input.Action.ID, WorkerID: input.Action.LeaseOwner, ExpectedLeaseGeneration: input.Action.LeaseGeneration, LeaseDuration: time.Until(input.Action.LeaseExpireTime), Checkpoint: raw, ProcessedCount: input.Action.ProcessedCount + processedDelta, FailedCount: input.Action.FailedCount + failedDelta, IdempotencyKey: "schema-backfill-managed:" + hex.EncodeToString(identityDigest[:])})
+	_, err = e.actions.CheckpointSchemaBackfillAction(ctx, schemaservice.CheckpointSchemaBackfillInput{Scope: input.Scope, ID: input.Action.ID, WorkerID: input.Action.LeaseOwner, ExpectedLeaseGeneration: input.Action.LeaseGeneration, LeaseDuration: input.LeaseDuration, Checkpoint: raw, ProcessedCount: input.Action.ProcessedCount + processedDelta, FailedCount: input.Action.FailedCount + failedDelta, IdempotencyKey: "schema-backfill-managed:" + hex.EncodeToString(identityDigest[:])})
 	return err
 }
 

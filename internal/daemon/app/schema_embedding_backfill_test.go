@@ -151,9 +151,10 @@ func (f *fakeEmbeddingBackfillInference) Invoke(ctx context.Context, input infer
 }
 
 type fakeEmbeddingBackfillActions struct {
-	action      schemamodel.SchemaBackfillAction
-	checkpoints int
-	ensures     []string
+	action                  schemamodel.SchemaBackfillAction
+	checkpoints             int
+	checkpointLeaseDuration []time.Duration
+	ensures                 []string
 }
 
 func (f *fakeEmbeddingBackfillActions) GetSchemaBackfillAction(context.Context, schemaservice.DomainCatalogScope, string) (schemamodel.SchemaBackfillAction, error) {
@@ -165,6 +166,7 @@ func (f *fakeEmbeddingBackfillActions) EnsureEmbeddingBackfillAction(_ context.C
 }
 func (f *fakeEmbeddingBackfillActions) CheckpointSchemaBackfillAction(_ context.Context, input schemaservice.CheckpointSchemaBackfillInput) (schemamodel.SchemaBackfillAction, error) {
 	f.checkpoints++
+	f.checkpointLeaseDuration = append(f.checkpointLeaseDuration, input.LeaseDuration)
 	f.action.Checkpoint = input.Checkpoint
 	f.action.ProcessedCount = input.ProcessedCount
 	f.action.FailedCount = input.FailedCount
@@ -205,7 +207,7 @@ func embeddingBackfillFixture(t *testing.T) (*schemaBackfillEmbeddingExecutor, s
 	version := definitionmodel.Version{ID: versionID, DefinitionID: definitionmodel.ID(action.Target.ResourceID), SpaceID: spaceID, DomainID: domainID.String(), EmbeddingTypeID: typeID, EmbeddingTypeFingerprint: work.EmbeddingTypeFingerprint, GenerationMode: definitionmodel.GenerationMycelManaged, ManagedGenerationProfileVersionID: uuid.NewString(), FieldBindings: []definitionmodel.FieldBinding{{BindingID: uuid.NewString(), OutputName: "text", Source: definitionmodel.SourceSelector{ValueKind: definitionmodel.SourceDynamicPath, DynamicPath: "payload.text", Cardinality: definitionmodel.SourceSingle, Required: true}}}, Lifecycle: catalogmodel.LifecycleActive, Readiness: catalogmodel.ReadinessReady, ClaimBindingState: catalogmodel.LocalClaimBound}
 	value := schemamodel.DomainSchema{DomainID: domainID, Catalog: schemamodel.DomainCatalog{EmbeddingDefinitionVersions: map[definitionmodel.VersionID]definitionmodel.Version{versionID: version}}}
 	executor := &schemaBackfillEmbeddingExecutor{derived: derived, embeddings: sets, inference: inferenceManager, actions: actions, spaces: fakeEmbeddingBackfillSpaces{owner: uuid.NewString()}, leaders: fakeEmbeddingBackfillLeader{}}
-	input := schemaservice.SchemaBackfillExecutionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Schema: value, Action: action, BatchSize: 10}
+	input := schemaservice.SchemaBackfillExecutionInput{Scope: schemaservice.DomainCatalogScope{SpaceID: spaceID, DomainID: domainID}, Schema: value, Action: action, LeaseDuration: 30 * time.Second, BatchSize: 10}
 	return executor, input, derived, sets, inferenceManager, actions
 }
 
@@ -236,6 +238,25 @@ func TestExternalSchemaEmbeddingBackfillWaitsForCommonPublication(t *testing.T) 
 	result, err = executor.ExecuteSchemaBackfill(context.Background(), input)
 	if err != nil || !result.Complete || inferenceManager.invokes != 0 {
 		t.Fatalf("completed external result=%+v invokes=%d err=%v", result, inferenceManager.invokes, err)
+	}
+}
+
+func TestSchemaEmbeddingBackfillCheckpointRenewsConfiguredLeaseAfterOriginalDeadline(t *testing.T) {
+	executor, input, _, _, _, actions := embeddingBackfillFixture(t)
+	input.LeaseDuration = 37 * time.Second
+	input.Action.LeaseExpireTime = time.Now().Add(-time.Second)
+	actions.action.LeaseExpireTime = time.Now().Add(time.Minute)
+
+	if _, err := executor.ExecuteSchemaBackfill(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions.checkpointLeaseDuration) == 0 {
+		t.Fatal("expected a checkpoint")
+	}
+	for _, got := range actions.checkpointLeaseDuration {
+		if got != input.LeaseDuration {
+			t.Fatalf("checkpoint lease duration=%s, want configured duration %s", got, input.LeaseDuration)
+		}
 	}
 }
 
