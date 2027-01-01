@@ -360,8 +360,28 @@ func (e *schemaBackfillEmbeddingExecutor) processWork(ctx context.Context, input
 				return checkpoint, status.Error(codes.FailedPrecondition, "successful managed inference attempt has no finalized embedding set")
 			}
 			return checkpoint, e.publishWork(ctx, input, fixedWork, view)
-		case inference.InferenceAttemptProviderStarted, inference.InferenceAttemptAmbiguous:
+		case inference.InferenceAttemptProviderStarted:
 			return checkpoint, status.Error(codes.FailedPrecondition, "managed inference provider outcome is ambiguous")
+		case inference.InferenceAttemptAmbiguous:
+			// A matching READY set proves the managed output was durably persisted,
+			// but it does not recover provider usage or justify changing the attempt
+			// from AMBIGUOUS. Recover only publication of the existing set.
+			if checkpoint.WorkDigest != workDigest || checkpoint.AttemptID != attemptID ||
+				checkpoint.SetID == "" || checkpoint.SetID != string(view.Set.ID) ||
+				attempt.ID != attemptID || attempt.RequestID != requestID ||
+				attempt.ResourceScope != (inference.ResourceScope{SpaceID: input.Scope.SpaceID, DomainID: input.Scope.DomainID.String()}) ||
+				attempt.Operation != string(inference.OperationEmbeddings) || attempt.UsageMode != inference.WorkloadManagedGeneration ||
+				!attempt.ProviderStartFenced || attempt.OutcomeKnown {
+				return checkpoint, status.Error(codes.FailedPrecondition, "ambiguous managed inference attempt does not match the backfill checkpoint")
+			}
+			current, _, err := e.embeddings.GetEmbeddingSet(ctx, input.Scope.SpaceID, input.Scope.DomainID.String(), view.Set.ID, 0)
+			if err != nil {
+				return checkpoint, fmt.Errorf("get finalized managed embedding set: %w", err)
+			}
+			if current.Set.State != embeddingmodel.SetStateReady || current.Set.Origin != embeddingmodel.SetOriginMycelManaged || current.Set.WorkEpochID != embeddingmodel.WorkEpochID(workEpochID) {
+				return checkpoint, status.Error(codes.FailedPrecondition, "ambiguous managed inference attempt has no matching finalized embedding set")
+			}
+			return checkpoint, e.publishWork(ctx, input, fixedWork, current)
 		case inference.InferenceAttemptFailed, inference.InferenceAttemptCancelled, inference.InferenceAttemptDenied:
 			checkpoint.AttemptIndex++
 			checkpoint.AttemptID = ""
