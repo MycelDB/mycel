@@ -240,7 +240,13 @@ func (s *AdminRetrievalMaintenanceService) InspectRetrievalMaintenance(ctx conte
 	}
 	for _, generation := range generations {
 		out = append(out, indexGenerationToProto(scope, generation))
-		if generation.State == indexmodel.GenerationStateBuilding || generation.State == indexmodel.GenerationStateCatchingUp || generation.State == indexmodel.GenerationStateFailed || generation.AppliedRevision < revision || generation.DurableRevision < revision {
+		// Superseded manifests are retained for history and should not count as lagging work.
+		lagging := generation.AppliedRevision < revision || generation.DurableRevision < revision
+		requiresWork := generation.State == indexmodel.GenerationStateBuilding || generation.State == indexmodel.GenerationStateCatchingUp || generation.State == indexmodel.GenerationStateFailed
+		if generation.State != indexmodel.GenerationStateSuperseded && lagging {
+			requiresWork = true
+		}
+		if requiresWork {
 			outstanding++
 		}
 	}

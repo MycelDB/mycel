@@ -163,10 +163,12 @@ func (f maintenanceReadinessIndexes) ReadyForActivation(context.Context, indexse
 	return f.ready, nil
 }
 
-type maintenanceTestStore struct{}
+type maintenanceTestStore struct {
+	generations []indexmodel.Generation
+}
 
-func (maintenanceTestStore) Generations(context.Context) ([]indexmodel.Generation, error) {
-	return nil, nil
+func (s maintenanceTestStore) Generations(context.Context) ([]indexmodel.Generation, error) {
+	return append([]indexmodel.Generation(nil), s.generations...), nil
 }
 func (maintenanceTestStore) Deactivate(context.Context, indexmodel.IndexVersionID, indexmodel.IndexPartitionID) (indexmodel.IndexGenerationID, error) {
 	return "", nil
@@ -303,6 +305,30 @@ func TestInspectRetrievalMaintenanceWaitsForProjectionReadiness(t *testing.T) {
 	}
 	if response.GetStatus().GetOutstandingWork() == 0 {
 		t.Fatalf("status=%+v", response.GetStatus())
+	}
+}
+
+func TestInspectRetrievalMaintenanceIgnoresSupersededGenerationLag(t *testing.T) {
+	version := indexmodel.Version{ID: "version-1", IndexID: "index-1", SpaceID: "space-1", DomainID: "domain-1", Lifecycle: indexmodel.VersionLifecycleActive, Readiness: catalogmodel.ReadinessReady}
+	indexes := maintenanceReadinessIndexes{versions: []indexmodel.Version{version}, ready: true}
+	store := maintenanceTestStore{generations: []indexmodel.Generation{
+		{ID: "serving-1", IndexVersionID: version.ID, PartitionID: "partition-1", State: indexmodel.GenerationStateServing, AppliedRevision: 7, DurableRevision: 7},
+		{ID: "superseded-1", IndexVersionID: version.ID, PartitionID: "partition-1", State: indexmodel.GenerationStateSuperseded, AppliedRevision: 6, DurableRevision: 6},
+	}}
+	admission, err := maintenancescheduler.New(maintenancescheduler.Config{MaximumConcurrent: 2, MaximumPerDomain: 1, MaximumCPUUnits: 10, MaximumMemoryBytes: 16 << 20, MaximumIOBytes: 16 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewAdminRetrievalMaintenanceService(&indexes, store, maintenanceTestRevisions{}, &maintenanceTestWorker{}, &maintenanceTestWorker{}, admission, &maintenanceTestSpaces{}, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := service.InspectRetrievalMaintenance(maintenanceTestContext(), &adminv1.InspectRetrievalMaintenanceRequest{Scope: maintenanceTestScope(), Target: &adminv1.RetrievalMaintenanceTarget{IndexId: "index-1", IndexVersionId: "version-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetStatus().GetOutstandingWork() != 0 {
+		t.Fatalf("superseded lag counted as outstanding work: status=%+v", response.GetStatus())
 	}
 }
 
