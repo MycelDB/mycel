@@ -65,6 +65,12 @@ type BuildWorker struct {
 	wake      chan struct{}
 }
 
+type buildVersionResult struct {
+	targetRevision   uint64
+	ready            bool
+	partitionEntries map[string]uint64
+}
+
 func NewBuildWorker(config BuildWorkerConfig, manager buildManager, source BuildSource, control ProjectionControl, scopes BuildScopeLister, storage *indexstorage.Store, scheduler *maintenancescheduler.Scheduler) *BuildWorker {
 	if config.Interval <= 0 {
 		config.Interval = 5 * time.Second
@@ -266,15 +272,21 @@ func (w *BuildWorker) runScope(ctx context.Context, scope Scope, failOnLeadershi
 		if version.Lifecycle != indexmodel.VersionLifecyclePreparing && version.Lifecycle != indexmodel.VersionLifecycleActive {
 			continue
 		}
-		targetRevision, ready, buildErr := w.buildVersion(ctx, scope, version)
+		result, buildErr := w.buildVersion(ctx, scope, version)
 		if buildErr != nil {
 			if failOnLeadershipChange || !errors.Is(buildErr, errIndexLeadershipChanged) {
 				joined = errors.Join(joined, buildErr)
 			}
 			continue
 		}
+		if result.ready && len(result.partitionEntries) > 0 {
+			if postconditionErr := w.verifyBuildPostcondition(ctx, version, result); postconditionErr != nil {
+				joined = errors.Join(joined, postconditionErr)
+				continue
+			}
+		}
 		operation, pending := buildOperations[version.ID]
-		if !pending || !ready {
+		if !pending || !result.ready {
 			continue
 		}
 		current, err := w.source.IndexBuildCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
@@ -282,10 +294,10 @@ func (w *BuildWorker) runScope(ctx context.Context, scope Scope, failOnLeadershi
 			joined = errors.Join(joined, err)
 			continue
 		}
-		if current != targetRevision {
+		if current != result.targetRevision {
 			continue
 		}
-		_, err = w.manager.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: operation.ID, State: indexmodel.OperationSucceeded, IdempotencyKey: finishOperationIdentity(operation, targetRevision, "succeeded")})
+		_, err = w.manager.FinishOperation(ctx, FinishOperationInput{Scope: scope, OperationID: operation.ID, State: indexmodel.OperationSucceeded, IdempotencyKey: finishOperationIdentity(operation, result.targetRevision, "succeeded")})
 		if err != nil {
 			joined = errors.Join(joined, err)
 		}
@@ -309,10 +321,10 @@ func (w *BuildWorker) runScope(ctx context.Context, scope Scope, failOnLeadershi
 	return joined
 }
 
-func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version indexmodel.Version) (uint64, bool, error) {
+func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version indexmodel.Version) (buildVersionResult, error) {
 	nodeID, fencingEpoch, err := w.control.LocalIndexProjectionFence(ctx, scope.SpaceID)
 	if err != nil {
-		return 0, false, errIndexLeadershipChanged
+		return buildVersionResult{}, errIndexLeadershipChanged
 	}
 	workClass := maintenancescheduler.WorkIndexBuild
 	switch version.Readiness {
@@ -323,18 +335,18 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 	}
 	baselineRevision, err := w.source.IndexBuildCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
 	if err != nil {
-		return 0, false, err
+		return buildVersionResult{}, err
 	}
 	partitions, served, err := w.source.CaptureIndexMembership(ctx, version, baselineRevision)
 	if err != nil {
-		return 0, false, err
+		return buildVersionResult{}, err
 	}
 	if served != baselineRevision {
-		return 0, false, errors.New("index build baseline revision changed")
+		return buildVersionResult{}, errors.New("index build baseline revision changed")
 	}
 	changes, targetRevision, err := w.source.CommittedIndexChangesAfter(ctx, scope.SpaceID, scope.DomainID, baselineRevision)
 	if err != nil {
-		return 0, false, err
+		return buildVersionResult{}, err
 	}
 	if targetRevision > baselineRevision {
 		if !contiguousIndexChanges(changes, baselineRevision, targetRevision) {
@@ -342,23 +354,25 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 			// instead of accepting an unprovable incremental result.
 			baselineRevision, err = w.source.IndexBuildCurrentRevision(ctx, scope.SpaceID, scope.DomainID)
 			if err != nil {
-				return 0, false, err
+				return buildVersionResult{}, err
 			}
 			targetRevision = baselineRevision
 		}
 		partitions, served, err = w.source.CaptureIndexMembership(ctx, version, targetRevision)
 		if err != nil {
-			return 0, false, err
+			return buildVersionResult{}, err
 		}
 		if served != targetRevision {
-			return 0, false, errors.New("index build catch-up revision changed")
+			return buildVersionResult{}, errors.New("index build catch-up revision changed")
 		}
 	}
 	keys := make([]string, 0, len(partitions))
+	partitionEntries := make(map[string]uint64, len(partitions))
 	entryCount := uint64(0)
 	for key, ids := range partitions {
 		if len(ids) != 0 {
 			keys = append(keys, key)
+			partitionEntries[key] = uint64(len(ids))
 			entryCount += uint64(len(ids))
 		}
 	}
@@ -389,21 +403,61 @@ func (w *BuildWorker) buildVersion(ctx context.Context, scope Scope, version ind
 	}
 	permit, err := w.scheduler.Acquire(ctx, maintenancescheduler.Request{Class: workClass, SpaceID: version.SpaceID, DomainID: version.DomainID, CPUUnits: cpuUnits, MemoryBytes: memoryBytes, IOBytes: ioBytes})
 	if err != nil {
-		return 0, false, err
+		return buildVersionResult{}, err
 	}
 	defer permit.Release()
 	if err := w.storage.FenceCorruptActive(ctx); err != nil {
-		return 0, false, err
+		return buildVersionResult{}, err
 	}
 	if err := w.deactivateEmptyPartitions(ctx, version, partitions, targetRevision, fencingEpoch); err != nil {
-		return 0, false, err
+		return buildVersionResult{}, err
 	}
 	for _, key := range keys {
 		if err := w.ensurePartition(ctx, version, key, partitions[key], baselineRevision, targetRevision, nodeID, fencingEpoch); err != nil {
-			return targetRevision, false, err
+			return buildVersionResult{targetRevision: targetRevision}, err
 		}
 	}
-	return targetRevision, true, nil
+	return buildVersionResult{targetRevision: targetRevision, ready: true, partitionEntries: partitionEntries}, nil
+}
+
+func (w *BuildWorker) verifyBuildPostcondition(ctx context.Context, version indexmodel.Version, result buildVersionResult) error {
+	generations, err := w.storage.Generations(ctx)
+	if err != nil {
+		return err
+	}
+	return validateBuildPostcondition(version, result.targetRevision, result.partitionEntries, generations)
+}
+
+func validateBuildPostcondition(version indexmodel.Version, targetRevision uint64, partitionEntries map[string]uint64, generations []indexmodel.Generation) error {
+	if len(partitionEntries) == 0 {
+		return nil
+	}
+	var expectedState indexmodel.GenerationState
+	switch version.Lifecycle {
+	case indexmodel.VersionLifecyclePreparing:
+		expectedState = indexmodel.GenerationStateReady
+	case indexmodel.VersionLifecycleActive:
+		expectedState = indexmodel.GenerationStateServing
+	default:
+		return errors.New("index build postcondition version lifecycle is not buildable")
+	}
+	for partitionKey, entryCount := range partitionEntries {
+		partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
+		found := false
+		for _, generation := range generations {
+			if generation.IndexVersionID != version.ID || generation.PartitionID != partitionID || generation.State != expectedState {
+				continue
+			}
+			if generation.EntryCount == entryCount && generation.AppliedRevision >= targetRevision && generation.DurableRevision >= targetRevision {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("index build postcondition is not satisfied")
+		}
+	}
+	return nil
 }
 
 func (w *BuildWorker) ensurePartition(ctx context.Context, version indexmodel.Version, partitionKey string, embeddingIDs []string, baselineRevision, targetRevision, nodeID, fencingEpoch uint64) error {

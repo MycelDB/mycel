@@ -866,6 +866,36 @@ func TestBuildWorkerTransitionsReadyServingAndSupersededLocalStates(t *testing.T
 	assertOnlyGenerationState(t, store, indexmodel.GenerationStateSuperseded)
 }
 
+func TestValidateBuildPostconditionRequiresCurrentGenerationForNonEmptyMembership(t *testing.T) {
+	version := projectionVersion(t)
+	partitionKey := indexmodel.SinglePartitionKey
+	partitionID := indexmodel.StablePartitionID(version.ID, partitionKey)
+	serving := indexmodel.Generation{IndexVersionID: version.ID, PartitionID: partitionID, State: indexmodel.GenerationStateServing, EntryCount: 1, AppliedRevision: 5, DurableRevision: 5}
+	tests := []struct {
+		name        string
+		lifecycle   indexmodel.VersionLifecycle
+		entries     map[string]uint64
+		generations []indexmodel.Generation
+		wantErr     bool
+	}{
+		{name: "non-empty membership with serving generation", lifecycle: indexmodel.VersionLifecycleActive, entries: map[string]uint64{partitionKey: 1}, generations: []indexmodel.Generation{serving}},
+		{name: "non-empty membership with superseded generation only", lifecycle: indexmodel.VersionLifecycleActive, entries: map[string]uint64{partitionKey: 1}, generations: []indexmodel.Generation{{IndexVersionID: version.ID, PartitionID: partitionID, State: indexmodel.GenerationStateSuperseded, EntryCount: 1, AppliedRevision: 5, DurableRevision: 5}}, wantErr: true},
+		{name: "non-empty membership with lagging serving generation", lifecycle: indexmodel.VersionLifecycleActive, entries: map[string]uint64{partitionKey: 1}, generations: []indexmodel.Generation{{IndexVersionID: version.ID, PartitionID: partitionID, State: indexmodel.GenerationStateServing, EntryCount: 1, AppliedRevision: 4, DurableRevision: 4}}, wantErr: true},
+		{name: "preparing version requires ready generation", lifecycle: indexmodel.VersionLifecyclePreparing, entries: map[string]uint64{partitionKey: 1}, generations: []indexmodel.Generation{{IndexVersionID: version.ID, PartitionID: partitionID, State: indexmodel.GenerationStateReady, EntryCount: 1, AppliedRevision: 5, DurableRevision: 5}}},
+		{name: "empty membership requires no generation", lifecycle: indexmodel.VersionLifecycleActive},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			candidate := version
+			candidate.Lifecycle = testCase.lifecycle
+			err := validateBuildPostcondition(candidate, 5, testCase.entries, testCase.generations)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("validation error=%v wantErr=%v", err, testCase.wantErr)
+			}
+		})
+	}
+}
+
 func TestBuildWorkerQuarantinesAndRebuildsRuntimeCorruption(t *testing.T) {
 	ctx := context.Background()
 	version := projectionVersion(t)
